@@ -7,6 +7,7 @@ import type {
   SynapsePromptItem,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
+import { SpaceIcon, type RsIconName } from '../icons.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import {
   annotationQuoteStyle,
@@ -83,12 +84,12 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {(
               [
-                ['all', '全部标注样式'],
-                ['highlight', '🖍 高亮'],
-                ['underline', 'U 下划线'],
-                ['wavy', '〰 波浪存疑'],
-              ] as const
-            ).map(([st, label]) => (
+                ['all', null, '全部标注样式'],
+                ['highlight', 'highlighter', '高亮'],
+                ['underline', 'underline', '下划线'],
+                ['wavy', 'wavy', '波浪存疑'],
+              ] as Array<[AnnotationStyle | 'all', RsIconName | null, string]>
+            ).map(([st, ic, label]) => (
               <button
                 key={st}
                 type="button"
@@ -98,7 +99,8 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   background: styleFilter === st ? 'rgba(99,102,241,0.22)' : 'transparent',
                 }}
               >
-                {label}
+                {ic && <SpaceIcon uiStore={uiStore} name={ic} size={12} />}
+                <span>{label}</span>
               </button>
             ))}
           </div>
@@ -234,7 +236,8 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   }}
                   style={uiPillBtn}
                 >
-                  🧠 挂入脑图
+                  <SpaceIcon uiStore={uiStore} name="mind" size={12} />
+                  <span>挂入脑图</span>
                 </button>
                 <button
                   type="button"
@@ -244,7 +247,8 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   }}
                   style={uiPillBtn}
                 >
-                  ✎ 批注
+                  <SpaceIcon uiStore={uiStore} name="pencil" size={12} />
+                  <span>批注</span>
                 </button>
               </div>
             </div>
@@ -334,7 +338,10 @@ export function SynapseSpaceView({ uiStore, onReloadOverview, onInsertToComposer
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={uiCard}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <span style={{ fontWeight: 700, fontSize: 14 }}>⚡ 思跃闪念 · 阅读待办</span>
+            <span style={{ fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <SpaceIcon uiStore={uiStore} name="synapse" size={15} />
+              <span>思跃闪念 · 阅读待办</span>
+            </span>
             <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"
@@ -435,7 +442,10 @@ export function SynapseSpaceView({ uiStore, onReloadOverview, onInsertToComposer
             background: 'linear-gradient(145deg, rgba(139,92,246,0.09), rgba(59,130,246,0.05))',
           }}
         >
-          <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>🧩 Synapse 速记板（提示词拼装工作台）</div>
+          <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <SpaceIcon uiStore={uiStore} name="puzzle" size={16} />
+            <span>Synapse 速记板（提示词拼装工作台）</span>
+          </div>
           <div style={{ fontSize: 12, opacity: 0.76, marginBottom: 10 }}>
             先从不同书籍与卡片中收集片段、自由调整上下文顺序，最后一键填入 DSH 输入框（遵循安全边界：只填入草稿，由你确认后手动发送）。
           </div>

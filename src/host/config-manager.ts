@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
+  type IconStyle,
   type IntegrationsConfig,
   type ReadingSpacePluginConfig,
 } from '../core/types.ts'
@@ -48,6 +49,7 @@ export class ReadingSpaceConfigManager {
         ? resolve(overrides.standaloneLibraryPath.trim())
         : this.defaultSpacePath,
       defaultPresentation: overrides?.defaultPresentation ?? 'workspace',
+      iconStyle: overrides?.iconStyle === 'emoji' ? 'emoji' : 'lucide',
       ttsRate: overrides?.ttsRate ?? 1.0,
       integrations: defaultIntegrations,
     }
@@ -113,6 +115,7 @@ export class ReadingSpaceConfigManager {
   async update(patch: {
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    iconStyle?: IconStyle
     ttsRate?: number
     integrations?: Partial<IntegrationsConfig>
   }): Promise<ReadingSpacePluginConfig> {
@@ -129,6 +132,9 @@ export class ReadingSpaceConfigManager {
     }
     if (patch.defaultPresentation === 'workspace' || patch.defaultPresentation === 'companion') {
       this.config.defaultPresentation = patch.defaultPresentation
+    }
+    if (patch.iconStyle === 'lucide' || patch.iconStyle === 'emoji') {
+      this.config.iconStyle = patch.iconStyle
     }
     if (typeof patch.ttsRate === 'number' && Number.isFinite(patch.ttsRate)) {
       this.config.ttsRate = Math.max(0.5, Math.min(2.5, patch.ttsRate))

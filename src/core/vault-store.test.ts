@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ReadingSpaceConfigManager } from '../host/config-manager.ts'
 import { ReadingSpaceVaultStore } from './vault-store.ts'
 
 test('Standalone ReadingSpaceVaultStore powers all 9 unified spaces and opt-in Mode B sync', async () => {
@@ -62,5 +63,27 @@ test('Standalone ReadingSpaceVaultStore powers all 9 unified spaces and opt-in M
   } finally {
     await rm(standaloneDir, { recursive: true, force: true })
     await rm(externalObsDir, { recursive: true, force: true })
+  }
+})
+
+test('ReadingSpaceConfigManager defaults iconStyle to lucide and persists emoji toggle', async () => {
+  const tempDshHome = await mkdtemp(join(tmpdir(), 'rs-dsh-home-'))
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = tempDshHome
+  try {
+    const mgr1 = new ReadingSpaceConfigManager()
+    const initial = await mgr1.load()
+    assert.equal(initial.iconStyle, 'lucide')
+
+    const updated = await mgr1.update({ iconStyle: 'emoji' })
+    assert.equal(updated.iconStyle, 'emoji')
+
+    const mgr2 = new ReadingSpaceConfigManager()
+    const reloaded = await mgr2.load()
+    assert.equal(reloaded.iconStyle, 'emoji')
+  } finally {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    await rm(tempDshHome, { recursive: true, force: true })
   }
 })

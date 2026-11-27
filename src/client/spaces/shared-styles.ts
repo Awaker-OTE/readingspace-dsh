@@ -66,6 +66,10 @@ export const uiInput: React.CSSProperties = {
 }
 
 export const uiPrimaryBtn: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 5,
   padding: '6px 13px',
   borderRadius: 8,
   border: 'none',
@@ -78,6 +82,10 @@ export const uiPrimaryBtn: React.CSSProperties = {
 }
 
 export const uiGhostBtn: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 5,
   padding: '5px 11px',
   borderRadius: 8,
   border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.26))',
@@ -89,6 +97,10 @@ export const uiGhostBtn: React.CSSProperties = {
 }
 
 export const uiPillBtn: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 5,
   padding: '3px 9px',
   borderRadius: 6,
   border: '1px solid rgba(99, 102, 241, 0.30)',

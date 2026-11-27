@@ -5,6 +5,7 @@ import type {
   SpaceId,
 } from '../core/types.ts'
 import { rsApi } from './api.ts'
+import { RsIcon } from './icons.tsx'
 import { ArchiveSpaceView, ReaderSpaceView } from './spaces/ArchiveAndReaderViews.tsx'
 import { HighlightSpaceView, SynapseSpaceView } from './spaces/HighlightAndSynapseViews.tsx'
 import { AudioSpaceView, DataSpaceView, HomeSpaceView } from './spaces/HomeAndDataViews.tsx'
@@ -14,26 +15,39 @@ import type { ReadingSpaceUiStore } from './state.ts'
 
 export interface WorkbenchShellProps {
   uiStore: ReadingSpaceUiStore
-  surface: 'overlay' | 'sidebar-tab'
+  /**
+   * - `'main-page'`: Rendered inside DSH native `main` slot (left sidebar panel entry — 100% native full workspace!)
+   * - `'right-sidebar'`: Rendered inside DSH native `sidebar.right.pane.tab` (right sidebar companion mode!)
+   * - `'overlay'`: Fallback modal/drawer switchable shell
+   */
+  surface: 'main-page' | 'right-sidebar' | 'overlay'
+  onSwitchToMainPage?: () => void
+  onSwitchToCompanionSidebar?: () => void
   onInsertReference: (
     item: { id: string; label: string; serializedBlock: string },
     plainDraftMode?: boolean,
   ) => void
 }
 
-const DOCK_ITEMS: Array<{ id: SpaceId; icon: string; label: string; shortLabel: string }> = [
-  { id: 'home', icon: '🏠', label: '主页空间', shortLabel: '主页' },
-  { id: 'archive', icon: '📚', label: '藏书空间', shortLabel: '藏书' },
-  { id: 'reader', icon: '📖', label: '沉浸阅读', shortLabel: '阅读' },
-  { id: 'highlights', icon: '✨', label: '高亮卡片', shortLabel: '卡片' },
-  { id: 'synapse', icon: '⚡', label: '闪念·速记', shortLabel: '速记' },
-  { id: 'mind', icon: '🧠', label: '脑图空间', shortLabel: '脑图' },
-  { id: 'audio', icon: '🎧', label: '智能音频', shortLabel: '听书' },
-  { id: 'data', icon: '📊', label: '数据中心', shortLabel: '数据' },
-  { id: 'settings', icon: '⚙️', label: '空间设置', shortLabel: '设置' },
+const DOCK_ITEMS: Array<{ id: SpaceId; label: string; shortLabel: string }> = [
+  { id: 'home', label: '主页空间', shortLabel: '主页' },
+  { id: 'archive', label: '藏书空间', shortLabel: '藏书' },
+  { id: 'reader', label: '沉浸阅读', shortLabel: '阅读' },
+  { id: 'highlights', label: '高亮卡片', shortLabel: '卡片' },
+  { id: 'synapse', label: '闪念·速记', shortLabel: '速记' },
+  { id: 'mind', label: '脑图空间', shortLabel: '脑图' },
+  { id: 'audio', label: '智能音频', shortLabel: '听书' },
+  { id: 'data', label: '数据中心', shortLabel: '数据' },
+  { id: 'settings', label: '空间设置', shortLabel: '设置' },
 ]
 
-export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: WorkbenchShellProps) {
+export function ReadingSpaceWorkbench({
+  uiStore,
+  surface,
+  onSwitchToMainPage,
+  onSwitchToCompanionSidebar,
+  onInsertReference,
+}: WorkbenchShellProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
   const [overview, setOverview] = useState<ReadingSpaceOverview | null>(null)
   const [config, setConfig] = useState<ReadingSpacePluginConfig | null>(null)
@@ -44,6 +58,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
       setOverview(res.overview)
       setConfig(res.config)
       uiStore.setBadges(res.overview.totalHighlights, res.overview.totalSynapseItems)
+      uiStore.setIconStyle(res.config.iconStyle)
     } catch (err) {
       console.warn('[dsh-readingspace] overview load error:', err)
     }
@@ -53,19 +68,17 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
     void reloadOverview()
   }, [reloadOverview, ui.refreshTick])
 
-  const isFullWorkspace = surface === 'overlay' && ui.presentation === 'workspace'
+  const isFullWorkspace =
+    surface === 'main-page' || (surface === 'overlay' && ui.presentation === 'workspace')
 
-  /**
-   * When user clicks "@ 引用对话" or "组装填入输入框" while in Full-screen Workspace mode,
-   * automatically transition to Companion Sidebar mode so the DSH chat composer on the left
-   * becomes immediately visible for inspection and submission!
-   */
   const handleInsertAndRevealChat = (
     item: { id: string; label: string; serializedBlock: string },
     plainDraftMode?: boolean,
   ) => {
     onInsertReference(item, plainDraftMode)
-    if (isFullWorkspace) {
+    if (surface === 'main-page' && onSwitchToCompanionSidebar) {
+      onSwitchToCompanionSidebar()
+    } else if (surface === 'overlay' && ui.presentation === 'workspace') {
       uiStore.setPresentation('companion')
     }
   }
@@ -117,7 +130,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
         flexDirection: 'column',
         width: '100%',
         height: '100%',
-        background: 'var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, #16161b))',
+        background: 'var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, transparent))',
         color: 'var(--dsw-alias-text-primary, inherit)',
         fontFamily: 'inherit',
         fontSize: 13,
@@ -130,7 +143,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
           height: 46,
           padding: '0 14px',
           borderBottom: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.18))',
-          background: 'linear-gradient(90deg, rgba(79,70,229,0.10), rgba(139,92,246,0.05))',
+          background: 'linear-gradient(90deg, rgba(79,70,229,0.09), rgba(139,92,246,0.04))',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -162,7 +175,10 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
               fontSize: 11,
               padding: '2px 7px',
               borderRadius: 999,
-              background: overview?.isStandaloneMode !== false ? 'rgba(16,185,129,0.14)' : 'rgba(99,102,241,0.16)',
+              background:
+                overview?.isStandaloneMode !== false
+                  ? 'rgba(16,185,129,0.14)'
+                  : 'rgba(99,102,241,0.16)',
               color: overview?.isStandaloneMode !== false ? '#10b981' : '#818cf8',
               whiteSpace: 'nowrap',
             }}
@@ -172,33 +188,50 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {surface === 'sidebar-tab' ? (
+          {surface === 'right-sidebar' && (
             <button
               type="button"
-              onClick={() => uiStore.openSpace(ui.activeSpace, 'workspace')}
+              onClick={() => {
+                if (onSwitchToMainPage) onSwitchToMainPage()
+                else uiStore.openSpace(ui.activeSpace, 'workspace')
+              }}
               style={uiPillBtn}
             >
-              ⛶ 展开全屏主工作台
+              <RsIcon name="fullscreen" mode={ui.iconStyle} size={13} />
+              <span>切换全屏主工作台</span>
             </button>
-          ) : (
+          )}
+
+          {surface === 'main-page' && onSwitchToCompanionSidebar && (
+            <button
+              type="button"
+              onClick={onSwitchToCompanionSidebar}
+              style={uiPillBtn}
+            >
+              <RsIcon name="sidebar" mode={ui.iconStyle} size={13} />
+              <span>切回会话伴读侧栏</span>
+            </button>
+          )}
+
+          {surface === 'overlay' && (
             <>
               <button
                 type="button"
                 onClick={uiStore.togglePresentation}
-                title="在「全屏主工作台」与「右侧伴读侧栏」之间无缝切换"
                 style={uiPillBtn}
               >
-                {isFullWorkspace ? '◫ 切为伴读侧栏（边读边聊）' : '⛶ 展开全屏工作台'}
+                <RsIcon name={isFullWorkspace ? 'sidebar' : 'fullscreen'} mode={ui.iconStyle} size={13} />
+                <span>{isFullWorkspace ? '切为伴读侧栏' : '展开全屏工作台'}</span>
               </button>
               <button type="button" onClick={uiStore.close} style={uiGhostBtn} title="关闭面板">
-                ✕
+                <RsIcon name="close" mode={ui.iconStyle} size={14} />
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* Compact Top Navigation Bar when in Companion Sidebar mode */}
+      {/* Compact Top Navigation Bar when in Right-Sidebar Companion mode */}
       {!isFullWorkspace && (
         <div
           style={{
@@ -218,6 +251,9 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                 type="button"
                 onClick={() => uiStore.setActiveSpace(item.id)}
                 style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                   padding: '5px 8px',
                   borderRadius: 7,
                   border: 'none',
@@ -229,14 +265,15 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                   whiteSpace: 'nowrap',
                 }}
               >
-                {item.icon} {item.shortLabel}
+                <RsIcon name={item.id} mode={ui.iconStyle} size={13} />
+                <span>{item.shortLabel}</span>
               </button>
             )
           })}
         </div>
       )}
 
-      {/* Toast Notification Strip */}
+      {/* Toast Strip */}
       {ui.toastMessage && (
         <div
           style={{
@@ -247,10 +284,14 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
             border: '1px solid rgba(16, 185, 129, 0.35)',
             color: '#10b981',
             fontSize: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
             flexShrink: 0,
           }}
         >
-          ✓ {ui.toastMessage}
+          <RsIcon name="check" mode={ui.iconStyle} size={14} />
+          <span>{ui.toastMessage}</span>
         </div>
       )}
 
@@ -259,7 +300,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
         {isFullWorkspace && (
           <div
             style={{
-              width: 168,
+              width: 172,
               padding: '12px 10px',
               borderRight: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.16))',
               display: 'flex',
@@ -280,7 +321,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 9,
+                      gap: 10,
                       padding: '8px 11px',
                       borderRadius: 9,
                       border: 'none',
@@ -288,11 +329,13 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                       textAlign: 'left',
                       fontSize: 13,
                       fontWeight: active ? 700 : 500,
-                      background: active ? 'linear-gradient(90deg, rgba(79,70,229,0.22), rgba(124,58,237,0.12))' : 'transparent',
+                      background: active
+                        ? 'linear-gradient(90deg, rgba(79,70,229,0.22), rgba(124,58,237,0.12))'
+                        : 'transparent',
                       color: active ? '#818cf8' : 'inherit',
                     }}
                   >
-                    <span style={{ fontSize: 15 }}>{item.icon}</span>
+                    <RsIcon name={item.id} mode={ui.iconStyle} size={16} />
                     <span>{item.label}</span>
                   </button>
                 )
@@ -307,7 +350,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                   width: '100%',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 9,
+                  gap: 10,
                   padding: '8px 11px',
                   borderRadius: 9,
                   border: 'none',
@@ -318,20 +361,19 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
                   color: ui.activeSpace === 'settings' ? '#818cf8' : 'inherit',
                 }}
               >
-                <span>⚙️</span>
+                <RsIcon name="settings" mode={ui.iconStyle} size={16} />
                 <span>设置与连接</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Active Space Scrollable Stage */}
         <div style={{ flex: 1, overflowY: 'auto', padding: isFullWorkspace ? '18px 24px' : '12px 14px' }}>
           {renderActiveSpace()}
         </div>
       </div>
 
-      {/* Persistent Bottom Mini Audio Bar (Shown whenever audio queue is active) */}
+      {/* Persistent Bottom Mini Audio Bar */}
       {activeAudio && (
         <div
           style={{
@@ -347,7 +389,7 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <span>🎧</span>
+            <RsIcon name="audio" mode={ui.iconStyle} size={15} />
             <span style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {activeAudio.title}
             </span>
@@ -355,10 +397,11 @@ export function ReadingSpaceWorkbench({ uiStore, surface, onInsertReference }: W
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" onClick={uiStore.togglePlayPause} style={uiPillBtn}>
-              {ui.isPlaying ? '⏸ 暂停' : '▶ 继续'}
+              <RsIcon name={ui.isPlaying ? 'pause' : 'play'} mode={ui.iconStyle} size={12} />
+              <span>{ui.isPlaying ? '暂停' : '继续'}</span>
             </button>
             <button type="button" onClick={uiStore.clearAudioQueue} style={uiGhostBtn}>
-              ✕
+              <RsIcon name="close" mode={ui.iconStyle} size={13} />
             </button>
           </div>
         </div>

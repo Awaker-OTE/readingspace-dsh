@@ -193,6 +193,7 @@ export interface GlobalSearchResult {
 // ── Opt-in External Ecosystem Connectors (Disabled by Default!) ──
 
 export type ObsidianIntegrationMode = 'mount' | 'sync'
+export type IconStyle = 'lucide' | 'emoji'
 
 export interface IntegrationsConfig {
   /** Default false: do NOT scan or connect to Obsidian unless explicitly turned on. */
@@ -212,6 +213,8 @@ export interface ReadingSpacePluginConfig {
   standaloneLibraryPath: string
   /** Default UI presentation mode when clicking top bar button. */
   defaultPresentation: 'workspace' | 'companion'
+  /** UI icon set across navigation & spaces (`'lucide'` by default, or `'emoji'`). */
+  iconStyle: IconStyle
   /** Default speech playback rate (`0.75` - `2.0`). */
   ttsRate: number
   integrations: IntegrationsConfig

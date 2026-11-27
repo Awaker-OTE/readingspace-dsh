@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type {
   DiscoveredVault,
+  IconStyle,
   MindMapDoc,
   MindMapNode,
   ObsidianIntegrationMode,
   ReadingSpacePluginConfig,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
+import { RsIcon, SpaceIcon } from '../icons.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import { uiCard, uiGhostBtn, uiInput, uiPillBtn, uiPrimaryBtn } from './shared-styles.ts'
 
@@ -126,10 +128,13 @@ export function MindSpaceView({ uiStore, onReloadOverview, onInsertToComposer }:
                 borderRadius: 4,
                 background: 'rgba(245, 158, 11, 0.22)',
                 color: depth === 0 ? '#fef08a' : '#f59e0b',
-                display: 'inline-block',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
               }}
             >
-              🔗 已绑原书摘录 · 点击跳转原文
+              <SpaceIcon uiStore={uiStore} name="link" size={11} />
+              <span>已绑原书摘录 · 点击跳转原文</span>
             </div>
           )}
         </div>
@@ -156,7 +161,10 @@ export function MindSpaceView({ uiStore, onReloadOverview, onInsertToComposer }:
       {/* Top MindMap Selector & Creator */}
       <div style={{ ...uiCard, padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 700 }}>🧠 脑图空间：</span>
+          <span style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <SpaceIcon uiStore={uiStore} name="mind" size={16} />
+            <span>脑图空间：</span>
+          </span>
           <select
             value={activeMap?.id || ''}
             onChange={(e) => uiStore.navigateToMindMap(e.target.value)}
@@ -254,6 +262,7 @@ export function SettingsSpaceView({
   config: ReadingSpacePluginConfig | null
   onConfigSaved: (cfg: ReadingSpacePluginConfig) => void
 }) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
   const [standalonePath, setStandalonePath] = useState(config?.standaloneLibraryPath || '')
   const [discoveredVaults, setDiscoveredVaults] = useState<DiscoveredVault[]>([])
   const [obsPathInput, setObsPathInput] = useState(config?.integrations.obsidianVaultPath || '')
@@ -341,7 +350,50 @@ export function SettingsSpaceView({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 8, borderTop: '1px solid rgba(128,128,145,0.14)' }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>界面图标风格</div>
+              <div style={{ fontSize: 11, opacity: 0.68 }}>
+                选择空间导航栏与功能按钮使用极简线性图标还是彩色表情图标（默认使用 Lucide）
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(
+                [
+                  ['lucide', 'Lucide 线性图标（默认）'],
+                  ['emoji', 'Emoji 表情图标'],
+                ] as Array<[IconStyle, string]>
+              ).map(([styleKey, label]) => {
+                const active = (config?.iconStyle ?? ui.iconStyle) === styleKey
+                return (
+                  <button
+                    key={styleKey}
+                    type="button"
+                    onClick={() => {
+                      uiStore.setIconStyle(styleKey)
+                      void patchConfig(
+                        { iconStyle: styleKey },
+                        `图标风格已切换为：${styleKey === 'lucide' ? 'Lucide 线性图标' : 'Emoji 表情图标'}`,
+                      )
+                    }}
+                    style={{
+                      ...uiPillBtn,
+                      padding: '6px 11px',
+                      fontWeight: active ? 700 : 500,
+                      borderColor: active ? '#818cf8' : 'rgba(99, 102, 241, 0.30)',
+                      background: active ? 'rgba(99,102,241,0.24)' : 'transparent',
+                    }}
+                  >
+                    <RsIcon name="highlights" mode={styleKey} size={14} />
+                    <RsIcon name="reader" mode={styleKey} size={14} />
+                    <span>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 8, borderTop: '1px solid rgba(128,128,145,0.14)' }}>
             <div>
               <div style={{ fontSize: 13, fontWeight: 600 }}>默认展开形态</div>
               <div style={{ fontSize: 11, opacity: 0.68 }}>点击顶栏 ReadingSpace 按钮时的默认视图模式（随时可一键切换）</div>
@@ -349,20 +401,22 @@ export function SettingsSpaceView({
             <div style={{ display: 'flex', gap: 6 }}>
               {(
                 [
-                  ['workspace', '⛶ 全屏主工作台'],
-                  ['companion', '◫ 轻量伴读侧栏'],
+                  ['workspace', 'fullscreen', '全屏主工作台'],
+                  ['companion', 'sidebar', '轻量伴读侧栏'],
                 ] as const
-              ).map(([mode, label]) => (
+              ).map(([mode, iconName, label]) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => void patchConfig({ defaultPresentation: mode }, `默认形态已设为：${label}`)}
                   style={{
                     ...uiPillBtn,
+                    padding: '6px 11px',
                     background: config?.defaultPresentation === mode ? 'rgba(99,102,241,0.24)' : 'transparent',
                   }}
                 >
-                  {label}
+                  <SpaceIcon uiStore={uiStore} name={iconName} size={13} />
+                  <span>{label}</span>
                 </button>
               ))}
             </div>

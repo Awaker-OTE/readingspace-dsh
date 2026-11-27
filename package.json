@@ -1,6 +1,6 @@
 {
   "name": "dsh-readingspace",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "ReadingSpace for DeepSeek Harness — standalone intelligent reading workspace (Archive, Reader, Three-State Cards, Synapse Staging, MindMap, Audio & Data) with optional ecosystem connectors.",
   "icon": "icon.svg",
   "type": "module",
@@ -42,7 +42,9 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-input-trigger",
         "@deepseek-ai/dsh-client-ui-tool",
@@ -83,6 +85,7 @@
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "esbuild": "0.25.10",
+    "lucide-react": "^1.81.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "5.9.2"

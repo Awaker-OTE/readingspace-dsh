@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { GlobalSearchResult, ReadingSpaceOverview } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
+import { SpaceIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import {
   annotationQuoteStyle,
@@ -73,7 +74,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             + 导入文章 / 新建书稿
           </button>
           <button type="button" onClick={() => uiStore.setActiveSpace('data')} style={uiGhostBtn}>
-            🔍 全域检索
+            <SpaceIcon uiStore={uiStore} name="search" size={14} />
+            <span>全域检索</span>
           </button>
         </div>
       </div>
@@ -103,7 +105,10 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={uiCard}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14 }}>📖 最近在读 · 一键续读</span>
+              <span style={{ fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <SpaceIcon uiStore={uiStore} name="reader" size={15} />
+                <span>最近在读 · 一键续读</span>
+              </span>
               <span
                 onClick={() => uiStore.setActiveSpace('archive')}
                 style={{ fontSize: 12, color: '#818cf8', cursor: 'pointer' }}
@@ -160,7 +165,10 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
           </div>
 
           <div style={uiCard}>
-            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>⚡ 思跃速记（低摩擦捕捉灵感与待办）</div>
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <SpaceIcon uiStore={uiStore} name="synapse" size={15} />
+              <span>思跃速记（低摩擦捕捉灵感与待办）</span>
+            </div>
             <textarea
               rows={2}
               value={quickText}
@@ -183,7 +191,10 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
         {/* Right: Daily Spaced Review + Reading Activity Heatmap */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={uiCard}>
-            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>🎲 每日漫步 · 卡片重温</div>
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <SpaceIcon uiStore={uiStore} name="dice" size={15} />
+              <span>每日漫步 · 卡片重温</span>
+            </div>
             {review ? (
               <div>
                 <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 6 }}>
@@ -227,7 +238,10 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
 
           <div style={uiCard}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14 }}>🔥 阅读与思考热力轨迹</span>
+              <span style={{ fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <SpaceIcon uiStore={uiStore} name="flame" size={15} />
+                <span>阅读与思考热力轨迹</span>
+              </span>
               <span style={{ fontSize: 11, opacity: 0.65 }}>最近 14 天</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
@@ -293,11 +307,15 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
       <div style={uiCard}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>🎧 智能音频与听书中心（Smart Audio）</div>
+            <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+              <SpaceIcon uiStore={uiStore} name="audio" size={16} />
+              <span>智能音频与听书中心（Smart Audio）</span>
+            </div>
             <div style={{ fontSize: 12, opacity: 0.72 }}>本机语音流式合成与多倍速队列播放，切换其他空间或对话时后台持续播报</div>
           </div>
           <button type="button" onClick={handleListenAllHighlights} style={uiPrimaryBtn}>
-            ▶ 一键连播近期精选摘录卡
+            <SpaceIcon uiStore={uiStore} name="play" size={13} />
+            <span>一键连播近期精选摘录卡</span>
           </button>
         </div>
 
@@ -324,7 +342,8 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button type="button" onClick={uiStore.togglePlayPause} disabled={!current} style={uiPrimaryBtn}>
-              {ui.isPlaying ? '⏸ 暂停' : '▶ 播放'}
+              <SpaceIcon uiStore={uiStore} name={ui.isPlaying ? 'pause' : 'play'} size={13} />
+              <span>{ui.isPlaying ? '暂停' : '播放'}</span>
             </button>
             {([0.75, 1.0, 1.25, 1.5, 2.0] as const).map((r) => (
               <button
@@ -350,7 +369,10 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
 
       {/* Quick Start from Shelf */}
       <div style={uiCard}>
-        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}>📚 从书架点播全文朗读</div>
+        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <SpaceIcon uiStore={uiStore} name="archive" size={15} />
+          <span>从书架点播全文朗读</span>
+        </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {(overview?.recentArchives ?? []).map((arc) => (
             <div
@@ -381,7 +403,8 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
                 }}
                 style={uiPillBtn}
               >
-                ▶ 立即听书
+                <SpaceIcon uiStore={uiStore} name="play" size={12} />
+                <span>立即听书</span>
               </button>
             </div>
           ))}
@@ -424,11 +447,15 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
       <div style={uiCard}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>📊 数据中心与全域检索引擎（Super & Data Space）</div>
+            <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+              <SpaceIcon uiStore={uiStore} name="data" size={16} />
+              <span>数据中心与全域检索引擎（Super & Data Space）</span>
+            </div>
             <div style={{ fontSize: 12, opacity: 0.72 }}>一次检索同时穿透书架全文、三态摘录卡片、思跃闪念与思维导图节点</div>
           </div>
           <button type="button" onClick={() => void handleDownloadBackup()} style={uiGhostBtn}>
-            ⬇ 导出全库 JSON 备份
+            <SpaceIcon uiStore={uiStore} name="download" size={14} />
+            <span>导出全库 JSON 备份</span>
           </button>
         </div>
 
@@ -474,7 +501,11 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
                 onClick={() => uiStore.navigateToReader(a.id)}
                 style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(99,102,241,0.08)', cursor: 'pointer' }}
               >
-                <span style={{ fontWeight: 600 }}>📚 藏书：《{a.title}》</span> — <span style={{ fontSize: 12, opacity: 0.8 }}>{a.summary}</span>
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SpaceIcon uiStore={uiStore} name="archive" size={14} />
+                  <span>藏书：《{a.title}》</span>
+                </span>{' '}
+                — <span style={{ fontSize: 12, opacity: 0.8 }}>{a.summary}</span>
               </div>
             ))}
             {results.highlights.map((h) => (
@@ -483,7 +514,11 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
                 onClick={() => uiStore.navigateToReader(h.archiveId || h.filePath, h.content)}
                 style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(234,179,8,0.08)', cursor: 'pointer' }}
               >
-                <span style={{ fontWeight: 600 }}>✨ 卡片 ({h.cardTitle || h.sourceTitle})：</span>“{h.content}”
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SpaceIcon uiStore={uiStore} name="highlights" size={14} />
+                  <span>卡片 ({h.cardTitle || h.sourceTitle})：</span>
+                </span>
+                “{h.content}”
               </div>
             ))}
             {results.mindMaps.map((m) => (
@@ -492,7 +527,11 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
                 onClick={() => uiStore.navigateToMindMap(m.docId)}
                 style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(139,92,246,0.1)', cursor: 'pointer' }}
               >
-                <span style={{ fontWeight: 600 }}>🧠 脑图《{m.docTitle}》节点：</span>{m.nodeText}
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SpaceIcon uiStore={uiStore} name="mind" size={14} />
+                  <span>脑图《{m.docTitle}》节点：</span>
+                </span>
+                {m.nodeText}
               </div>
             ))}
             {results.quickNotes.map((q) => (
@@ -501,7 +540,11 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
                 onClick={() => uiStore.setActiveSpace('synapse')}
                 style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', cursor: 'pointer' }}
               >
-                <span style={{ fontWeight: 600 }}>⚡ {q.kind === 'todo' ? '待办' : '闪念'}：{q.title}</span> — {q.content}
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SpaceIcon uiStore={uiStore} name="synapse" size={14} />
+                  <span>{q.kind === 'todo' ? '待办' : '闪念'}：{q.title}</span>
+                </span>{' '}
+                — {q.content}
               </div>
             ))}
           </div>

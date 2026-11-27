@@ -8,6 +8,7 @@ import type {
   ReadingStatus,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
+import { SpaceIcon } from '../icons.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import {
   annotationQuoteStyle,
@@ -140,13 +141,15 @@ export function ArchiveSpaceView({ uiStore, onReloadOverview }: SpaceCommonProps
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" onClick={() => setModalMode(modalMode === 'url' ? 'none' : 'url')} style={uiPrimaryBtn}>
-            🌐 网址抓取精读
+            <SpaceIcon uiStore={uiStore} name="globe" size={14} />
+            <span>网址抓取精读</span>
           </button>
           <button type="button" onClick={() => setModalMode(modalMode === 'create' ? 'none' : 'create')} style={uiGhostBtn}>
             + 新建阅读书稿
           </button>
-          <label style={{ ...uiGhostBtn, display: 'inline-flex', alignItems: 'center' }}>
-            📂 导入本地文稿
+          <label style={uiGhostBtn}>
+            <SpaceIcon uiStore={uiStore} name="folder" size={14} />
+            <span>导入本地文稿</span>
             <input type="file" accept=".md,.txt,.markdown,.html" onChange={handleLocalFileUpload} style={{ display: 'none' }} />
           </label>
         </div>
@@ -155,7 +158,10 @@ export function ArchiveSpaceView({ uiStore, onReloadOverview }: SpaceCommonProps
       {/* URL Importer Form */}
       {modalMode === 'url' && (
         <div style={uiCard}>
-          <div style={{ fontWeight: 700, marginBottom: 6 }}>🌐 内置网页正文提取入库（无需浏览器插件，自动清洗广告噪音）</div>
+          <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <SpaceIcon uiStore={uiStore} name="globe" size={15} />
+            <span>内置网页正文提取入库（无需浏览器插件，自动清洗广告噪音）</span>
+          </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               type="url"
@@ -426,6 +432,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
       {/* Reader Top Bar */}
       <div style={{ ...uiCard, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <SpaceIcon uiStore={uiStore} name="reader" size={16} />
           <select
             value={doc?.archive?.id || ''}
             onChange={(e) => e.target.value && uiStore.navigateToReader(e.target.value)}
@@ -433,7 +440,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
           >
             {(overview?.recentArchives ?? []).map((a) => (
               <option key={a.id} value={a.id}>
-                📖 {a.title} ({a.progress}%)
+                {a.title} ({a.progress}%)
               </option>
             ))}
           </select>
@@ -468,7 +475,8 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               }
               style={uiPillBtn}
             >
-              🎧 朗读全文
+              <SpaceIcon uiStore={uiStore} name="audio" size={13} />
+              <span>朗读全文</span>
             </button>
           )}
           <button type="button" onClick={() => setShowSideCards((v) => !v)} style={uiGhostBtn}>
@@ -515,16 +523,20 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               />
             ))}
             <button type="button" onClick={() => void handleSaveSelectionCard('highlight')} style={uiPrimaryBtn}>
-              🖍 高亮卡
+              <SpaceIcon uiStore={uiStore} name="highlighter" size={13} />
+              <span>高亮卡</span>
             </button>
             <button type="button" onClick={() => void handleSaveSelectionCard('underline')} style={uiPillBtn}>
-              <u>U</u> 下划线
+              <SpaceIcon uiStore={uiStore} name="underline" size={13} />
+              <span>下划线</span>
             </button>
             <button type="button" onClick={() => void handleSaveSelectionCard('wavy')} style={uiPillBtn}>
-              〰 波浪存疑
+              <SpaceIcon uiStore={uiStore} name="wavy" size={13} />
+              <span>波浪存疑</span>
             </button>
             <button type="button" onClick={() => void handleLookupSelection()} style={uiPillBtn}>
-              🔍 查词释义
+              <SpaceIcon uiStore={uiStore} name="search" size={13} />
+              <span>查词释义</span>
             </button>
             <button
               type="button"
@@ -553,14 +565,16 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               }
               style={uiPillBtn}
             >
-              🎧 朗读选段
+              <SpaceIcon uiStore={uiStore} name="audio" size={13} />
+              <span>朗读选段</span>
             </button>
           </div>
 
           {lookupData && (
             <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(0,0,0,0.22)', fontSize: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                🔍 词典与语境快查：{lookupData.term} {lookupData.phonetic || ''}
+              <div style={{ fontWeight: 700, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <SpaceIcon uiStore={uiStore} name="search" size={13} />
+                <span>词典与语境快查：{lookupData.term} {lookupData.phonetic || ''}</span>
               </div>
               {lookupData.definitions.map((d, i) => (
                 <div key={i} style={{ marginBottom: 2 }}>• {d}</div>
@@ -580,8 +594,9 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             overflowY: 'auto',
           }}
         >
-          <div style={{ fontSize: 11, opacity: 0.58, marginBottom: 10 }}>
-            💡 提示：用鼠标在正文中划选任意句子，即可呼出「高亮 / 下划线 / 波浪线 / 查词 / AI 助读 / 速记板 / 朗读」工具条
+          <div style={{ fontSize: 11, opacity: 0.62, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <SpaceIcon uiStore={uiStore} name="lightbulb" size={13} />
+            <span>提示：用鼠标在正文中划选任意句子，即可呼出「高亮 / 下划线 / 波浪线 / 查词 / AI 助读 / 速记板 / 朗读」工具条</span>
           </div>
           {doc ? (
             doc.content.split(/\n{2,}/).map((para, idx) => renderDecoratedParagraph(para, idx))
@@ -592,8 +607,9 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
 
         {showSideCards && (
           <div style={{ ...uiCard, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ fontWeight: 700, fontSize: 13 }}>
-              ✨ 本篇旁批卡片 ({doc?.highlights.length ?? 0})
+            <div style={{ fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <SpaceIcon uiStore={uiStore} name="highlights" size={14} />
+              <span>本篇旁批卡片 ({doc?.highlights.length ?? 0})</span>
             </div>
             {(doc?.highlights ?? []).map((h) => (
               <div
@@ -626,7 +642,8 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
                     }}
                     style={uiPillBtn}
                   >
-                    🧠 挂入脑图
+                    <SpaceIcon uiStore={uiStore} name="mind" size={12} />
+                    <span>挂入脑图</span>
                   </button>
                   <button
                     type="button"

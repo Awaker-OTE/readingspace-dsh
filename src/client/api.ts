@@ -6,6 +6,7 @@ import type {
   DiscoveredVault,
   GlobalSearchResult,
   HighlightColor,
+  IconStyle,
   IntegrationsConfig,
   LookupResult,
   MindMapDoc,
@@ -169,6 +170,7 @@ export const rsApi = {
   updateConfig: (patch: {
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    iconStyle?: IconStyle
     ttsRate?: number
     integrations?: Partial<IntegrationsConfig>
   }) =>

@@ -5,9 +5,23 @@
  * Every space (Home, Archive, Reader, Highlights, Synapse, Mind, Audio, Data, Settings)
  * communicates exclusively through typed intents here — zero ad-hoc glue code!
  */
-import type { SpaceId } from '../core/types.ts'
+import type { IconStyle, SpaceId } from '../core/types.ts'
 
 export type PresentationMode = 'workspace' | 'companion'
+
+const ICON_STYLE_STORAGE_KEY = 'dsh-readingspace:icon-style:v1'
+
+function readCachedIconStyle(): IconStyle {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(ICON_STYLE_STORAGE_KEY)
+      if (v === 'emoji' || v === 'lucide') return v
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'lucide'
+}
 
 export interface AudioTrack {
   id: string
@@ -19,6 +33,7 @@ export interface AudioTrack {
 export interface ReadingSpaceUiState {
   open: boolean
   presentation: PresentationMode
+  iconStyle: IconStyle
   activeSpace: SpaceId
   /** Active Reader target (archiveId or relative notePath) */
   readerTarget: string | null
@@ -46,6 +61,7 @@ export class ReadingSpaceUiStore {
   private state: ReadingSpaceUiState = {
     open: false,
     presentation: 'workspace',
+    iconStyle: readCachedIconStyle(),
     activeSpace: 'home',
     readerTarget: 'arc-smart-reading',
     readerFocusQuote: null,
@@ -119,6 +135,20 @@ export class ReadingSpaceUiStore {
 
   setActiveSpace = (activeSpace: SpaceId): void => {
     this.emit({ activeSpace })
+  }
+
+  setIconStyle = (iconStyle: IconStyle): void => {
+    const normalized: IconStyle = iconStyle === 'emoji' ? 'emoji' : 'lucide'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ICON_STYLE_STORAGE_KEY, normalized)
+      }
+    } catch {
+      /* ignore */
+    }
+    if (this.state.iconStyle !== normalized) {
+      this.emit({ iconStyle: normalized })
+    }
   }
 
   // ── Cross-Space Navigation Intents (Intent Bus) ──

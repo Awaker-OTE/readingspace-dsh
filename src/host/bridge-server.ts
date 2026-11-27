@@ -483,6 +483,10 @@ export async function handleInternalPanelApi(
           payload.defaultPresentation === 'workspace' || payload.defaultPresentation === 'companion'
             ? payload.defaultPresentation
             : undefined,
+        iconStyle:
+          payload.iconStyle === 'lucide' || payload.iconStyle === 'emoji'
+            ? payload.iconStyle
+            : undefined,
         ttsRate: typeof payload.ttsRate === 'number' ? payload.ttsRate : undefined,
         integrations: payload.integrations as Partial<IntegrationsConfig> | undefined,
       })

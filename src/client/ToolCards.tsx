@@ -1,6 +1,8 @@
-import { useState } from 'react'
-import { annotationQuoteStyle, COLOR_TOKENS, STYLE_LABELS } from './spaces/shared-styles.ts'
+import { useState, useSyncExternalStore } from 'react'
 import type { AnnotationStyle, HighlightColor } from '../core/types.ts'
+import { RsIcon } from './icons.tsx'
+import { annotationQuoteStyle, COLOR_TOKENS, STYLE_LABELS } from './spaces/shared-styles.ts'
+import type { ReadingSpaceUiStore } from './state.ts'
 
 interface ToolViewBlockShape {
   isError?: boolean
@@ -11,6 +13,7 @@ interface ToolViewBlockShape {
 export interface ReadingSpaceToolCardProps {
   toolName: string
   block?: ToolViewBlockShape
+  uiStore?: ReadingSpaceUiStore
   onOpenReader?: (target: string) => void
   onOpenMindMap?: (id: string) => void
 }
@@ -25,13 +28,20 @@ const TOOL_TITLES: Record<string, string> = {
   rs_upsert_mindmap: 'ReadingSpace 思维导图构建',
 }
 
+const noopSubscribe = () => () => {}
+
 export function ReadingSpaceToolCard({
   toolName,
   block,
+  uiStore,
   onOpenReader,
   onOpenMindMap,
 }: ReadingSpaceToolCardProps) {
   const [expanded, setExpanded] = useState(true)
+  const iconStyle = useSyncExternalStore(
+    uiStore ? uiStore.subscribe : noopSubscribe,
+    () => (uiStore ? uiStore.getSnapshot().iconStyle : 'lucide'),
+  )
   const meta = (block?.meta ?? {}) as Record<string, unknown>
   const args = (block?.arguments ?? {}) as Record<string, unknown>
   const isError = block?.isError === true
@@ -91,17 +101,21 @@ export function ReadingSpaceToolCard({
         <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
           {toolName === 'rs_overview' && meta.libraryName !== undefined && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(99,102,241,0.12)', fontSize: 12 }}>
-                📚 藏书：{String(meta.totalArchives ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(99,102,241,0.12)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <RsIcon name="archive" mode={iconStyle} size={13} />
+                <span>藏书：{String(meta.totalArchives ?? 0)}</span>
               </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(234,179,8,0.14)', fontSize: 12 }}>
-                ✨ 摘录卡：{String(meta.totalHighlights ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(234,179,8,0.14)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <RsIcon name="highlights" mode={iconStyle} size={13} />
+                <span>摘录卡：{String(meta.totalHighlights ?? 0)}</span>
               </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(16,185,129,0.12)', fontSize: 12 }}>
-                ⚡ 闪念/待办：{String(meta.totalQuickNotes ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(16,185,129,0.12)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <RsIcon name="synapse" mode={iconStyle} size={13} />
+                <span>闪念/待办：{String(meta.totalQuickNotes ?? 0)}</span>
               </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(139,92,246,0.14)', fontSize: 12 }}>
-                🧠 脑图：{String(meta.totalMindMaps ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(139,92,246,0.14)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <RsIcon name="mind" mode={iconStyle} size={13} />
+                <span>脑图：{String(meta.totalMindMaps ?? 0)}</span>
               </span>
             </div>
           )}
