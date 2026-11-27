@@ -1,0 +1,8 @@
+# ReadingSpace bundle patch layer for DeepSeek Harness (dsh).
+# Loads the Node host half (`lib/index.js`: Vault store, Web/MN HTTP bridge,
+# model-facing `rs_*` tools, and bundled reading companion skill) and lets the
+# Web/Desktop shell auto-discover `./client` via `package.json#dsh.client`.
+- insert:
+    - id: readingspace
+      name: 'dsh-readingspace'
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-readingspace' && e.options.id !== 'readingspace' && !e.disabled)"
