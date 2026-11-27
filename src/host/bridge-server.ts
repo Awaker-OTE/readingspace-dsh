@@ -1,17 +1,21 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { SAMPLE_MN_EXPORT, SAMPLE_WEB_CLIP } from '../core/seed.ts'
 import {
   READING_SPACE_WEB_PROTOCOL_VERSION,
+  type AnnotationStyle,
+  type ArchiveItemType,
   type BridgeRuntimeStatus,
-  type HighlightSourceKind,
+  type HighlightColor,
+  type IntegrationsConfig,
   type MarginNoteExportPackage,
+  type MindMapNode,
   type QuickNotePayload,
+  type ReadingStatus,
   type WebPageUpsertPayload,
 } from '../core/types.ts'
-import { discoverLocalVaults } from '../core/vault-store.ts'
+import { discoverObsidianVaultsOptIn } from '../core/vault-store.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
 
-const MAX_JSON_BODY = 10 * 1024 * 1024
+const MAX_JSON_BODY = 12 * 1024 * 1024
 
 export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
@@ -52,16 +56,27 @@ export function writeJson(
 }
 
 /**
- * Shared protocol handler for `/api/v1/*` requests coming from `readingspace-web`
- * browser extension or `readingspace-mn` MarginNote 4 addon.
+ * Optional external Bridge protocol (`/api/v1/*`) — strictly gated on
+ * `config.integrations.webMnBridgeEnabled === true`!
  */
 export async function handleReadingSpaceBridgeV1(
   configMgr: ReadingSpaceConfigManager,
   req: IncomingMessage,
   res: ServerResponse,
   subPath: string,
-  options?: { requireBearerToken?: boolean },
 ): Promise<void> {
+  const cfg = configMgr.getConfig()
+  if (!cfg.integrations.webMnBridgeEnabled) {
+    writeJson(res, 403, {
+      ok: false,
+      error: {
+        code: 'BRIDGE_DISABLED',
+        message: 'External Web/MarginNote connector is disabled by default. Enable it in ReadingSpace Settings → Integrations.',
+      },
+    })
+    return
+  }
+
   const origin = req.headers.origin
   const corsHeaders: Record<string, string> = origin
     ? {
@@ -77,25 +92,17 @@ export async function handleReadingSpaceBridgeV1(
     return
   }
 
-  const cfg = configMgr.getConfig()
-  if (options?.requireBearerToken && subPath !== '/api/v1/health') {
+  if (subPath !== '/api/v1/health') {
     const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
     const headerToken = String(req.headers['x-readingspace-token'] || '').trim()
     const provided = auth || headerToken
-    // Accept token when configured; allow empty token only if user cleared token intentionally
-    if (cfg.bridgeToken && provided !== cfg.bridgeToken) {
-      writeJson(
-        res,
-        401,
-        { ok: false, error: { code: 'INVALID_TOKEN', message: 'Invalid ReadingSpace bridge token.' } },
-        corsHeaders,
-      )
+    if (cfg.integrations.bridgeToken && provided !== cfg.integrations.bridgeToken) {
+      writeJson(res, 401, { ok: false, error: { code: 'INVALID_TOKEN', message: 'Invalid bridge token.' } }, corsHeaders)
       return
     }
   }
 
   const store = configMgr.getStore()
-
   try {
     if (req.method === 'GET' && subPath === '/api/v1/health') {
       writeJson(
@@ -104,10 +111,9 @@ export async function handleReadingSpaceBridgeV1(
         {
           ok: true,
           service: 'ReadingSpace DSH Bridge',
-          host: 'DeepSeek Harness',
           protocolVersion: READING_SPACE_WEB_PROTOCOL_VERSION,
-          pluginVersion: '0.1.0',
-          vaultName: store.getVaultName(),
+          pluginVersion: '0.2.0',
+          libraryName: store.getLibraryName(),
         },
         corsHeaders,
       )
@@ -116,16 +122,12 @@ export async function handleReadingSpaceBridgeV1(
 
     if (req.method === 'GET' && subPath === '/api/v1/folders') {
       const folders = await store.listFolders()
-      writeJson(res, 200, { ok: true, folders, defaultFolder: 'ReadingSpace/Inbox' }, corsHeaders)
+      writeJson(res, 200, { ok: true, folders, defaultFolder: 'Library/Inbox' }, corsHeaders)
       return
     }
 
     if (req.method === 'POST' && subPath === '/api/v1/pages/upsert') {
       const body = (await readJsonBody(req)) as unknown as WebPageUpsertPayload
-      if (!body?.page?.pageId && !body?.page?.url) {
-        writeJson(res, 400, { ok: false, error: { code: 'INVALID_PAYLOAD', message: 'page.pageId or page.url is required.' } }, corsHeaders)
-        return
-      }
       const result = await store.upsertWebPage(body)
       writeJson(res, 200, { ok: true, ...result }, corsHeaders)
       return
@@ -140,16 +142,7 @@ export async function handleReadingSpaceBridgeV1(
 
     if (req.method === 'GET' && subPath === '/api/v1/quick-notes') {
       const notes = await store.listQuickNotes()
-      writeJson(
-        res,
-        200,
-        {
-          ok: true,
-          vaultName: store.getVaultName(),
-          notes: notes.map((n) => ({ ...n, obsidianUri: '' })),
-        },
-        corsHeaders,
-      )
+      writeJson(res, 200, { ok: true, vaultName: store.getLibraryName(), notes }, corsHeaders)
       return
     }
 
@@ -160,57 +153,19 @@ export async function handleReadingSpaceBridgeV1(
       return
     }
 
-    if (req.method === 'POST' && (subPath === '/api/v1/quick-notes/read' || subPath === '/api/v1/quick-notes/find-by-client-note-id')) {
-      const body = await readJsonBody(req)
-      const key = String(body.clientNoteId || body.notePath || '')
-      const found = await store.readQuickNote(key)
-      if (!found) {
-        writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'QuickNote not found.' } }, corsHeaders)
-        return
-      }
-      writeJson(res, 200, { ok: true, ...found }, corsHeaders)
-      return
-    }
-
     if (req.method === 'POST' && subPath === '/api/v1/synapse-notes/upsert') {
       const body = await readJsonBody(req)
-      const saved = await store.upsertSynapsePrompt({
+      const note = await store.upsertSynapsePrompt({
         id: typeof body.id === 'string' ? body.id : undefined,
         title: typeof body.title === 'string' ? body.title : undefined,
         content: String(body.content || ''),
         tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
-        sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : undefined,
-        sourceTitle: typeof body.sourceTitle === 'string' ? body.sourceTitle : undefined,
       })
-      writeJson(res, 200, { ok: true, note: saved }, corsHeaders)
+      writeJson(res, 200, { ok: true, note }, corsHeaders)
       return
     }
 
-    if (req.method === 'POST' && subPath === '/api/v1/synapse-notes/read') {
-      const items = await store.listSynapsePrompts()
-      writeJson(res, 200, { ok: true, items }, corsHeaders)
-      return
-    }
-
-    if (req.method === 'POST' && subPath === '/api/v1/synapse-notes/delete') {
-      const body = await readJsonBody(req)
-      const deleted = await store.deleteSynapsePrompt(String(body.id || ''))
-      writeJson(res, 200, { ok: true, deleted }, corsHeaders)
-      return
-    }
-
-    if (req.method === 'POST' && subPath === '/api/v1/assets/upload') {
-      const body = await readJsonBody(req, 30 * 1024 * 1024)
-      const assetPath = await store.saveAsset(
-        'ReadingSpace/Assets',
-        String(body.filename || 'upload.bin'),
-        String(body.dataBase64 || ''),
-      )
-      writeJson(res, 200, { ok: true, assetPath }, corsHeaders)
-      return
-    }
-
-    writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `Unknown bridge route: ${subPath}` } }, corsHeaders)
+    writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `Unknown route: ${subPath}` } }, corsHeaders)
   } catch (error) {
     const err = error as { statusCode?: number; code?: string; message?: string }
     writeJson(
@@ -223,14 +178,14 @@ export async function handleReadingSpaceBridgeV1(
 }
 
 /**
- * Manages the optional standalone `127.0.0.1:27124` HTTP listener with graceful
- * coexistence when Obsidian ReadingSpace already holds port 27124.
+ * Standalone localhost bridge controller — stays completely OFF by default
+ * until the user explicitly enables `integrations.webMnBridgeEnabled`.
  */
 export class StandaloneBridgeController {
   private server: Server | null = null
   private dshRouteActive = false
   private state: BridgeRuntimeStatus['standaloneState'] = 'disabled'
-  private message = '未启用'
+  private message = '未开启（默认独立运行，不监听外部端口）'
 
   constructor(private readonly configMgr: ReadingSpaceConfigManager) {}
 
@@ -242,8 +197,8 @@ export class StandaloneBridgeController {
     const cfg = this.configMgr.getConfig()
     return {
       dshRouteActive: this.dshRouteActive,
-      dshRoutePrefix: '/readingspace/bridge/api/v1',
-      standalonePort: cfg.bridgePort,
+      webMnBridgeEnabled: cfg.integrations.webMnBridgeEnabled,
+      standalonePort: cfg.integrations.bridgePort,
       standaloneState: this.state,
       standaloneMessage: this.message,
     }
@@ -252,35 +207,34 @@ export class StandaloneBridgeController {
   async sync(): Promise<void> {
     await this.stop()
     const cfg = this.configMgr.getConfig()
-    if (!cfg.bridgeEnabled || !cfg.autoTakeoverPort) {
+    if (!cfg.integrations.webMnBridgeEnabled) {
       this.state = 'disabled'
-      this.message = '独立端口监听已关闭（仍可通过 DSH 内置路由访问）'
+      this.message = '未开启（当前为纯独立空间模式）'
       return
     }
 
+    const port = cfg.integrations.bridgePort
     const srv = createServer((req, res) => {
-      const url = new URL(req.url || '/', `http://127.0.0.1:${cfg.bridgePort}`)
-      void handleReadingSpaceBridgeV1(this.configMgr, req, res, url.pathname, {
-        requireBearerToken: true,
-      })
+      const url = new URL(req.url || '/', `http://127.0.0.1:${port}`)
+      void handleReadingSpaceBridgeV1(this.configMgr, req, res, url.pathname)
     })
 
     try {
       await new Promise<void>((resolvePromise, rejectPromise) => {
         srv.once('error', rejectPromise)
-        srv.listen(cfg.bridgePort, '127.0.0.1', () => {
+        srv.listen(port, '127.0.0.1', () => {
           srv.off('error', rejectPromise)
           resolvePromise()
         })
       })
       this.server = srv
       this.state = 'listening'
-      this.message = `DSH 已守护监听 127.0.0.1:${cfg.bridgePort}（可直接接收 Web / MarginNote 推送）`
+      this.message = `外部接收服务运行中 (127.0.0.1:${port})`
     } catch (error) {
       const code = (error as { code?: string })?.code
       if (code === 'EADDRINUSE') {
         this.state = 'obsidian-occupied'
-        this.message = `端口 ${cfg.bridgePort} 已由 Obsidian ReadingSpace 占用，已自动切换为共享 Vault 协同模式`
+        this.message = `端口 ${port} 已被本机其他服务占用`
       } else {
         this.state = 'error'
         this.message = error instanceof Error ? error.message : String(error)
@@ -292,19 +246,18 @@ export class StandaloneBridgeController {
     const srv = this.server
     this.server = null
     if (!srv) return
-    await new Promise<void>((resolvePromise) => {
+    await new Promise<void>((r) => {
       try {
-        srv.close(() => resolvePromise())
+        srv.close(() => r())
       } catch {
-        resolvePromise()
+        r()
       }
     })
   }
 }
 
 /**
- * Internal same-origin RPC handler mounted at `/readingspace/api/<method>`
- * for the DSH Web & Desktop UI panel and `@rs` inline reference trigger.
+ * Unified same-origin RPC dispatcher (`/readingspace/api/<method>`) for all 9 spaces.
  */
 export async function handleInternalPanelApi(
   configMgr: ReadingSpaceConfigManager,
@@ -316,170 +269,248 @@ export async function handleInternalPanelApi(
 
   switch (method) {
     case 'overview':
-      return store.getOverview(bridgeCtrl.getStatus())
+      return {
+        overview: await store.getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
+        config: configMgr.getConfig(),
+      }
 
+    // ── Archive & Reader ──
+    case 'archives.list':
+      return {
+        archives: await store.listArchives({
+          status: (payload.status as ReadingStatus | 'all' | undefined) ?? 'all',
+          itemType: (payload.itemType as ArchiveItemType | 'all' | undefined) ?? 'all',
+          query: typeof payload.query === 'string' ? payload.query : undefined,
+        }),
+      }
+
+    case 'archives.create': {
+      const title = String(payload.title ?? '').trim()
+      const content = String(payload.content ?? '').trim()
+      if (!title || !content) throw new Error('标题与正文不能为空')
+      const archive = await store.createOrUpdateArchiveDocument({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        title,
+        author: typeof payload.author === 'string' ? payload.author : undefined,
+        itemType: (payload.itemType as ArchiveItemType | undefined) ?? 'markdown',
+        content,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+      })
+      return { archive }
+    }
+
+    case 'archives.importUrl': {
+      const url = String(payload.url ?? '').trim()
+      if (!url) throw new Error('请输入有效的网页 URL')
+      const archive = await store.importUrlToArchive(
+        url,
+        typeof payload.title === 'string' ? payload.title : undefined,
+      )
+      return { archive }
+    }
+
+    case 'archives.progress': {
+      const archiveId = String(payload.archiveId ?? '').trim()
+      const archive = await store.updateArchiveProgress(archiveId, {
+        progress: typeof payload.progress === 'number' ? payload.progress : undefined,
+        readingStatus: payload.readingStatus as ReadingStatus | undefined,
+        addMinutes: typeof payload.addMinutes === 'number' ? payload.addMinutes : undefined,
+      })
+      return { archive }
+    }
+
+    case 'documents.read': {
+      const target = String(payload.target ?? '').trim()
+      if (!target) throw new Error('target is required')
+      return store.readDocument(target)
+    }
+
+    // ── Highlights ──
     case 'highlights.list':
       return {
         highlights: await store.getAllHighlights({
           query: typeof payload.query === 'string' ? payload.query : undefined,
-          sourceKind: (payload.sourceKind as HighlightSourceKind | 'all' | undefined) ?? 'all',
-          tag: typeof payload.tag === 'string' ? payload.tag : undefined,
+          archiveId: typeof payload.archiveId === 'string' ? payload.archiveId : undefined,
           filePath: typeof payload.filePath === 'string' ? payload.filePath : undefined,
-          limit: typeof payload.limit === 'number' ? payload.limit : 100,
+          style: (payload.style as AnnotationStyle | 'all' | undefined) ?? 'all',
+          color: (payload.color as HighlightColor | 'all' | undefined) ?? 'all',
+          tag: typeof payload.tag === 'string' ? payload.tag : undefined,
+          limit: typeof payload.limit === 'number' ? payload.limit : 120,
         }),
       }
 
-    case 'highlights.create': {
+    case 'highlights.upsert': {
       const content = String(payload.content ?? '').trim()
-      if (!content) throw new Error('高亮内容不能为空')
-      const filePath = String(payload.filePath ?? 'ReadingSpace/DSH 摘录收集.md').trim()
-      const created = await store.upsertHighlight({
+      if (!content) throw new Error('摘录内容不能为空')
+      const filePath = String(payload.filePath ?? 'Library/Inbox/独立摘录卡片盒.md').trim()
+      const highlight = await store.upsertHighlight({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        archiveId: typeof payload.archiveId === 'string' ? payload.archiveId : undefined,
         filePath,
-        content,
-        sourceKind: (payload.sourceKind as HighlightSourceKind | undefined) ?? 'dsh',
         sourceTitle: typeof payload.sourceTitle === 'string' ? payload.sourceTitle : undefined,
-        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : ['dsh'],
-        comments: typeof payload.comment === 'string' && payload.comment.trim() !== ''
-          ? [
-              {
-                id: `cmt-${Date.now()}`,
-                content: payload.comment.trim(),
-                type: 'manual',
-                timestamp: new Date().toISOString(),
-                created: Date.now(),
-                updated: Date.now(),
-              },
-            ]
-          : [],
+        cardTitle: typeof payload.cardTitle === 'string' ? payload.cardTitle : undefined,
+        parentCardId: typeof payload.parentCardId === 'string' ? payload.parentCardId : undefined,
+        content,
+        style: (payload.style as AnnotationStyle | undefined) ?? 'highlight',
+        color: (payload.color as HighlightColor | undefined) ?? 'yellow',
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        comments:
+          typeof payload.comment === 'string' && payload.comment.trim() !== ''
+            ? [
+                {
+                  id: `cmt-${Date.now()}`,
+                  content: payload.comment.trim(),
+                  type: 'manual',
+                  timestamp: new Date().toISOString(),
+                  created: Date.now(),
+                  updated: Date.now(),
+                },
+              ]
+            : undefined,
       })
-      return { highlight: created }
+      return { highlight }
     }
 
     case 'highlights.comment': {
       const highlightId = String(payload.highlightId ?? '').trim()
       const comment = String(payload.comment ?? '').trim()
-      if (!highlightId || !comment) throw new Error('highlightId and comment are required')
       const updated = await store.addHighlightComment(
         highlightId,
         comment,
         payload.type === 'ai' ? 'ai' : 'manual',
       )
-      if (!updated) throw new Error(`未找到高亮卡片: ${highlightId}`)
+      if (!updated) throw new Error('未找到目标卡片')
       return { highlight: updated }
     }
 
+    // ── QuickNotes & Synapse Staging ──
     case 'quicknotes.list':
       return {
         quickNotes: await store.listQuickNotes(),
         synapsePrompts: await store.listSynapsePrompts(),
       }
 
-    case 'quicknotes.create': {
+    case 'quicknotes.upsert': {
       const content = String(payload.content ?? '').trim()
-      if (!content) throw new Error('闪念内容不能为空')
-      const res = await store.upsertQuickNote({
-        clientNoteId: typeof payload.clientNoteId === 'string' ? payload.clientNoteId : `dsh-qn-${Date.now()}`,
-        title: typeof payload.title === 'string' && payload.title.trim() !== ''
-          ? payload.title.trim()
-          : content.slice(0, 28),
+      if (!content) throw new Error('内容不能为空')
+      return store.upsertQuickNote({
+        clientNoteId: typeof payload.clientNoteId === 'string' ? payload.clientNoteId : `qn-${Date.now()}`,
+        kind: payload.kind === 'todo' ? 'todo' : 'note',
+        completed: typeof payload.completed === 'boolean' ? payload.completed : false,
+        linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+        linkedHighlightId: typeof payload.linkedHighlightId === 'string' ? payload.linkedHighlightId : undefined,
+        title: typeof payload.title === 'string' && payload.title.trim() !== '' ? payload.title.trim() : content.slice(0, 28),
         content,
-        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : ['闪念', 'dsh'],
-        targetFolder: typeof payload.targetFolder === 'string' ? payload.targetFolder : 'ReadingSpace/Inbox',
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
       })
-      return res
     }
 
-    case 'notes.list':
-      return {
-        notes: await store.listMarkdownNotes(typeof payload.limit === 'number' ? payload.limit : 60),
-      }
-
-    case 'notes.read': {
-      const notePath = String(payload.notePath ?? '').trim()
-      if (!notePath) throw new Error('notePath is required')
-      return store.readMarkdownNote(notePath)
+    case 'quicknotes.toggleTodo': {
+      const item = await store.toggleQuickNoteTodo(String(payload.clientNoteId ?? ''))
+      return { item }
     }
 
-    case 'vaults.discover': {
-      const vaults = await discoverLocalVaults(configMgr.getDefaultVaultPath())
-      return {
-        currentConfig: configMgr.getConfig(),
-        bridge: bridgeCtrl.getStatus(),
-        vaults,
-      }
+    case 'synapse.upsert': {
+      const item = await store.upsertSynapsePrompt({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        title: typeof payload.title === 'string' ? payload.title : undefined,
+        content: String(payload.content ?? ''),
+        sourceTitle: typeof payload.sourceTitle === 'string' ? payload.sourceTitle : undefined,
+        sourceRef: typeof payload.sourceRef === 'string' ? payload.sourceRef : undefined,
+        selected: typeof payload.selected === 'boolean' ? payload.selected : true,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+      })
+      return { item, synapsePrompts: await store.listSynapsePrompts() }
     }
 
+    case 'synapse.reorder': {
+      const list = await store.reorderSynapsePrompt(
+        String(payload.id ?? ''),
+        payload.direction === 'up' ? 'up' : 'down',
+      )
+      return { synapsePrompts: list }
+    }
+
+    case 'synapse.delete': {
+      await store.deleteSynapsePrompt(String(payload.id ?? ''))
+      return { synapsePrompts: await store.listSynapsePrompts() }
+    }
+
+    // ── Mind Space ──
+    case 'mindmaps.list':
+      return { mindMaps: await store.listMindMaps() }
+
+    case 'mindmaps.save': {
+      const doc = await store.saveMindMap({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        title: String(payload.title ?? '未命名思维导图'),
+        description: typeof payload.description === 'string' ? payload.description : undefined,
+        linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+        root: payload.root as MindMapNode,
+      })
+      return { mindMap: doc, mermaid: store.exportMindMapAsMermaid(doc) }
+    }
+
+    case 'mindmaps.attachHighlight': {
+      return store.attachHighlightToMindMap(
+        String(payload.highlightId ?? ''),
+        typeof payload.mindMapId === 'string' ? payload.mindMapId : undefined,
+        typeof payload.parentNodeId === 'string' ? payload.parentNodeId : undefined,
+      )
+    }
+
+    case 'mindmaps.mermaid': {
+      const maps = await store.listMindMaps()
+      const found = maps.find((m) => m.id === payload.id) ?? maps[0]
+      return { mermaid: found ? store.exportMindMapAsMermaid(found) : '' }
+    }
+
+    // ── Lookup, Search & Backup ──
+    case 'lookup.term':
+      return store.lookupTerm(String(payload.term ?? ''))
+
+    case 'search.global':
+      return store.globalSearch(String(payload.query ?? ''))
+
+    case 'data.exportBackup':
+      return store.exportFullBackupBundle()
+
+    // ── Settings & Opt-in External Connectors ──
     case 'config.update': {
       const updated = await configMgr.update({
-        vaultPath: typeof payload.vaultPath === 'string' ? payload.vaultPath : undefined,
-        bridgeEnabled: typeof payload.bridgeEnabled === 'boolean' ? payload.bridgeEnabled : undefined,
-        bridgePort: typeof payload.bridgePort === 'number' ? payload.bridgePort : undefined,
-        bridgeToken: typeof payload.bridgeToken === 'string' ? payload.bridgeToken : undefined,
-        autoTakeoverPort: typeof payload.autoTakeoverPort === 'boolean' ? payload.autoTakeoverPort : undefined,
+        standaloneLibraryPath: typeof payload.standaloneLibraryPath === 'string' ? payload.standaloneLibraryPath : undefined,
+        defaultPresentation:
+          payload.defaultPresentation === 'workspace' || payload.defaultPresentation === 'companion'
+            ? payload.defaultPresentation
+            : undefined,
+        ttsRate: typeof payload.ttsRate === 'number' ? payload.ttsRate : undefined,
+        integrations: payload.integrations as Partial<IntegrationsConfig> | undefined,
       })
       await bridgeCtrl.sync()
       return {
         config: updated,
         bridge: bridgeCtrl.getStatus(),
-        overview: await configMgr.getStore().getOverview(bridgeCtrl.getStatus()),
+        overview: await configMgr.getStore().getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
       }
     }
 
-    case 'bridge.simulate': {
-      const kind = String(payload.kind || 'web')
-      if (kind === 'marginnote') {
-        const pkg: MarginNoteExportPackage = {
-          ...SAMPLE_MN_EXPORT,
-          exportId: `mn-sim-${Date.now()}`,
-          excerpts: [
-            {
-              mnNoteId: `MN-SIM-${Date.now().toString(36).toUpperCase()}`,
-              mnDocMd5: '9f8e7d6c5b4a3210fedcba9876543210',
-              text: String(payload.text || '知识的价值不在于收集了多少摘录，而在于它们在下一次思考时能否与当前问题产生碰撞。'),
-              range: { startPage: 88, endPage: 88 },
-              color: 'yellow',
-              createdAt: new Date().toISOString(),
-            },
-          ],
-          cards: [],
-        }
-        return store.importMarginNotePackage(pkg)
-      }
-      return store.upsertWebPage({
-        ...SAMPLE_WEB_CLIP,
-        annotations: [
-          {
-            annotationId: `web-sim-${Date.now().toString(36)}`,
-            pageId: SAMPLE_WEB_CLIP.page.pageId,
-            quote: String(payload.text || 'ReadingSpace Bridge 实时连通测试：网页划线已同步至 DeepSeek Harness 高亮空间。'),
-            comment: '通过多端兼容测试按钮实时写入',
-            color: 'green',
-            status: 'active',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ],
-      })
+    case 'integrations.scanObsidian': {
+      // Strictly called ONLY when the user explicitly toggles Obsidian integration ON
+      const vaults = await discoverObsidianVaultsOptIn()
+      return { vaults }
     }
 
-    case 'references.search': {
-      const query = typeof payload.query === 'string' ? payload.query.trim() : ''
-      const [highlights, quickNotes, notes] = await Promise.all([
-        store.getAllHighlights({ query, limit: 12 }),
-        store.listQuickNotes(),
-        store.listMarkdownNotes(15),
-      ])
-      const qLower = query.toLowerCase()
-      const matchedQuick = quickNotes
-        .filter((qn) => qLower === '' || `${qn.title}\n${qn.content}`.toLowerCase().includes(qLower))
-        .slice(0, 6)
-      const matchedNotes = notes
-        .filter((n) => qLower === '' || `${n.title}\n${n.notePath}`.toLowerCase().includes(qLower))
-        .slice(0, 6)
+    case 'integrations.syncObsidian': {
+      const vaultPath = String(payload.obsidianVaultPath || configMgr.getConfig().integrations.obsidianVaultPath || '').trim()
+      if (!vaultPath) throw new Error('请先选择或填写要同步的 Obsidian 库目录路径')
+      const direction =
+        payload.direction === 'import' || payload.direction === 'export' || payload.direction === 'both'
+          ? payload.direction
+          : 'import'
+      const result = await store.syncWithExternalObsidianVault(vaultPath, direction)
       return {
-        highlights,
-        quickNotes: matchedQuick,
-        notes: matchedNotes,
+        ...result,
+        overview: await store.getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
       }
     }
 

@@ -169,9 +169,7 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
             await initPromise
             const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname
             const subPath = pathname.slice('/readingspace/bridge'.length) || '/'
-            await handleReadingSpaceBridgeV1(configMgr, req, res, subPath, {
-              requireBearerToken: true,
-            })
+            await handleReadingSpaceBridgeV1(configMgr, req, res, subPath)
           },
         }),
       'dsh-readingspace: /readingspace/bridge routes',

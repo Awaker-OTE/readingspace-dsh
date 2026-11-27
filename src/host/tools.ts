@@ -1,5 +1,5 @@
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { HighlightSourceKind, MarginNoteExportPackage } from '../core/types.ts'
+import type { AnnotationStyle, HighlightColor, MindMapNode } from '../core/types.ts'
 import type { StandaloneBridgeController } from './bridge-server.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
 
@@ -27,222 +27,273 @@ export function registerReadingSpaceTools(
       defineTool({
         name: 'rs_overview',
         description:
-          'Get an overview of the active ReadingSpace knowledge vault across Obsidian, ReadingSpace Web clips, MarginNote PDF cards, and QuickNotes.',
+          'Get an overview of the personal ReadingSpace library: books/articles count, reading progress, highlight cards (highlight/underline/wavy), flash notes/tasks, and mindmaps.',
         parameters: {},
         output: {
           schema: {
             type: 'object',
             additionalProperties: true,
             properties: {
-              vaultName: { type: 'string', required: true },
-              vaultPath: { type: 'string', required: true },
+              libraryName: { type: 'string', required: true },
+              totalArchives: { type: 'number', required: true },
               totalHighlights: { type: 'number', required: true },
               totalQuickNotes: { type: 'number', required: true },
-              totalMarkdownNotes: { type: 'number', required: true },
+              totalMindMaps: { type: 'number', required: true },
             },
           },
           presentationMeta: (_args: Record<string, never>, value: Record<string, unknown>) => ({
-            vaultName: value.vaultName,
+            libraryName: value.libraryName,
+            totalArchives: value.totalArchives,
             totalHighlights: value.totalHighlights,
             totalQuickNotes: value.totalQuickNotes,
-            totalMarkdownNotes: value.totalMarkdownNotes,
-            bySource: value.bySource,
+            totalMindMaps: value.totalMindMaps,
+            streakDays: value.streakDays,
           }),
-          render: (_args: Record<string, never>, value: Record<string, unknown>): ContentTextBlock[] => {
-            const bySource = (value.bySource ?? {}) as Record<string, number>
-            const lines = [
-              `ReadingSpace Vault: ${String(value.vaultName)} (${String(value.vaultPath)})`,
-              `- Total Highlights: ${String(value.totalHighlights)} (Obsidian: ${bySource.obsidian ?? 0}, Web: ${bySource.web ?? 0}, MarginNote: ${bySource.marginnote ?? 0}, DSH: ${bySource.dsh ?? 0})`,
-              `- QuickNotes: ${String(value.totalQuickNotes)} | Markdown Notes: ${String(value.totalMarkdownNotes)}`,
-            ]
-            return [{ type: 'text', text: lines.join('\n') }]
-          },
+          render: (_args: Record<string, never>, v: Record<string, unknown>): ContentTextBlock[] => [
+            {
+              type: 'text',
+              text: [
+                `ReadingSpace: ${String(v.libraryName)}`,
+                `- 藏书与文章: ${String(v.totalArchives)} (在读: ${String(v.readingArchives)}, 已读完: ${String(v.finishedArchives)})`,
+                `- 高亮摘录卡: ${String(v.totalHighlights)} | 思跃闪念/待办: ${String(v.totalQuickNotes)} (待完成: ${String(v.pendingTodos)})`,
+                `- 思维导图: ${String(v.totalMindMaps)} | 活跃阅读天数: ${String(v.streakDays)}`,
+              ].join('\n'),
+            },
+          ],
         },
         execute: async (_args: Record<string, never>, exec: ToolRunContext) => {
           exec.signal.throwIfAborted()
-          const overview = await configMgr.getStore().getOverview(bridgeCtrl.getStatus())
-          return overview as unknown as Record<string, unknown>
+          const ov = await configMgr.getStore().getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode())
+          return ov as unknown as Record<string, unknown>
         },
       }),
     ),
   )
 
-  // 2. rs_search_highlights
+  // 2. rs_list_library
   disposers.push(
     ctx.tools.register(
       defineTool({
-        name: 'rs_search_highlights',
-        description:
-          'Search highlights, book excerpts, web annotations, and MarginNote cards stored in the ReadingSpace vault.',
+        name: 'rs_list_library',
+        description: 'List books, articles, and Markdown documents in the ReadingSpace archive shelf with reading progress.',
         parameters: {
-          query: {
-            type: 'string',
-            description: 'Optional keyword to match highlight text, book/article title, tags, or comments.',
-          },
-          sourceKind: {
-            type: 'string',
-            description: 'Optional source filter: all | obsidian | web | marginnote | dsh.',
-          },
-          tag: {
-            type: 'string',
-            description: 'Optional exact tag filter.',
-          },
-          limit: {
-            type: 'number',
-            description: 'Maximum highlights to return (default 15, max 50).',
-          },
+          status: { type: 'string', description: 'Optional filter: all | unread | reading | finished.' },
+          query: { type: 'string', description: 'Optional keyword filter.' },
         },
         output: {
           schema: {
             type: 'object',
             additionalProperties: false,
             properties: {
-              totalMatched: { type: 'number', required: true },
+              total: { type: 'number', required: true },
               items: {
                 type: 'array',
                 required: true,
-                items: {
-                  type: 'object',
-                  additionalProperties: true,
-                  properties: {
-                    id: { type: 'string', required: true },
-                    content: { type: 'string', required: true },
-                    filePath: { type: 'string', required: true },
-                  },
-                },
+                items: { type: 'object', additionalProperties: true, properties: { id: { type: 'string', required: true }, title: { type: 'string', required: true } } },
               },
             },
           },
-          presentationMeta: (_args: unknown, value: { totalMatched: number; items: Array<Record<string, unknown>> }) => ({
-            totalMatched: value.totalMatched,
-            previewItems: value.items.slice(0, 5).map((item) => ({
-              id: item.id,
-              content: String(item.content ?? '').slice(0, 220),
-              filePath: item.filePath,
-              sourceKind: item.sourceKind,
-              sourceTitle: item.sourceTitle,
-              pageNumber: item.pageNumber,
-              tags: item.tags,
-            })),
+          presentationMeta: (_args: unknown, v: { total: number; items: Array<Record<string, unknown>> }) => ({
+            total: v.total,
+            items: v.items.slice(0, 6),
           }),
-          render: (_args: unknown, value: { totalMatched: number; items: Array<Record<string, unknown>> }): ContentTextBlock[] => {
-            if (value.items.length === 0) {
-              return [{ type: 'text', text: 'No matching ReadingSpace highlights found.' }]
-            }
-            const formatted = value.items.map((item, idx) => {
-              const page = item.pageNumber ? ` (P.${String(item.pageNumber)})` : ''
-              const comments = Array.isArray(item.comments) && item.comments.length > 0
-                ? `\n  Comments: ${(item.comments as Array<{ content: string }>).map((c) => c.content).join(' | ')}`
-                : ''
-              return `[${idx + 1}] (${String(item.sourceKind ?? 'obsidian')}) id=${String(item.id)} | ${String(item.sourceTitle || item.filePath)}${page}\n  Quote: "${String(item.content)}"${comments}`
-            })
-            return [{ type: 'text', text: `Found ${value.totalMatched} ReadingSpace highlights:\n\n${formatted.join('\n\n')}` }]
-          },
+          render: (_args: unknown, v: { total: number; items: Array<Record<string, unknown>> }): ContentTextBlock[] => [
+            {
+              type: 'text',
+              text:
+                v.items.length === 0
+                  ? 'ReadingSpace 书架暂无匹配条目。'
+                  : v.items
+                      .map(
+                        (a, i) =>
+                          `[${i + 1}] id=${String(a.id)} | 《${String(a.title)}》 (${String(a.readingStatus)}, ${String(a.progress)}%) — path="${String(a.notePath)}"`,
+                      )
+                      .join('\n'),
+            },
+          ],
         },
-        execute: async (
-          args: { query?: string; sourceKind?: string; tag?: string; limit?: number },
-          exec: ToolRunContext,
-        ) => {
+        execute: async (args: { status?: string; query?: string }, exec: ToolRunContext) => {
           exec.signal.throwIfAborted()
-          const limit = Math.max(1, Math.min(50, Math.trunc(args.limit ?? 15)))
-          const items = await configMgr.getStore().getAllHighlights({
+          const items = await configMgr.getStore().listArchives({
+            status: (args.status as 'all' | 'unread' | 'reading' | 'finished' | undefined) ?? 'all',
             query: args.query,
-            sourceKind: (args.sourceKind as HighlightSourceKind | 'all' | undefined) ?? 'all',
-            tag: args.tag,
-            limit,
           })
-          return {
-            totalMatched: items.length,
-            items: items as unknown as Array<Record<string, unknown>>,
-          }
+          return { total: items.length, items: items as unknown as Array<Record<string, unknown>> }
         },
       }),
     ),
   )
 
-  // 3. rs_read_note
+  // 3. rs_import_url
   disposers.push(
     ctx.tools.register(
       defineTool({
-        name: 'rs_read_note',
-        description:
-          'Read the full Markdown content and linked highlights of a note, book summary, web clip, or MarginNote export inside the ReadingSpace vault.',
+        name: 'rs_import_url',
+        description: 'Fetch an HTTP(S) web article URL, extract clean readable Markdown content, and add it to the ReadingSpace library shelf.',
         parameters: {
-          notePath: {
-            type: 'string',
-            required: true,
-            description: 'Vault-relative Markdown path, e.g. "ReadingSpace/Books/Demo.md".',
-          },
+          url: { type: 'string', required: true, description: 'HTTP(S) URL to import into ReadingSpace.' },
+          title: { type: 'string', description: 'Optional custom title.' },
         },
         output: {
           schema: {
             type: 'object',
             additionalProperties: true,
             properties: {
-              notePath: { type: 'string', required: true },
+              id: { type: 'string', required: true },
               title: { type: 'string', required: true },
+              notePath: { type: 'string', required: true },
+            },
+          },
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            id: v.id,
+            title: v.title,
+            notePath: v.notePath,
+          }),
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
+            { type: 'text', text: `已抓取网页正文入库：《${String(v.title)}》 (${String(v.notePath)})` },
+          ],
+        },
+        execute: async (args: { url: string; title?: string }, exec: ToolRunContext) => {
+          exec.signal.throwIfAborted()
+          const arc = await configMgr.getStore().importUrlToArchive(args.url, args.title)
+          return arc as unknown as Record<string, unknown>
+        },
+      }),
+    ),
+  )
+
+  // 4. rs_read_document
+  disposers.push(
+    ctx.tools.register(
+      defineTool({
+        name: 'rs_read_document',
+        description: 'Read the full text and all highlight/annotation cards of a book or article in ReadingSpace by archive id or notePath.',
+        parameters: {
+          target: { type: 'string', required: true, description: 'Archive id (e.g. "arc-smart-reading") or relative Markdown path.' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              title: { type: 'string', required: true },
+              notePath: { type: 'string', required: true },
               content: { type: 'string', required: true },
               highlightCount: { type: 'number', required: true },
             },
           },
-          presentationMeta: (_args: unknown, value: Record<string, unknown>) => ({
-            notePath: value.notePath,
-            title: value.title,
-            highlightCount: value.highlightCount,
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            title: v.title,
+            notePath: v.notePath,
+            highlightCount: v.highlightCount,
           }),
-          render: (_args: unknown, value: Record<string, unknown>): ContentTextBlock[] => [
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
             {
               type: 'text',
-              text: `# ${String(value.title)} (${String(value.notePath)})\nLinked Highlights: ${String(value.highlightCount)}\n\n${String(value.content)}`,
+              text: `# ${String(v.title)} (${String(v.notePath)})\n已关联标注卡片: ${String(v.highlightCount)} 张\n\n${String(v.content)}`,
             },
           ],
         },
-        execute: async (args: { notePath: string }, exec: ToolRunContext) => {
+        execute: async (args: { target: string }, exec: ToolRunContext) => {
           exec.signal.throwIfAborted()
-          const note = await configMgr.getStore().readMarkdownNote(args.notePath)
+          const doc = await configMgr.getStore().readDocument(args.target)
           return {
-            notePath: note.notePath,
-            title: note.title,
-            content: note.content,
-            highlightCount: note.highlights.length,
-            highlights: note.highlights,
+            title: doc.title,
+            notePath: doc.notePath,
+            content: doc.content,
+            highlightCount: doc.highlights.length,
+            highlights: doc.highlights,
           }
         },
       }),
     ),
   )
 
-  // 4. rs_save_insight
+  // 5. rs_search_knowledge
   disposers.push(
     ctx.tools.register(
       defineTool({
-        name: 'rs_save_insight',
+        name: 'rs_search_knowledge',
         description:
-          'Save an AI reading insight, synthesis note, or annotation back into the ReadingSpace vault (either as an AI comment on an existing highlight or as a new QuickNote Markdown file).',
+          'Unified search across all ReadingSpace dimensions: library books/articles, three-state highlight cards (highlight/underline/wavy), flash notes/tasks, and mindmap nodes.',
+        parameters: {
+          query: { type: 'string', required: true, description: 'Keyword or phrase to search across ReadingSpace.' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              query: { type: 'string', required: true },
+              totalHits: { type: 'number', required: true },
+            },
+          },
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            query: v.query,
+            totalHits: v.totalHits,
+            previewHighlights: Array.isArray(v.highlights) ? (v.highlights as unknown[]).slice(0, 5) : [],
+          }),
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => {
+            const hls = (v.highlights ?? []) as Array<Record<string, unknown>>
+            const arcs = (v.archives ?? []) as Array<Record<string, unknown>>
+            const qns = (v.quickNotes ?? []) as Array<Record<string, unknown>>
+            const mms = (v.mindMaps ?? []) as Array<Record<string, unknown>>
+            const sections: string[] = [`ReadingSpace 全域检索 "${String(v.query)}" 共命中 ${String(v.totalHits)} 项：`]
+            if (arcs.length > 0) {
+              sections.push(`\n[藏书/文章]\n` + arcs.map((a) => `- (${String(a.id)}) 《${String(a.title)}》: ${String(a.summary ?? '')}`).join('\n'))
+            }
+            if (hls.length > 0) {
+              sections.push(
+                `\n[高亮摘录卡片]\n` +
+                  hls
+                    .map(
+                      (h) =>
+                        `- (${String(h.id)}) [${String(h.style ?? 'highlight')}/${String(h.color ?? 'yellow')}] ${String(h.cardTitle || h.sourceTitle || h.filePath)}: “${String(h.content)}”`,
+                    )
+                    .join('\n'),
+              )
+            }
+            if (qns.length > 0) {
+              sections.push(`\n[思跃闪念/待办]\n` + qns.map((q) => `- [${String(q.kind)}] ${String(q.title)}: ${String(q.content)}`).join('\n'))
+            }
+            if (mms.length > 0) {
+              sections.push(`\n[思维导图节点]\n` + mms.map((m) => `- 《${String(m.docTitle)}》 → ${String(m.nodeText)}`).join('\n'))
+            }
+            return [{ type: 'text', text: sections.join('\n') }]
+          },
+        },
+        execute: async (args: { query: string }, exec: ToolRunContext) => {
+          exec.signal.throwIfAborted()
+          const res = await configMgr.getStore().globalSearch(args.query)
+          const totalHits =
+            res.archives.length + res.highlights.length + res.quickNotes.length + res.mindMaps.length
+          return { ...res, totalHits } as unknown as Record<string, unknown>
+        },
+      }),
+    ),
+  )
+
+  // 6. rs_save_card_or_note
+  disposers.push(
+    ctx.tools.register(
+      defineTool({
+        name: 'rs_save_card_or_note',
+        description:
+          'Persist an AI reading insight back into ReadingSpace: attach an AI comment to a highlight card ("comment"), create a new three-state highlight card ("highlight"), create a flash note or reading todo ("quicknote"), or archive a full synthesis essay onto the shelf ("document").',
         parameters: {
           mode: {
             type: 'string',
             required: true,
-            description: '"comment" to attach an AI note to an existing highlight, or "quicknote" to create a standalone Markdown note in ReadingSpace/Inbox.',
+            description: '"comment" | "highlight" | "quicknote" | "document".',
           },
-          content: {
-            type: 'string',
-            required: true,
-            description: 'The insight, annotation, or Markdown body to persist.',
-          },
-          targetHighlightId: {
-            type: 'string',
-            description: 'Required when mode="comment": the id of the highlight (e.g. "mn:MN-CARD-1001" or "obs-seed-001").',
-          },
-          title: {
-            type: 'string',
-            description: 'Optional title when mode="quicknote".',
-          },
-          tags: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Optional tags for a new quicknote.',
-          },
+          content: { type: 'string', required: true, description: 'Content text or Markdown body.' },
+          title: { type: 'string', description: 'Title for card, quicknote, or document.' },
+          targetHighlightId: { type: 'string', description: 'Highlight id when mode="comment".' },
+          filePath: { type: 'string', description: 'Optional target document path when mode="highlight".' },
+          style: { type: 'string', description: 'Optional annotation style: highlight | underline | wavy.' },
+          color: { type: 'string', description: 'Optional color: yellow | green | blue | purple | red.' },
+          isTodo: { type: 'boolean', description: 'When mode="quicknote", set true to save as an actionable reading todo.' },
+          tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
         },
         output: {
           schema: {
@@ -250,69 +301,113 @@ export function registerReadingSpaceTools(
             additionalProperties: true,
             properties: {
               savedMode: { type: 'string', required: true },
-              target: { type: 'string', required: true },
+              targetId: { type: 'string', required: true },
               summary: { type: 'string', required: true },
             },
           },
-          presentationMeta: (_args: unknown, value: Record<string, unknown>) => ({
-            savedMode: value.savedMode,
-            target: value.target,
-            summary: value.summary,
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            savedMode: v.savedMode,
+            targetId: v.targetId,
+            summary: v.summary,
           }),
-          render: (_args: unknown, value: Record<string, unknown>): ContentTextBlock[] => [
-            { type: 'text', text: String(value.summary) },
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
+            { type: 'text', text: String(v.summary) },
           ],
         },
         execute: async (
-          args: { mode: string; content: string; targetHighlightId?: string; title?: string; tags?: string[] },
+          args: {
+            mode: string
+            content: string
+            title?: string
+            targetHighlightId?: string
+            filePath?: string
+            style?: string
+            color?: string
+            isTodo?: boolean
+            tags?: string[]
+          },
           exec: ToolRunContext,
         ) => {
           exec.signal.throwIfAborted()
           const store = configMgr.getStore()
+
           if (args.mode === 'comment') {
-            if (!args.targetHighlightId?.trim()) {
-              throw new Error('targetHighlightId is required when mode is "comment".')
-            }
+            if (!args.targetHighlightId?.trim()) throw new Error('targetHighlightId is required for mode="comment"')
             const updated = await store.addHighlightComment(args.targetHighlightId.trim(), args.content, 'ai')
-            if (!updated) {
-              throw new Error(`Highlight "${args.targetHighlightId}" was not found in the active vault.`)
-            }
+            if (!updated) throw new Error(`Highlight card "${args.targetHighlightId}" not found.`)
             return {
               savedMode: 'comment',
-              target: updated.id,
-              summary: `Saved AI insight comment onto highlight "${updated.id}" (${updated.filePath}).`,
+              targetId: updated.id,
+              summary: `已将 AI 深度批注写入卡片 "${updated.cardTitle || updated.id}"`,
             }
           }
 
-          const res = await store.upsertQuickNote({
-            clientNoteId: `dsh-ai-${Date.now()}`,
-            title: args.title?.trim() || 'AI 深度助读笔记',
+          if (args.mode === 'highlight') {
+            const hl = await store.upsertHighlight({
+              filePath: args.filePath?.trim() || 'Library/Inbox/AI 伴读精选卡片.md',
+              cardTitle: args.title?.trim(),
+              content: args.content,
+              style: (args.style as AnnotationStyle | undefined) ?? 'highlight',
+              color: (args.color as HighlightColor | undefined) ?? 'purple',
+              tags: args.tags ?? ['AI提炼'],
+              sourceKind: 'dsh',
+            })
+            return {
+              savedMode: 'highlight',
+              targetId: hl.id,
+              summary: `已创建新的摘录卡片 "${hl.cardTitle || hl.id}"`,
+            }
+          }
+
+          if (args.mode === 'document') {
+            const arc = await store.createOrUpdateArchiveDocument({
+              title: args.title?.trim() || 'AI 深度精读综述',
+              author: 'DeepSeek Companion',
+              itemType: 'markdown',
+              content: args.content,
+              tags: args.tags ?? ['精读报告'],
+            })
+            return {
+              savedMode: 'document',
+              targetId: arc.id,
+              summary: `已归档长文报告《${arc.title}》至藏书空间 (${arc.notePath})`,
+            }
+          }
+
+          const qn = await store.upsertQuickNote({
+            clientNoteId: `qn-ai-${Date.now()}`,
+            kind: args.isTodo ? 'todo' : 'note',
+            title: args.title?.trim() || 'AI 伴读闪念',
             content: args.content,
-            tags: args.tags && args.tags.length > 0 ? args.tags : ['ai-insight', 'dsh'],
-            targetFolder: 'ReadingSpace/Inbox',
+            tags: args.tags ?? ['AI洞察'],
           })
           return {
             savedMode: 'quicknote',
-            target: res.notePath,
-            summary: `Saved new ReadingSpace QuickNote at "${res.notePath}".`,
+            targetId: qn.clientNoteId,
+            summary: `已保存${args.isTodo ? '阅读待办' : '思跃闪念'}至 ${qn.notePath}`,
           }
         },
       }),
     ),
   )
 
-  // 5. rs_import_marginnote
+  // 7. rs_upsert_mindmap
   disposers.push(
     ctx.tools.register(
       defineTool({
-        name: 'rs_import_marginnote',
+        name: 'rs_upsert_mindmap',
         description:
-          'Idempotently import a MarginNote 4 `reading-space.mn-export.v1` JSON package into ReadingSpace Markdown & Highlight Space.',
+          'Create or update a structured interactive MindMap inside ReadingSpace Mind Space (nodes can optionally link to highlight card IDs or archive IDs).',
         parameters: {
-          packageJson: {
+          id: { type: 'string', description: 'Optional existing mindmap id to update.' },
+          title: { type: 'string', required: true, description: 'MindMap title.' },
+          description: { type: 'string', description: 'Optional subtitle/description.' },
+          linkedArchiveId: { type: 'string', description: 'Optional linked book/article archiveId.' },
+          rootJson: {
             type: 'string',
             required: true,
-            description: 'Serialized JSON string of a `reading-space.mn-export.v1` package.',
+            description:
+              'JSON string of root MindMapNode: {"id":"root","text":"Central Topic","children":[{"id":"n1","text":"Branch","linkedHighlightId":"hl-seed-1","children":[]}]}',
           },
         },
         output: {
@@ -320,21 +415,47 @@ export function registerReadingSpaceTools(
             type: 'object',
             additionalProperties: true,
             properties: {
-              markdownPath: { type: 'string', required: true },
-              importedHighlights: { type: 'number', required: true },
+              id: { type: 'string', required: true },
+              title: { type: 'string', required: true },
+              mermaid: { type: 'string', required: true },
             },
           },
-          render: (_args: unknown, value: Record<string, unknown>): ContentTextBlock[] => [
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            id: v.id,
+            title: v.title,
+            mermaid: v.mermaid,
+          }),
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
             {
               type: 'text',
-              text: `Imported ${String(value.importedHighlights)} MarginNote excerpts into "${String(value.markdownPath)}".`,
+              text: `已保存思维导图《${String(v.title)}》(id=${String(v.id)}) 至 ReadingSpace 脑图空间：\n\n\`\`\`mermaid\n${String(v.mermaid)}\n\`\`\``,
             },
           ],
         },
-        execute: async (args: { packageJson: string }, exec: ToolRunContext) => {
+        execute: async (
+          args: { id?: string; title: string; description?: string; linkedArchiveId?: string; rootJson: string },
+          exec: ToolRunContext,
+        ) => {
           exec.signal.throwIfAborted()
-          const parsed = JSON.parse(args.packageJson) as MarginNoteExportPackage
-          return configMgr.getStore().importMarginNotePackage(parsed)
+          const root = JSON.parse(args.rootJson) as MindMapNode
+          if (!root || typeof root.text !== 'string') {
+            throw new Error('rootJson must be a valid MindMapNode object with `text` and `children`.')
+          }
+          root.id ||= 'root'
+          root.children ||= []
+          const store = configMgr.getStore()
+          const doc = await store.saveMindMap({
+            id: args.id,
+            title: args.title,
+            description: args.description,
+            linkedArchiveId: args.linkedArchiveId,
+            root,
+          })
+          return {
+            id: doc.id,
+            title: doc.title,
+            mermaid: store.exportMindMapAsMermaid(doc),
+          }
         },
       }),
     ),

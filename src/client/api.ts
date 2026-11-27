@@ -1,24 +1,26 @@
 import type {
+  AnnotationStyle,
+  ArchiveItem,
+  ArchiveItemType,
   BridgeRuntimeStatus,
   DiscoveredVault,
-  HighlightSourceKind,
+  GlobalSearchResult,
+  HighlightColor,
+  IntegrationsConfig,
+  LookupResult,
+  MindMapDoc,
+  MindMapNode,
   OptimizedHighlight,
   QuickNoteRecord,
   ReadingSpaceOverview,
   ReadingSpacePluginConfig,
+  ReadingStatus,
   SynapsePromptItem,
-  VaultNoteSummary,
 } from '../core/types.ts'
 
-/**
- * Resolve same-origin host route URL safely across both:
- * - Official Electron Desktop Shell (`dsh-app://app/...` forwarded same-origin to Host)
- * - Browser Web UI (`http://127.0.0.1:3080/...` or reverse-proxied subpaths)
- */
 export function resolveHostApiUrl(method: string): string {
-  const pageBase = typeof document !== 'undefined' && document.baseURI
-    ? document.baseURI
-    : 'http://127.0.0.1:3080/'
+  const pageBase =
+    typeof document !== 'undefined' && document.baseURI ? document.baseURI : 'http://127.0.0.1:3080/'
   const url = new URL(pageBase)
   url.search = ''
   url.hash = ''
@@ -50,73 +52,138 @@ export async function callReadingSpaceApi<T>(
 
 export const rsApi = {
   overview: (signal?: AbortSignal) =>
-    callReadingSpaceApi<ReadingSpaceOverview>('overview', {}, signal),
+    callReadingSpaceApi<{ overview: ReadingSpaceOverview; config: ReadingSpacePluginConfig }>('overview', {}, signal),
 
-  listHighlights: (
-    params?: {
-      query?: string
-      sourceKind?: HighlightSourceKind | 'all'
-      tag?: string
-      filePath?: string
-      limit?: number
-    },
-    signal?: AbortSignal,
-  ) => callReadingSpaceApi<{ highlights: OptimizedHighlight[] }>('highlights.list', params ?? {}, signal),
+  listArchives: (params?: { status?: ReadingStatus | 'all'; itemType?: ArchiveItemType | 'all'; query?: string }) =>
+    callReadingSpaceApi<{ archives: ArchiveItem[] }>('archives.list', params ?? {}),
 
-  createHighlight: (params: {
+  createArchive: (params: {
+    id?: string
+    title: string
+    author?: string
+    itemType?: ArchiveItemType
     content: string
-    filePath?: string
-    sourceTitle?: string
-    comment?: string
     tags?: string[]
-  }) => callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.create', params),
+  }) => callReadingSpaceApi<{ archive: ArchiveItem }>('archives.create', params),
 
-  addComment: (highlightId: string, comment: string, type: 'ai' | 'manual' = 'manual') =>
-    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.comment', { highlightId, comment, type }),
+  importUrl: (url: string, title?: string) =>
+    callReadingSpaceApi<{ archive: ArchiveItem }>('archives.importUrl', { url, title }),
 
-  listQuickNotes: (signal?: AbortSignal) =>
-    callReadingSpaceApi<{ quickNotes: QuickNoteRecord[]; synapsePrompts: SynapsePromptItem[] }>(
-      'quicknotes.list',
-      {},
-      signal,
-    ),
+  updateProgress: (archiveId: string, patch: { progress?: number; readingStatus?: ReadingStatus; addMinutes?: number }) =>
+    callReadingSpaceApi<{ archive: ArchiveItem | null }>('archives.progress', { archiveId, ...patch }),
 
-  createQuickNote: (params: { title?: string; content: string; tags?: string[] }) =>
-    callReadingSpaceApi<{ clientNoteId: string; notePath: string }>('quicknotes.create', params),
-
-  listNotes: (limit = 60, signal?: AbortSignal) =>
-    callReadingSpaceApi<{ notes: VaultNoteSummary[] }>('notes.list', { limit }, signal),
-
-  readNote: (notePath: string, signal?: AbortSignal) =>
+  readDocument: (target: string, signal?: AbortSignal) =>
     callReadingSpaceApi<{
+      archive?: ArchiveItem
       notePath: string
       title: string
       content: string
       updatedAt: number
       highlights: OptimizedHighlight[]
-    }>('notes.read', { notePath }, signal),
+    }>('documents.read', { target }, signal),
 
-  discoverVaults: (signal?: AbortSignal) =>
-    callReadingSpaceApi<{
-      currentConfig: ReadingSpacePluginConfig
-      bridge: BridgeRuntimeStatus
-      vaults: DiscoveredVault[]
-    }>('vaults.discover', {}, signal),
+  listHighlights: (params?: {
+    query?: string
+    archiveId?: string
+    filePath?: string
+    style?: AnnotationStyle | 'all'
+    color?: HighlightColor | 'all'
+    tag?: string
+    limit?: number
+  }) => callReadingSpaceApi<{ highlights: OptimizedHighlight[] }>('highlights.list', params ?? {}),
 
-  updateConfig: (patch: Partial<ReadingSpacePluginConfig>) =>
+  upsertHighlight: (params: {
+    id?: string
+    archiveId?: string
+    filePath?: string
+    sourceTitle?: string
+    cardTitle?: string
+    parentCardId?: string
+    content: string
+    style?: AnnotationStyle
+    color?: HighlightColor
+    comment?: string
+    tags?: string[]
+  }) => callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.upsert', params),
+
+  addComment: (highlightId: string, comment: string, type: 'ai' | 'manual' = 'manual') =>
+    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.comment', { highlightId, comment, type }),
+
+  listQuickNotes: () =>
+    callReadingSpaceApi<{ quickNotes: QuickNoteRecord[]; synapsePrompts: SynapsePromptItem[] }>('quicknotes.list'),
+
+  upsertQuickNote: (params: {
+    clientNoteId?: string
+    kind?: 'note' | 'todo'
+    completed?: boolean
+    linkedArchiveId?: string
+    linkedHighlightId?: string
+    title?: string
+    content: string
+    tags?: string[]
+  }) => callReadingSpaceApi<{ clientNoteId: string; notePath: string }>('quicknotes.upsert', params),
+
+  toggleTodo: (clientNoteId: string) =>
+    callReadingSpaceApi<{ item: QuickNoteRecord | null }>('quicknotes.toggleTodo', { clientNoteId }),
+
+  upsertSynapse: (params: {
+    id?: string
+    title?: string
+    content: string
+    sourceTitle?: string
+    sourceRef?: string
+    selected?: boolean
+    tags?: string[]
+  }) => callReadingSpaceApi<{ item: SynapsePromptItem; synapsePrompts: SynapsePromptItem[] }>('synapse.upsert', params),
+
+  reorderSynapse: (id: string, direction: 'up' | 'down') =>
+    callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.reorder', { id, direction }),
+
+  deleteSynapse: (id: string) =>
+    callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.delete', { id }),
+
+  listMindMaps: () => callReadingSpaceApi<{ mindMaps: MindMapDoc[] }>('mindmaps.list'),
+
+  saveMindMap: (params: {
+    id?: string
+    title: string
+    description?: string
+    linkedArchiveId?: string
+    root: MindMapNode
+  }) => callReadingSpaceApi<{ mindMap: MindMapDoc; mermaid: string }>('mindmaps.save', params),
+
+  attachHighlightToMindMap: (highlightId: string, mindMapId?: string, parentNodeId?: string) =>
+    callReadingSpaceApi<{ mindMap: MindMapDoc; highlight: OptimizedHighlight }>('mindmaps.attachHighlight', {
+      highlightId,
+      mindMapId,
+      parentNodeId,
+    }),
+
+  lookupTerm: (term: string) => callReadingSpaceApi<LookupResult>('lookup.term', { term }),
+
+  globalSearch: (query: string, signal?: AbortSignal) =>
+    callReadingSpaceApi<GlobalSearchResult>('search.global', { query }, signal),
+
+  exportBackup: () => callReadingSpaceApi<Record<string, unknown>>('data.exportBackup'),
+
+  updateConfig: (patch: {
+    standaloneLibraryPath?: string
+    defaultPresentation?: 'workspace' | 'companion'
+    ttsRate?: number
+    integrations?: Partial<IntegrationsConfig>
+  }) =>
     callReadingSpaceApi<{
       config: ReadingSpacePluginConfig
       bridge: BridgeRuntimeStatus
       overview: ReadingSpaceOverview
     }>('config.update', patch),
 
-  simulateBridge: (kind: 'web' | 'marginnote', text?: string) =>
-    callReadingSpaceApi<Record<string, unknown>>('bridge.simulate', { kind, text }),
+  scanObsidianVaults: () => callReadingSpaceApi<{ vaults: DiscoveredVault[] }>('integrations.scanObsidian'),
 
-  searchReferences: (query: string, signal?: AbortSignal) =>
+  syncObsidianVault: (obsidianVaultPath: string, direction: 'import' | 'export' | 'both') =>
     callReadingSpaceApi<{
-      highlights: OptimizedHighlight[]
-      quickNotes: QuickNoteRecord[]
-      notes: VaultNoteSummary[]
-    }>('references.search', { query }, signal),
+      importedHighlights: number
+      exportedHighlights: number
+      overview: ReadingSpaceOverview
+    }>('integrations.syncObsidian', { obsidianVaultPath, direction }),
 }

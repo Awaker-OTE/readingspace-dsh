@@ -3,7 +3,11 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { DEFAULT_READING_SPACE_BRIDGE_PORT, type ReadingSpacePluginConfig } from '../core/types.ts'
+import {
+  DEFAULT_READING_SPACE_BRIDGE_PORT,
+  type IntegrationsConfig,
+  type ReadingSpacePluginConfig,
+} from '../core/types.ts'
 import { ReadingSpaceVaultStore } from '../core/vault-store.ts'
 
 export function resolveDshHomeDir(): string {
@@ -11,118 +15,144 @@ export function resolveDshHomeDir(): string {
   return envHome ? resolve(envHome) : join(homedir(), '.dsh')
 }
 
-export function getDefaultStandaloneVaultPath(): string {
-  return join(resolveDshHomeDir(), 'readingspace-vault')
+export function getDefaultStandaloneSpacePath(): string {
+  return join(resolveDshHomeDir(), 'readingspace-space')
 }
 
-export function getPluginConfigFilePath(): string {
-  return join(resolveDshHomeDir(), 'readingspace', 'config.json')
+export function getPluginConfigV2Path(): string {
+  return join(resolveDshHomeDir(), 'readingspace', 'config-v2.json')
 }
 
 export class ReadingSpaceConfigManager {
   private config: ReadingSpacePluginConfig
-  private store: ReadingSpaceVaultStore
+  private activeStore: ReadingSpaceVaultStore
   private readonly configFilePath: string
-  private readonly defaultVaultPath: string
-  private readonly listeners = new Set<(cfg: ReadingSpacePluginConfig) => void>()
+  private readonly defaultSpacePath: string
 
   constructor(overrides?: Partial<ReadingSpacePluginConfig>) {
-    this.defaultVaultPath = getDefaultStandaloneVaultPath()
-    this.configFilePath = getPluginConfigFilePath()
-    this.config = {
-      vaultPath: overrides?.vaultPath?.trim()
-        ? resolve(overrides.vaultPath.trim())
-        : this.defaultVaultPath,
-      bridgeEnabled: overrides?.bridgeEnabled ?? true,
-      bridgePort: overrides?.bridgePort ?? DEFAULT_READING_SPACE_BRIDGE_PORT,
-      bridgeToken: overrides?.bridgeToken?.trim() || `rs-dsh-${randomBytes(12).toString('hex')}`,
-      autoTakeoverPort: overrides?.autoTakeoverPort ?? true,
+    this.defaultSpacePath = getDefaultStandaloneSpacePath()
+    this.configFilePath = getPluginConfigV2Path()
+
+    const defaultIntegrations: IntegrationsConfig = {
+      obsidianEnabled: false,
+      obsidianMode: 'sync',
+      obsidianVaultPath: '',
+      webMnBridgeEnabled: false,
+      bridgePort: DEFAULT_READING_SPACE_BRIDGE_PORT,
+      bridgeToken: `rs-${randomBytes(10).toString('hex')}`,
+      ...(overrides?.integrations ?? {}),
     }
-    this.store = this.createStoreForPath(this.config.vaultPath)
+
+    this.config = {
+      standaloneLibraryPath: overrides?.standaloneLibraryPath?.trim()
+        ? resolve(overrides.standaloneLibraryPath.trim())
+        : this.defaultSpacePath,
+      defaultPresentation: overrides?.defaultPresentation ?? 'workspace',
+      ttsRate: overrides?.ttsRate ?? 1.0,
+      integrations: defaultIntegrations,
+    }
+    this.activeStore = this.buildActiveStore()
   }
 
-  private createStoreForPath(vaultPath: string): ReadingSpaceVaultStore {
-    const abs = resolve(vaultPath)
-    const isDefaultSandbox = abs === resolve(this.defaultVaultPath)
-    return new ReadingSpaceVaultStore(abs, { allowSeedWhenEmpty: isDefaultSandbox })
+  private buildActiveStore(): ReadingSpaceVaultStore {
+    const { integrations, standaloneLibraryPath } = this.config
+    // Option A ('mount'): when Obsidian connector is explicitly enabled AND mode === 'mount'
+    if (
+      integrations.obsidianEnabled &&
+      integrations.obsidianMode === 'mount' &&
+      integrations.obsidianVaultPath.trim() !== ''
+    ) {
+      return new ReadingSpaceVaultStore(resolve(integrations.obsidianVaultPath.trim()), {
+        allowStandaloneSeed: false,
+      })
+    }
+    // Standalone mode (or Option B 'sync' where DSH keeps its own library!)
+    const absStandalone = resolve(standaloneLibraryPath)
+    const isDefaultSpace = absStandalone === resolve(this.defaultSpacePath)
+    return new ReadingSpaceVaultStore(absStandalone, {
+      allowStandaloneSeed: isDefaultSpace,
+    })
   }
 
-  getDefaultVaultPath(): string {
-    return this.defaultVaultPath
+  isStandaloneMode(): boolean {
+    const { integrations } = this.config
+    return !(
+      integrations.obsidianEnabled &&
+      integrations.obsidianMode === 'mount' &&
+      integrations.obsidianVaultPath.trim() !== ''
+    )
   }
 
   getConfig(): ReadingSpacePluginConfig {
-    return { ...this.config }
+    return {
+      ...this.config,
+      integrations: { ...this.config.integrations },
+    }
   }
 
   getStore(): ReadingSpaceVaultStore {
-    return this.store
+    return this.activeStore
   }
 
   async load(): Promise<ReadingSpacePluginConfig> {
     if (existsSync(this.configFilePath)) {
       try {
         const saved = JSON.parse(await readFile(this.configFilePath, 'utf8')) as Partial<ReadingSpacePluginConfig>
-        this.config = {
-          vaultPath: typeof saved.vaultPath === 'string' && saved.vaultPath.trim() !== ''
-            ? resolve(saved.vaultPath.trim())
-            : this.config.vaultPath,
-          bridgeEnabled: typeof saved.bridgeEnabled === 'boolean' ? saved.bridgeEnabled : this.config.bridgeEnabled,
-          bridgePort: typeof saved.bridgePort === 'number' && Number.isFinite(saved.bridgePort)
-            ? Math.max(1024, Math.min(65535, Math.trunc(saved.bridgePort)))
-            : this.config.bridgePort,
-          bridgeToken: typeof saved.bridgeToken === 'string' && saved.bridgeToken.trim() !== ''
-            ? saved.bridgeToken.trim()
-            : this.config.bridgeToken,
-          autoTakeoverPort: typeof saved.autoTakeoverPort === 'boolean'
-            ? saved.autoTakeoverPort
-            : this.config.autoTakeoverPort,
-        }
+        this.applyPatchInMemory(saved)
       } catch {
-        // Keep defaults on malformed config file
+        // Keep clean defaults on malformed JSON
       }
     } else {
       await this.persist()
     }
-    this.store = this.createStoreForPath(this.config.vaultPath)
-    await this.store.initialize()
+    this.activeStore = this.buildActiveStore()
+    await this.activeStore.initialize()
     return this.getConfig()
   }
 
-  async update(patch: Partial<ReadingSpacePluginConfig>): Promise<ReadingSpacePluginConfig> {
-    const nextVault = typeof patch.vaultPath === 'string' && patch.vaultPath.trim() !== ''
-      ? resolve(patch.vaultPath.trim())
-      : this.config.vaultPath
-    const vaultChanged = nextVault !== this.config.vaultPath
-
-    this.config = {
-      vaultPath: nextVault,
-      bridgeEnabled: typeof patch.bridgeEnabled === 'boolean' ? patch.bridgeEnabled : this.config.bridgeEnabled,
-      bridgePort: typeof patch.bridgePort === 'number' && Number.isFinite(patch.bridgePort)
-        ? Math.max(1024, Math.min(65535, Math.trunc(patch.bridgePort)))
-        : this.config.bridgePort,
-      bridgeToken: typeof patch.bridgeToken === 'string' && patch.bridgeToken.trim() !== ''
-        ? patch.bridgeToken.trim()
-        : this.config.bridgeToken,
-      autoTakeoverPort: typeof patch.autoTakeoverPort === 'boolean'
-        ? patch.autoTakeoverPort
-        : this.config.autoTakeoverPort,
-    }
-
-    if (vaultChanged) {
-      this.store = this.createStoreForPath(this.config.vaultPath)
-      await this.store.initialize()
-    }
+  async update(patch: {
+    standaloneLibraryPath?: string
+    defaultPresentation?: 'workspace' | 'companion'
+    ttsRate?: number
+    integrations?: Partial<IntegrationsConfig>
+  }): Promise<ReadingSpacePluginConfig> {
+    this.applyPatchInMemory(patch as Partial<ReadingSpacePluginConfig>)
+    this.activeStore = this.buildActiveStore()
+    await this.activeStore.initialize()
     await this.persist()
-    for (const fn of this.listeners) {
-      try { fn(this.getConfig()) } catch { /* ignore */ }
-    }
     return this.getConfig()
   }
 
-  onChange(listener: (cfg: ReadingSpacePluginConfig) => void): () => void {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
+  private applyPatchInMemory(patch: Partial<ReadingSpacePluginConfig>): void {
+    if (typeof patch.standaloneLibraryPath === 'string' && patch.standaloneLibraryPath.trim() !== '') {
+      this.config.standaloneLibraryPath = resolve(patch.standaloneLibraryPath.trim())
+    }
+    if (patch.defaultPresentation === 'workspace' || patch.defaultPresentation === 'companion') {
+      this.config.defaultPresentation = patch.defaultPresentation
+    }
+    if (typeof patch.ttsRate === 'number' && Number.isFinite(patch.ttsRate)) {
+      this.config.ttsRate = Math.max(0.5, Math.min(2.5, patch.ttsRate))
+    }
+    if (patch.integrations && typeof patch.integrations === 'object') {
+      const inc = patch.integrations
+      const cur = this.config.integrations
+      this.config.integrations = {
+        obsidianEnabled: typeof inc.obsidianEnabled === 'boolean' ? inc.obsidianEnabled : cur.obsidianEnabled,
+        obsidianMode: inc.obsidianMode === 'mount' || inc.obsidianMode === 'sync' ? inc.obsidianMode : cur.obsidianMode,
+        obsidianVaultPath:
+          typeof inc.obsidianVaultPath === 'string' ? inc.obsidianVaultPath.trim() : cur.obsidianVaultPath,
+        webMnBridgeEnabled:
+          typeof inc.webMnBridgeEnabled === 'boolean' ? inc.webMnBridgeEnabled : cur.webMnBridgeEnabled,
+        bridgePort:
+          typeof inc.bridgePort === 'number' && Number.isFinite(inc.bridgePort)
+            ? Math.max(1024, Math.min(65535, Math.trunc(inc.bridgePort)))
+            : cur.bridgePort,
+        bridgeToken:
+          typeof inc.bridgeToken === 'string' && inc.bridgeToken.trim() !== ''
+            ? inc.bridgeToken.trim()
+            : cur.bridgeToken,
+      }
+    }
   }
 
   private async persist(): Promise<void> {

@@ -3,67 +3,64 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { SAMPLE_MN_EXPORT, SAMPLE_WEB_CLIP } from './seed.ts'
-import { hashFilePath, ReadingSpaceVaultStore } from './vault-store.ts'
+import { ReadingSpaceVaultStore } from './vault-store.ts'
 
-test('ReadingSpaceVaultStore maintains 100% compatibility across Obsidian, Web, and MarginNote formats', async () => {
-  const tempRoot = await mkdtemp(join(tmpdir(), 'rs-dsh-test-'))
+test('Standalone ReadingSpaceVaultStore powers all 9 unified spaces and opt-in Mode B sync', async () => {
+  const standaloneDir = await mkdtemp(join(tmpdir(), 'rs-standalone-'))
+  const externalObsDir = await mkdtemp(join(tmpdir(), 'rs-external-obs-'))
+
   try {
-    // 1. Verify FNV-1a hash parity with Obsidian HighlightSpaceDataManager
-    assert.equal(hashFilePath('ReadingSpace/Books/Demo.md'), hashFilePath('ReadingSpace/Books/Demo.md'))
-    assert.match(hashFilePath('ReadingSpace/Books/Demo.md'), /^[0-9a-z]+$/)
-
-    // 2. Initialize with showcase seed in standalone vault
-    const store = new ReadingSpaceVaultStore(tempRoot, { allowSeedWhenEmpty: true })
+    // 1. Standalone initialization populates pure native seed with zero external branding
+    const store = new ReadingSpaceVaultStore(standaloneDir, { allowStandaloneSeed: true })
     await store.initialize()
 
-    const initialHighlights = await store.getAllHighlights()
-    assert.ok(initialHighlights.length >= 4, 'seed highlights should populate')
+    const archives = await store.listArchives()
+    assert.equal(archives.length, 2)
 
-    // 3. Test MarginNote idempotent re-import preserves AI/manual comments added later
-    const mnHighlight = initialHighlights.find((h) => h.id === 'mn:MN-CARD-1001')
-    assert.ok(mnHighlight, 'MarginNote card highlight should exist')
+    const highlights = await store.getAllHighlights()
+    assert.equal(highlights.length, 4)
+    assert.equal(highlights.filter((h) => h.style === 'wavy').length, 1)
+    assert.equal(highlights.filter((h) => h.style === 'underline').length, 1)
 
-    await store.addHighlightComment('mn:MN-CARD-1001', 'DSH Agent 新增的跨书对比批注', 'ai')
-    await store.importMarginNotePackage(SAMPLE_MN_EXPORT)
-
-    const afterReimport = await store.getAllHighlights({ sourceKind: 'marginnote' })
-    const updatedMn = afterReimport.find((h) => h.id === 'mn:MN-CARD-1001')
-    assert.ok(updatedMn)
-    assert.ok(
-      updatedMn.comments?.some((c) => c.content.includes('DSH Agent 新增的跨书对比批注')),
-      'Re-importing MN package must preserve existing comments',
-    )
-
-    // 4. Test Web clip upsert & QuickNote upsert
-    const webRes = await store.upsertWebPage({
-      ...SAMPLE_WEB_CLIP,
-      annotations: [
-        ...SAMPLE_WEB_CLIP.annotations,
-        {
-          annotationId: 'web-ann-002',
-          pageId: SAMPLE_WEB_CLIP.page.pageId,
-          quote: 'Plugins register reversible effects on a shared context.',
-          comment: '新增第二条网页划线',
-          color: 'green',
-          status: 'active',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ],
+    // 2. Cross-space linkage: highlight -> mindmap node + Mermaid export
+    const newHl = await store.upsertHighlight({
+      archiveId: archives[0].id,
+      filePath: archives[0].notePath,
+      cardTitle: '测试跨模块联通卡片',
+      content: '一次构建统一模型，所有空间天然互联。',
+      style: 'wavy',
+      color: 'blue',
+      tags: ['架构'],
     })
-    assert.equal(webRes.annotationCount, 2)
+    const linked = await store.attachHighlightToMindMap(newHl.id)
+    assert.ok(linked.highlight.linkedMindMapIds?.includes(linked.mindMap.id))
+    const mermaid = store.exportMindMapAsMermaid(linked.mindMap)
+    assert.ok(mermaid.startsWith('mindmap'))
 
-    const qnRes = await store.upsertQuickNote({
-      clientNoteId: 'qn-test-1',
-      title: '测试闪念',
-      content: '这是一条来自测试套件的闪念',
-      tags: ['test'],
-    })
-    assert.equal(qnRes.created, true)
-    const noteRead = await store.readMarkdownNote(qnRes.notePath)
-    assert.ok(noteRead.content.includes('这是一条来自测试套件的闪念'))
+    // 3. Synapse todo toggle & prompt staging reorder
+    const qns = await store.listQuickNotes()
+    const todo = qns.find((q) => q.kind === 'todo')
+    assert.ok(todo)
+    const toggled = await store.toggleQuickNoteTodo(todo.clientNoteId)
+    assert.equal(toggled?.completed, true)
+
+    const stagingBefore = await store.listSynapsePrompts()
+    assert.equal(stagingBefore.length, 2)
+    const stagingAfter = await store.reorderSynapsePrompt(stagingBefore[1].id, 'up')
+    assert.equal(stagingAfter[0].id, stagingBefore[1].id)
+
+    // 4. Global search across archives, highlights, notes, and mindmaps
+    const searchRes = await store.globalSearch('速记板')
+    assert.ok(searchRes.highlights.length >= 1)
+    assert.ok(searchRes.mindMaps.length >= 1)
+
+    // 5. Opt-in Mode B external Obsidian Vault sync
+    const syncRes = await store.syncWithExternalObsidianVault(externalObsDir, 'export')
+    assert.equal(syncRes.exportedHighlights, 5)
+    const extStore = new ReadingSpaceVaultStore(externalObsDir)
+    assert.equal((await extStore.getAllHighlights()).length, 5)
   } finally {
-    await rm(tempRoot, { recursive: true, force: true })
+    await rm(standaloneDir, { recursive: true, force: true })
+    await rm(externalObsDir, { recursive: true, force: true })
   }
 })

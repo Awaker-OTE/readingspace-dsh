@@ -1,35 +1,17 @@
-# ReadingSpace for DeepSeek Harness (`dsh-readingspace`)
+# ReadingSpace for DeepSeek Harness (`dsh-readingspace` v0.2.0)
 
-将 ReadingSpace 多端生态（Obsidian 版、ReadingSpace Web 浏览器扩展、ReadingSpace MarginNote 4 插件）统一汇聚至 **DeepSeek Harness (`dsh`)** 的全功能插件包。
+一个原生生长在 **DeepSeek Harness (`dsh`)** 中的独立个人阅读、思辨与知识创造空间——**「藏 － 读 － 思 － 查 － 记 － 写 － 图 － 听」**一次成型统一底座。
 
-## 核心特性（V0.1 初版）
+## 设计原则
 
-1. **四端文件级 100% 同构存储（`src/core/`）**
-   - 原生兼容 Obsidian ReadingSpace 的 `.reading-space/highlights/<fnv1a>_<ts>.json` 与 `file-mapping.json`。
-   - 默认提供带演示数据的安全独立库 `~/.dsh/readingspace-vault`，同时自动扫描本机已安装的 Obsidian Vault，支持一键无损切换共享知识库。
-2. **多端兼容 HTTP Bridge（`src/host/bridge-server.ts`）**
-   - 内置 DSH 同源路由 `/readingspace/bridge/api/v1/*` 与 `127.0.0.1:27124` 智能端口守护（Obsidian 未启动时自动接管 Web 剪藏与 MarginNote `reading-space.mn-export.v1` 推送；Obsidian 运行时自动退让进入共享 Vault 协同模式）。
-3. **Agent 原生赋能（Tools + `@` 引用 + Skill）**
-   - 模型工具：`rs_overview`、`rs_search_highlights`、`rs_read_note`、`rs_save_insight`、`rs_import_marginnote`。
-   - 输入框 `@` 行内引用：输入 `@` 实时检索书摘高亮、MarginNote 卡片与思跃闪念，选中后自动注入结构化溯源上下文。
-   - 内置助读技能：`readingspace-companion`（支持 `/readingspace-companion` 直接唤起）。
-4. **双模 Web / Desktop 界面（`src/client/`）**
-   - 会话顶栏 `ReadingSpace` 胶囊开关 + 分栏阅读工作台抽屉；
-   - 自动兼容注册 `dsh-better-sidebar` / 原生右侧栏 `ReadingSpace` 专属标签页；
-   - 对话消息流专属 `rs_*` 彩色书摘工具结果卡片。
-
-## 构建与安装
-
-```bash
-pnpm install
-pnpm run test
-pnpm run typecheck
-pnpm run build
-pnpm run install:dsh
-```
-
-卸载回退：
-
-```bash
-node scripts/install-local.mjs --uninstall
-```
+1. **默认 100% 独立纯净（Standalone First）**
+   - 自带专属独立空间库（默认 `~/.dsh/readingspace-space`），默认不扫描外部软件、不开启外部同步端口、主界面无任何外部工具概念干扰。
+2. **双形态无缝切换**
+   - **⛶ 全屏沉浸主工作台模式**：左侧配备经典 ReadingSpace Dock，完整承载九大核心空间；
+   - **◫ 轻量伴读侧栏模式**：紧凑停靠在会话右侧（同时兼容注册右侧栏专属标签页），边读边用 Synapse 速记板拼装上下文与 DeepSeek 对话。
+3. **统一五维图谱与跨空间跳转总线（Intent Bus）**
+   - 藏书、三态标注卡片（高亮 / 下划线 / 波浪线）、思跃闪念·待办、Synapse 速记板、思维导图节点与阅读热力轨迹底层天然贯通，任意卡片与脑图节点均可一键双向定位回阅读器原文。
+4. **按需开启的外部生态连接器（Opt-in Connectors）**
+   - 在「空间设置 → 可选外部生态互联」中默认关闭；手动开启后支持：
+     - **连接 Obsidian 库**：支持 **方式 A（直接挂载共用库）** 与 **方式 B（保持 DSH 独立库 + 单向/双向导入导出同步）**；
+     - **开启本地接收服务**：按需接收 ReadingSpace Web 浏览器扩展与 MarginNote 4 推送。

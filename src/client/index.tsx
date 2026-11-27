@@ -8,7 +8,7 @@ import { ReadingSpaceToolCard } from './ToolCards.tsx'
 export const inject = ['slots', 'sessions', 'locale']
 
 const RS_SOURCE_NAME = 'readingspace'
-const RS_REF_CACHE_KEY = 'dsh-readingspace:ref-payloads'
+const RS_REF_CACHE_KEY = 'dsh-readingspace:ref-payloads:v2'
 
 interface ClientCordisContext {
   effect(fn: () => () => void, label?: string): void
@@ -28,7 +28,16 @@ interface ClientCordisContext {
 
 function ReadingSpaceBookIcon({ size = 16 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
       <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19v16H6.5a2.5 2.5 0 0 0 0 5H19" />
       <path d="M12 6l1 2.2L15.2 9l-2.2 1-1 2.2-1-2.2L8.8 9 11 8.2 12 6z" fill="currentColor" stroke="none" />
     </svg>
@@ -41,14 +50,12 @@ function saveRefPayload(refId: string, label: string, serialized: string): void 
     const map = raw ? (JSON.parse(raw) as Record<string, { label: string; text: string }>) : {}
     map[refId] = { label, text: serialized }
     const keys = Object.keys(map)
-    if (keys.length > 120) {
-      for (const oldKey of keys.slice(0, keys.length - 120)) {
-        delete map[oldKey]
-      }
+    if (keys.length > 150) {
+      for (const k of keys.slice(0, keys.length - 150)) delete map[k]
     }
     localStorage.setItem(RS_REF_CACHE_KEY, JSON.stringify(map))
   } catch {
-    // Ignore storage quota errors
+    /* ignore */
   }
 }
 
@@ -56,22 +63,18 @@ function readRefPayload(refId: string): { label: string; text: string } | undefi
   try {
     const raw = localStorage.getItem(RS_REF_CACHE_KEY)
     if (!raw) return undefined
-    const map = JSON.parse(raw) as Record<string, { label: string; text: string }>
-    return map[refId]
+    return (JSON.parse(raw) as Record<string, { label: string; text: string }>)[refId]
   } catch {
     return undefined
   }
 }
 
-/**
- * Insert a ReadingSpace highlight/note into the active DSH conversation composer
- * as a native reference chip (with graceful fallback to plain draft append or clipboard).
- */
 function insertIntoConversationDraft(
   ctx: ClientCordisContext,
   sessionId: string | undefined,
   item: { id: string; label: string; serializedBlock: string },
   uiStore: ReadingSpaceUiStore,
+  plainDraftMode = false,
 ): void {
   saveRefPayload(item.id, item.label, item.serializedBlock)
 
@@ -86,7 +89,6 @@ function insertIntoConversationDraft(
                   getSnapshot(): {
                     draft: string
                     draftRev?: number
-                    phase?: string
                     occurrences?: Array<{ start: number; length: number }>
                   }
                 }
@@ -110,8 +112,8 @@ function insertIntoConversationDraft(
         const input = conversation.input.for(actx)
         const snap = input.state.getSnapshot()
 
-        // Try native chip insertion when draft carries no complex offset shifts, or use setDraft fallback
         if (
+          !plainDraftMode &&
           typeof input.insertReference === 'function' &&
           typeof snap.draftRev === 'number' &&
           (snap.occurrences ?? []).length === 0 &&
@@ -128,7 +130,7 @@ function insertIntoConversationDraft(
             { draftRev: snap.draftRev, start: 0, end: 0 },
           )
           if (ok) {
-            uiStore.showToast(`已将「${item.label}」作为引用芯片插入当前对话`)
+            uiStore.showToast(`已插入引用芯片「${item.label}」（请确认后手动发送）`)
             return
           }
         }
@@ -136,29 +138,30 @@ function insertIntoConversationDraft(
         if (typeof input.setDraft === 'function' && (snap.occurrences ?? []).length === 0) {
           const sep = snap.draft.trim() === '' ? '' : '\n\n'
           input.setDraft(`${snap.draft}${sep}${item.serializedBlock}`)
-          uiStore.showToast(`已将「${item.label}」注入当前对话输入框`)
+          uiStore.showToast(`已填入当前对话输入框（未自动发送）`)
           return
         }
       }
     } catch (err) {
-      console.warn('[dsh-readingspace] conversation draft insert fallback:', err)
+      console.warn('[dsh-readingspace] draft insert fallback:', err)
     }
   }
 
-  // Universal fallback: copy to clipboard
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     void navigator.clipboard.writeText(item.serializedBlock)
-    uiStore.showToast(`已复制「${item.label}」结构化上下文，可直接粘贴到输入框`)
+    uiStore.showToast(`已复制「${item.label}」，可直接粘贴至输入框`)
   }
 }
 
 function HeaderToggleCapsule({
   uiStore,
   sessionId,
+  defaultMode,
   onCaptureSession,
 }: {
   uiStore: ReadingSpaceUiStore
   sessionId?: string
+  defaultMode: () => 'workspace' | 'companion'
   onCaptureSession: (id: string | undefined) => void
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
@@ -167,8 +170,8 @@ function HeaderToggleCapsule({
   return (
     <button
       type="button"
-      onClick={uiStore.toggleDrawer}
-      title="打开 / 收起 ReadingSpace 阅读与高亮空间"
+      onClick={() => uiStore.toggleOpen(defaultMode())}
+      title="打开 / 收起 ReadingSpace（支持全屏主工作台与伴读侧栏双模式）"
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -176,10 +179,10 @@ function HeaderToggleCapsule({
         height: 28,
         padding: '0 10px',
         borderRadius: 999,
-        border: state.drawerOpen
+        border: state.open
           ? '1px solid rgba(99, 102, 241, 0.65)'
           : '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
-        background: state.drawerOpen
+        background: state.open
           ? 'linear-gradient(135deg, rgba(79,70,229,0.22), rgba(124,58,237,0.18))'
           : 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
         color: 'inherit',
@@ -207,7 +210,7 @@ function HeaderToggleCapsule({
   )
 }
 
-function DockedDrawerHost({
+function OverlayShellHost({
   uiStore,
   getActiveSessionId,
   ctx,
@@ -217,31 +220,46 @@ function DockedDrawerHost({
   ctx: ClientCordisContext
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
-  if (!state.drawerOpen) return null
+  if (!state.open) return null
+
+  const isFullWorkspace = state.presentation === 'workspace'
 
   return (
     <div
-      style={{
-        position: 'fixed',
-        top: 46,
-        right: 10,
-        bottom: 10,
-        width: state.wideMode ? 'min(740px, 92vw)' : 'min(440px, 90vw)',
-        zIndex: 9500,
-        borderRadius: 12,
-        overflow: 'hidden',
-        border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.28))',
-        boxShadow: '0 16px 42px rgba(0, 0, 0, 0.36)',
-        display: 'flex',
-        flexDirection: 'column',
-      }}
+      style={
+        isFullWorkspace
+          ? {
+              position: 'fixed',
+              inset: '12px 14px 12px 14px',
+              zIndex: 9600,
+              borderRadius: 14,
+              overflow: 'hidden',
+              border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.3))',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.48)',
+              display: 'flex',
+              flexDirection: 'column',
+            }
+          : {
+              position: 'fixed',
+              top: 46,
+              right: 10,
+              bottom: 10,
+              width: 'min(450px, 90vw)',
+              zIndex: 9500,
+              borderRadius: 12,
+              overflow: 'hidden',
+              border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.28))',
+              boxShadow: '0 16px 42px rgba(0, 0, 0, 0.36)',
+              display: 'flex',
+              flexDirection: 'column',
+            }
+      }
     >
       <ReadingSpaceWorkbench
         uiStore={uiStore}
-        mode="drawer"
-        sessionId={getActiveSessionId()}
-        onInsertReference={(item) =>
-          insertIntoConversationDraft(ctx, getActiveSessionId(), item, uiStore)
+        surface="overlay"
+        onInsertReference={(item, plainDraftMode) =>
+          insertIntoConversationDraft(ctx, getActiveSessionId(), item, uiStore, plainDraftMode)
         }
       />
     </div>
@@ -251,24 +269,27 @@ function DockedDrawerHost({
 export function apply(ctx: ClientCordisContext): void {
   const uiStore = new ReadingSpaceUiStore()
   let activeSessionId: string | undefined
+  let defaultModePref: 'workspace' | 'companion' = 'workspace'
 
-  // Warm initial badge count quietly
   rsApi
     .overview()
-    .then((ov) => uiStore.setBadgeCount(ov.totalHighlights))
+    .then(({ overview, config }) => {
+      uiStore.setBadges(overview.totalHighlights, overview.totalSynapseItems)
+      defaultModePref = config.defaultPresentation
+    })
     .catch(() => {
       /* ignore cold-boot timing */
     })
 
-  // 1. Mount floating/docked ReadingSpace Workbench portal cleanly with fiber disposal
+  // 1. Mount Dual-Mode ReadingSpace Shell Portal (Full-screen Workspace <-> Companion Sidebar)
   ctx.effect(() => {
     if (typeof document === 'undefined') return () => {}
     const hostEl = document.createElement('div')
-    hostEl.id = 'dsh-readingspace-workbench-root'
+    hostEl.id = 'dsh-readingspace-shell-root'
     document.body.appendChild(hostEl)
     const root: Root = createRoot(hostEl)
     root.render(
-      <DockedDrawerHost
+      <OverlayShellHost
         uiStore={uiStore}
         getActiveSessionId={() => activeSessionId}
         ctx={ctx}
@@ -282,9 +303,9 @@ export function apply(ctx: ClientCordisContext): void {
       }
       hostEl.remove()
     }
-  }, 'dsh-readingspace: workbench portal')
+  }, 'dsh-readingspace: dual-mode shell portal')
 
-  // 2. Register Session Header Utility Capsule (`conversation.session.header.utilities`)
+  // 2. Register Session Header Capsule (`conversation.session.header.utilities`)
   ctx.effect(
     () =>
       ctx.slots.inject('conversation.session.header.utilities', () =>
@@ -302,6 +323,7 @@ export function apply(ctx: ClientCordisContext): void {
             <HeaderToggleCapsule
               uiStore={uiStore}
               sessionId={props.sessionId}
+              defaultMode={() => defaultModePref}
               onCaptureSession={(id) => {
                 if (id) activeSessionId = id
               }}
@@ -312,7 +334,7 @@ export function apply(ctx: ClientCordisContext): void {
     'dsh-readingspace: session header toggle',
   )
 
-  // 3. Auto-integrate with `dsh-better-sidebar` / Native Right Sidebar when installed!
+  // 3. Companion Right-Sidebar Tab when `dsh-better-sidebar` is present
   ctx.inject(['betterSidebar'], (bctx) => {
     const betterSidebar = bctx.get('betterSidebar') as
       | {
@@ -334,7 +356,7 @@ export function apply(ctx: ClientCordisContext): void {
         betterSidebar.registerTab({
           id: 'readingspace',
           title: () => 'ReadingSpace',
-          description: () => '跨端高亮空间、MarginNote 摘录卡、思跃闪念与读书笔记阅读',
+          description: () => '伴读侧栏与 Synapse 速记板（支持一键展开九大空间全屏主工作台）',
           icon: (size = 16) => <ReadingSpaceBookIcon size={size} />,
           order: 45,
           single: true,
@@ -343,25 +365,28 @@ export function apply(ctx: ClientCordisContext): void {
             return (
               <ReadingSpaceWorkbench
                 uiStore={uiStore}
-                mode="sidebar-tab"
-                sessionId={scope?.sessionId}
-                onInsertReference={(item) =>
-                  insertIntoConversationDraft(ctx, scope?.sessionId ?? activeSessionId, item, uiStore)
+                surface="sidebar-tab"
+                onInsertReference={(item, plainDraftMode) =>
+                  insertIntoConversationDraft(
+                    ctx,
+                    scope?.sessionId ?? activeSessionId,
+                    item,
+                    uiStore,
+                    plainDraftMode,
+                  )
                 }
               />
             )
           },
         }),
-      'dsh-readingspace: better-sidebar tab',
+      'dsh-readingspace: companion sidebar tab',
     )
   })
 
-  // 4. Register `@` Inline Reference Source (`ctx.inputTriggers`)
+  // 4. Register `@` Inline Knowledge Reference Source across Books, Cards, Flash Notes & MindMaps
   ctx.inject(['inputTriggers'], (tctx) => {
     const inputTriggers = tctx.get('inputTriggers') as
-      | {
-          registerSource(source: Record<string, unknown>): () => void
-        }
+      | { registerSource(source: Record<string, unknown>): () => void }
       | undefined
     if (!inputTriggers?.registerSource) return
 
@@ -378,51 +403,56 @@ export function apply(ctx: ClientCordisContext): void {
         if (req.quoted) return []
         const cleanQuery = req.query.replace(/^rs:?/i, '').trim()
         try {
-          const data = await rsApi.searchReferences(cleanQuery, req.signal)
+          const data = await rsApi.globalSearch(cleanQuery, req.signal)
           if (req.signal.aborted) return []
           const rows: Array<Record<string, unknown>> = []
 
-          for (const h of data.highlights.slice(0, 6)) {
-            const refId = `hl:${h.id}`
-            const titleLabel = (h.sourceTitle || h.filePath).split('/').pop() || '书摘'
-            const serialized = [
-              `<readingspace-highlight id="${h.id}" source="${h.sourceKind || 'obsidian'}" path="${h.filePath}">`,
-              `来源：${h.sourceTitle || h.filePath}${h.pageNumber ? ` (P.${h.pageNumber})` : ''}`,
-              `原文摘录：“${h.content}”`,
-              ...(h.comments?.length
-                ? [`既有批注：${h.comments.map((c) => c.content).join(' | ')}`]
-                : []),
-              `</readingspace-highlight>`,
-            ].join('\n')
-            saveRefPayload(refId, `摘录 · ${titleLabel}`, serialized)
-
+          for (const arc of data.archives.slice(0, 3)) {
+            const refId = `arc:${arc.id}`
+            saveRefPayload(
+              refId,
+              `藏书 · ${arc.title.slice(0, 16)}`,
+              `<readingspace-book id="${arc.id}" title="${arc.title}" path="${arc.notePath}">\n摘要：${arc.summary || ''}\n（如需阅读全文可调用 rs_read_document 工具读取 "${arc.id}"）\n</readingspace-book>`,
+            )
             rows.push({
-              name: h.content.slice(0, 46) + (h.content.length > 46 ? '…' : ''),
-              description: `${h.sourceKind === 'marginnote' ? 'MN' : h.sourceKind === 'web' ? 'Web' : '书摘'} · ${titleLabel}`,
-              icon: 'file',
-              section: 'ReadingSpace 知识库',
-              value: JSON.stringify({
-                refId,
-                label: `摘录 · ${titleLabel.slice(0, 16)}`,
-                notePath: h.filePath,
-              }),
+              name: `《${arc.title}》`,
+              description: `藏书 (${arc.progress}%) · ${arc.author || '本地空间'}`,
+              icon: 'folder',
+              section: 'ReadingSpace 知识空间',
+              value: JSON.stringify({ refId, label: `藏书 · ${arc.title.slice(0, 14)}` }),
             })
           }
 
-          for (const qn of data.quickNotes.slice(0, 3)) {
-            const refId = `qn:${qn.clientNoteId}`
-            const serialized = `<readingspace-quicknote title="${qn.title}" path="${qn.notePath}">\n${qn.content}\n</readingspace-quicknote>`
-            saveRefPayload(refId, `闪念 · ${qn.title}`, serialized)
+          for (const h of data.highlights.slice(0, 5)) {
+            const refId = `hl:${h.id}`
+            const title = h.cardTitle || (h.sourceTitle || h.filePath).split('/').pop() || '摘录卡'
+            saveRefPayload(
+              refId,
+              `卡片 · ${title.slice(0, 16)}`,
+              `<readingspace-card id="${h.id}" title="${h.cardTitle || ''}" source="${h.sourceTitle || h.filePath}">\n原文：“${h.content}”\n</readingspace-card>`,
+            )
             rows.push({
-              name: qn.title,
-              description: `思跃闪念 · ${qn.content.slice(0, 34)}`,
+              name: h.cardTitle ? `${h.cardTitle} — ${h.content.slice(0, 28)}…` : h.content.slice(0, 44),
+              description: `摘录卡片 · ${h.sourceTitle || h.filePath}`,
               icon: 'file',
-              section: 'ReadingSpace 知识库',
-              value: JSON.stringify({
-                refId,
-                label: `闪念 · ${qn.title.slice(0, 16)}`,
-                notePath: qn.notePath,
-              }),
+              section: 'ReadingSpace 知识空间',
+              value: JSON.stringify({ refId, label: `卡片 · ${title.slice(0, 14)}` }),
+            })
+          }
+
+          for (const m of data.mindMaps.slice(0, 2)) {
+            const refId = `mind:${m.docId}:${m.nodeId}`
+            saveRefPayload(
+              refId,
+              `脑图 · ${m.nodeText.slice(0, 14)}`,
+              `<readingspace-mindnode mindmap="${m.docTitle}">${m.nodeText}</readingspace-mindnode>`,
+            )
+            rows.push({
+              name: m.nodeText,
+              description: `脑图《${m.docTitle}》节点`,
+              icon: 'session',
+              section: 'ReadingSpace 知识空间',
+              value: JSON.stringify({ refId, label: `脑图 · ${m.nodeText.slice(0, 14)}` }),
             })
           }
 
@@ -449,32 +479,35 @@ export function apply(ctx: ClientCordisContext): void {
         }
       },
       openReference(_session: { sessionId: string }, reference: { ref: string }) {
-        uiStore.openDrawer('highlights')
-        if (reference.ref.startsWith('qn:')) uiStore.setActiveTab('quicknotes')
+        if (reference.ref.startsWith('arc:')) {
+          uiStore.navigateToReader(reference.ref.slice(4))
+        } else if (reference.ref.startsWith('mind:')) {
+          uiStore.navigateToMindMap(reference.ref.split(':')[1] || '')
+        } else {
+          uiStore.openSpace('highlights')
+        }
         return true
       },
       codec: {
         clipboardText: (ref: string) => readRefPayload(ref)?.label ?? `@[${ref}]`,
-        serialize: async (ref: string) => {
-          const cached = readRefPayload(ref)
-          if (cached) return cached.text
-          return `<readingspace-ref id="${ref}" />`
-        },
+        serialize: async (ref: string) => readRefPayload(ref)?.text ?? `<readingspace-ref id="${ref}" />`,
       },
     }
 
     tctx.effect(() => inputTriggers.registerSource(source), 'dsh-readingspace: @ reference source')
   })
 
-  // 5. Register Custom Tool Call Cards (`tool.call.toolview`) for `rs_*` tools
-  const rsToolNames = [
+  // 5. Register Tool Call Views (`tool.call.toolview`) for all 7 `rs_*` tools
+  const toolNames = [
     'rs_overview',
-    'rs_search_highlights',
-    'rs_read_note',
-    'rs_save_insight',
-    'rs_import_marginnote',
+    'rs_list_library',
+    'rs_import_url',
+    'rs_read_document',
+    'rs_search_knowledge',
+    'rs_save_card_or_note',
+    'rs_upsert_mindmap',
   ]
-  for (const toolName of rsToolNames) {
+  for (const toolName of toolNames) {
     ctx.effect(
       () =>
         ctx.slots.inject('tool.call.toolview', () =>
@@ -488,7 +521,8 @@ export function apply(ctx: ClientCordisContext): void {
               <ReadingSpaceToolCard
                 toolName={props.toolName || toolName}
                 block={props.block}
-                onOpenNote={(notePath) => uiStore.openNoteInReader(notePath)}
+                onOpenReader={(target) => uiStore.navigateToReader(target)}
+                onOpenMindMap={(id) => uiStore.navigateToMindMap(id)}
               />
             ),
           ),

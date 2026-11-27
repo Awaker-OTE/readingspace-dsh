@@ -1,42 +1,43 @@
 import { useState } from 'react'
+import { annotationQuoteStyle, COLOR_TOKENS, STYLE_LABELS } from './spaces/shared-styles.ts'
+import type { AnnotationStyle, HighlightColor } from '../core/types.ts'
 
 interface ToolViewBlockShape {
-  status?: string
   isError?: boolean
   arguments?: Record<string, unknown>
   meta?: Record<string, unknown>
-  content?: unknown
 }
 
 export interface ReadingSpaceToolCardProps {
   toolName: string
   block?: ToolViewBlockShape
-  onOpenNote?: (notePath: string) => void
+  onOpenReader?: (target: string) => void
+  onOpenMindMap?: (id: string) => void
 }
 
-const SOURCE_BADGE_MAP: Record<string, { label: string; color: string; bg: string }> = {
-  obsidian: { label: 'Obsidian', color: '#7c3aed', bg: 'rgba(124, 58, 237, 0.12)' },
-  web: { label: 'Web 剪藏', color: '#0284c7', bg: 'rgba(2, 132, 199, 0.12)' },
-  marginnote: { label: 'MarginNote', color: '#d97706', bg: 'rgba(217, 119, 6, 0.14)' },
-  dsh: { label: 'DSH 洞见', color: '#059669', bg: 'rgba(5, 150, 105, 0.12)' },
+const TOOL_TITLES: Record<string, string> = {
+  rs_overview: 'ReadingSpace 个人知识空间总览',
+  rs_list_library: 'ReadingSpace 藏书架检索',
+  rs_import_url: 'ReadingSpace 网页正文提取入库',
+  rs_read_document: 'ReadingSpace 精读文献读取',
+  rs_search_knowledge: 'ReadingSpace 全空间跨维检索',
+  rs_save_card_or_note: 'ReadingSpace 洞见沉淀回写',
+  rs_upsert_mindmap: 'ReadingSpace 思维导图构建',
 }
 
-export function ReadingSpaceToolCard({ toolName, block, onOpenNote }: ReadingSpaceToolCardProps) {
+export function ReadingSpaceToolCard({
+  toolName,
+  block,
+  onOpenReader,
+  onOpenMindMap,
+}: ReadingSpaceToolCardProps) {
   const [expanded, setExpanded] = useState(true)
   const meta = (block?.meta ?? {}) as Record<string, unknown>
   const args = (block?.arguments ?? {}) as Record<string, unknown>
   const isError = block?.isError === true
 
-  const titleByTool: Record<string, string> = {
-    rs_overview: 'ReadingSpace 知识库总览',
-    rs_search_highlights: `ReadingSpace 高亮书摘检索${args.query ? ` · "${String(args.query)}"` : ''}`,
-    rs_read_note: `ReadingSpace 阅读笔记 · ${String(meta.title || args.notePath || '')}`,
-    rs_save_insight: 'ReadingSpace 洞见沉淀回写',
-    rs_import_marginnote: 'ReadingSpace MarginNote 摘录包导入',
-  }
-
-  const previewItems = Array.isArray(meta.previewItems)
-    ? (meta.previewItems as Array<Record<string, unknown>>)
+  const previewHighlights = Array.isArray(meta.previewHighlights)
+    ? (meta.previewHighlights as Array<Record<string, unknown>>)
     : []
 
   return (
@@ -58,7 +59,6 @@ export function ReadingSpaceToolCard({ toolName, block, onOpenNote }: ReadingSpa
           justifyContent: 'space-between',
           padding: '8px 12px',
           cursor: 'pointer',
-          userSelect: 'none',
           background: 'linear-gradient(90deg, rgba(99,102,241,0.10), rgba(139,92,246,0.04))',
         }}
       >
@@ -79,90 +79,71 @@ export function ReadingSpaceToolCard({ toolName, block, onOpenNote }: ReadingSpa
           >
             RS
           </span>
-          <span>{titleByTool[toolName] || toolName}</span>
+          <span>
+            {TOOL_TITLES[toolName] || toolName}
+            {args.query ? ` · "${String(args.query)}"` : ''}
+          </span>
         </div>
-        <span style={{ fontSize: 11, opacity: 0.7 }}>
-          {isError ? '执行异常' : expanded ? '收起 ▾' : '展开 ▸'}
-        </span>
+        <span style={{ fontSize: 11, opacity: 0.7 }}>{expanded ? '收起 ▾' : '展开 ▸'}</span>
       </div>
 
       {expanded && (
         <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {toolName === 'rs_overview' && meta.vaultName !== undefined && (
+          {toolName === 'rs_overview' && meta.libraryName !== undefined && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(99,102,241,0.12)', fontSize: 12 }}>
-                知识库：{String(meta.vaultName)}
+                📚 藏书：{String(meta.totalArchives ?? 0)}
               </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(245,158,11,0.12)', fontSize: 12 }}>
-                总高亮：{String(meta.totalHighlights ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(234,179,8,0.14)', fontSize: 12 }}>
+                ✨ 摘录卡：{String(meta.totalHighlights ?? 0)}
               </span>
               <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(16,185,129,0.12)', fontSize: 12 }}>
-                闪念：{String(meta.totalQuickNotes ?? 0)}
+                ⚡ 闪念/待办：{String(meta.totalQuickNotes ?? 0)}
               </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(59,130,246,0.12)', fontSize: 12 }}>
-                Markdown 笔记：{String(meta.totalMarkdownNotes ?? 0)}
+              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(139,92,246,0.14)', fontSize: 12 }}>
+                🧠 脑图：{String(meta.totalMindMaps ?? 0)}
               </span>
             </div>
           )}
 
-          {toolName === 'rs_search_highlights' && previewItems.length > 0 && (
+          {toolName === 'rs_search_knowledge' && previewHighlights.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {previewItems.map((item, idx) => {
-                const sk = String(item.sourceKind || 'obsidian')
-                const badge = SOURCE_BADGE_MAP[sk] || SOURCE_BADGE_MAP.obsidian
+              {previewHighlights.map((item, idx) => {
+                const st = (item.style as AnnotationStyle | undefined) ?? 'highlight'
+                const col = (item.color as HighlightColor | undefined) ?? 'yellow'
+                const token = COLOR_TOKENS[col] ?? COLOR_TOKENS.yellow
                 return (
                   <div
                     key={String(item.id || idx)}
                     style={{
                       padding: '7px 10px',
                       borderRadius: 7,
-                      borderLeft: `3px solid ${badge.color}`,
+                      borderLeft: `3px solid ${token.hex}`,
                       background: 'var(--dsw-alias-bg-base, rgba(255,255,255,0.04))',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, fontSize: 11 }}>
-                      <span
-                        style={{
-                          padding: '1px 6px',
-                          borderRadius: 4,
-                          color: badge.color,
-                          background: badge.bg,
-                          fontWeight: 600,
-                        }}
-                      >
-                        {badge.label}
-                      </span>
-                      <span
-                        onClick={() => item.filePath && onOpenNote?.(String(item.filePath))}
-                        style={{ opacity: 0.75, cursor: item.filePath ? 'pointer' : 'default', textDecoration: item.filePath ? 'underline' : 'none' }}
-                      >
-                        {String(item.sourceTitle || item.filePath || '')}
-                        {item.pageNumber ? ` · P.${String(item.pageNumber)}` : ''}
-                      </span>
+                    <div style={{ fontSize: 11, opacity: 0.78, marginBottom: 4 }}>
+                      [{STYLE_LABELS[st]}] 《{String(item.sourceTitle || item.filePath || '')}》
                     </div>
-                    <div style={{ lineHeight: 1.5, opacity: 0.92 }}>“{String(item.content)}”</div>
+                    <div style={{ lineHeight: 1.5 }}>
+                      <span style={annotationQuoteStyle(st, col)}>“{String(item.content ?? '')}”</span>
+                    </div>
                   </div>
                 )
               })}
             </div>
           )}
 
-          {toolName === 'rs_save_insight' && meta.summary !== undefined && (
-            <div style={{ fontSize: 12, color: '#10b981', fontWeight: 500 }}>
-              ✓ {String(meta.summary)}
-            </div>
-          )}
-
-          {toolName === 'rs_read_note' && meta.notePath !== undefined && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
-              <span>已读取 `{String(meta.notePath)}`（关联高亮 {String(meta.highlightCount ?? 0)} 条）</span>
-              {onOpenNote && (
+          {(toolName === 'rs_read_document' || toolName === 'rs_import_url') && meta.notePath !== undefined && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+              <span>《{String(meta.title || meta.notePath)}》</span>
+              {onOpenReader && (
                 <button
                   type="button"
-                  onClick={() => onOpenNote(String(meta.notePath))}
+                  onClick={() => onOpenReader(String(meta.id || meta.notePath))}
                   style={{
-                    padding: '3px 8px',
-                    borderRadius: 5,
+                    padding: '3px 9px',
+                    borderRadius: 6,
                     border: '1px solid rgba(99,102,241,0.35)',
                     background: 'rgba(99,102,241,0.1)',
                     color: 'inherit',
@@ -170,10 +151,37 @@ export function ReadingSpaceToolCard({ toolName, block, onOpenNote }: ReadingSpa
                     fontSize: 11,
                   }}
                 >
-                  在阅读空间打开
+                  在阅读器中打开
                 </button>
               )}
             </div>
+          )}
+
+          {toolName === 'rs_upsert_mindmap' && meta.id !== undefined && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+              <span style={{ color: '#10b981', fontWeight: 600 }}>✓ 已写入思维导图《{String(meta.title)}》</span>
+              {onOpenMindMap && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMindMap(String(meta.id))}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(139,92,246,0.4)',
+                    background: 'rgba(139,92,246,0.14)',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                  }}
+                >
+                  打开脑图空间查看
+                </button>
+              )}
+            </div>
+          )}
+
+          {toolName === 'rs_save_card_or_note' && meta.summary !== undefined && (
+            <div style={{ fontSize: 12, color: '#10b981', fontWeight: 500 }}>✓ {String(meta.summary)}</div>
           )}
         </div>
       )}

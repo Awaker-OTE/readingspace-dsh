@@ -1,7 +1,7 @@
 {
   "name": "dsh-readingspace",
-  "version": "0.1.0",
-  "description": "ReadingSpace for DeepSeek Harness — unified knowledge hub, highlight space, quick notes, Web/MarginNote/Obsidian bridge, and AI reading companion tools.",
+  "version": "0.2.0",
+  "description": "ReadingSpace for DeepSeek Harness — standalone intelligent reading workspace (Archive, Reader, Three-State Cards, Synapse Staging, MindMap, Audio & Data) with optional ecosystem connectors.",
   "icon": "icon.svg",
   "type": "module",
   "main": "lib/index.js",

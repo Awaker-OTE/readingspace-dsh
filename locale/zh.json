@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "ReadingSpace 阅读空间 (dsh-readingspace)",
-    "description": "跨端阅读与智能助读中枢：兼容 Obsidian 高亮空间、思跃闪念、Web 浏览器剪藏与 MarginNote 4 摘录卡，内置 @ 行内引用与 AI 深度助读工具。",
+    "title": "ReadingSpace 智能阅读空间",
+    "description": "「藏－读－思－查－记－写－图－听」独立完整的智能体阅读与知识创造工作台：内置藏书架、网页提取精读、三态批注卡片、Synapse 速记板、脑图、听书与全域检索（支持按需连接外部生态）。",
     "detail": "README.md"
   }
 }
