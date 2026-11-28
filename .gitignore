@@ -1,5 +1,7 @@
 node_modules/
 lib/
+assets/pdf.min.mjs
+assets/pdf.worker.min.mjs
 release/
 .DS_Store
 *.log

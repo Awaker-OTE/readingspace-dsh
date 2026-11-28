@@ -1,17 +1,82 @@
-# ReadingSpace for DeepSeek Harness (`dsh-readingspace` v0.2.0)
+# ReadingSpace for DeepSeek Harness (`dsh-readingspace`)
 
-一个原生生长在 **DeepSeek Harness (`dsh`)** 中的独立个人阅读、思辨与知识创造空间——**「藏 － 读 － 思 － 查 － 记 － 写 － 图 － 听」**一次成型统一底座。
+English | [简体中文](./README.zh-CN.md)
 
-## 设计原则
+**ReadingSpace** is an independent, native intelligent reading, reflection, and knowledge-creation workspace built for **DeepSeek Harness (`dsh`)** — unifying **Archive, Multi-Format Reader, Three-State Annotation Cards, Synapse Staging, MindMap, Audio Review, and Native Agent Tools** in one cohesive plugin (`v0.3.0`).
 
-1. **默认 100% 独立纯净（Standalone First）**
-   - 自带专属独立空间库（默认 `~/.dsh/readingspace-space`），默认不扫描外部软件、不开启外部同步端口、主界面无任何外部工具概念干扰。
-2. **双形态无缝切换**
-   - **⛶ 全屏沉浸主工作台模式**：左侧配备经典 ReadingSpace Dock，完整承载九大核心空间；
-   - **◫ 轻量伴读侧栏模式**：紧凑停靠在会话右侧（同时兼容注册右侧栏专属标签页），边读边用 Synapse 速记板拼装上下文与 DeepSeek 对话。
-3. **统一五维图谱与跨空间跳转总线（Intent Bus）**
-   - 藏书、三态标注卡片（高亮 / 下划线 / 波浪线）、思跃闪念·待办、Synapse 速记板、思维导图节点与阅读热力轨迹底层天然贯通，任意卡片与脑图节点均可一键双向定位回阅读器原文。
-4. **按需开启的外部生态连接器（Opt-in Connectors）**
-   - 在「空间设置 → 可选外部生态互联」中默认关闭；手动开启后支持：
-     - **连接 Obsidian 库**：支持 **方式 A（直接挂载共用库）** 与 **方式 B（保持 DSH 独立库 + 单向/双向导入导出同步）**；
-     - **开启本地接收服务**：按需接收 ReadingSpace Web 浏览器扩展与 MarginNote 4 推送。
+---
+
+## Key Highlights
+
+1. **Standalone-First & Clean by Default**
+   - Uses its own dedicated local library (`~/.dsh/readingspace-space`) with zero external app scanning, zero background bridge ports, and zero mandatory API keys out of the box.
+2. **Multi-Format Immersive Reader (Markdown / EPUB / PDF)**
+   - Built-in readers for Markdown, EPUB (with chapter TOC navigation), and PDF (`pdf.js`), plus web article URL ingestion directly to your shelf.
+   - **Three-State Annotation System**: distinguish core claims (**Highlight**), supporting evidence (**Underline**), and open questions (**Wavy**) with color coding, tags, and bidirectional jump-back to source locations.
+3. **Flexible Workspace Modes & Native DSH Integration**
+   - **Full-Screen Workbench**: complete ReadingSpace dock covering library, reader, cards, flash notes/todos, Synapse staging board, interactive MindMap canvas, audio review, and reading heatmap.
+   - **Companion Sidebar & Floating Mini Dock**: dock beside DeepSeek conversations, reference cards/mindmaps inline via `@`, or open the **Quick Query Floating Window** streaming directly through DSH's native LLM runtime (zero extra API key required).
+4. **Native Agent Tools & Bundled Skill**
+   - Registers 7 `rs_*` tools (`rs_overview`, `rs_list_library`, `rs_import_url`, `rs_read_document`, `rs_search_knowledge`, `rs_save_card_or_note`, `rs_upsert_mindmap`) and the bundled `readingspace-companion` skill across `desktop`, `web`, `headless`, `sdk`, and `acp` profiles.
+5. **Opt-In Ecosystem Connectors (Disabled by Default)**
+   - **Obsidian Vault Connector**: optionally mount an existing vault or run one-way/two-way sync (with strict read-only safety boundaries on cleanup actions inside DSH).
+   - **Local Bridge**: optionally receive pushes from ReadingSpace Web Extension or MarginNote 4.
+   - **Audio / TTS**: browser speech playback out of the box, plus optional external TTS provider configuration in Settings.
+
+---
+
+## Requirements
+
+- **Node.js** `>= 20`
+- **pnpm** (recommended)
+- **DeepSeek Harness (`dsh`)** `>= 0.2.0-rc.1 < 0.3.0`
+
+---
+
+## Local Development & Installation
+
+```bash
+# 1. Install dependencies
+pnpm install
+
+# 2. Typecheck, test, and build (produces lib/ and copies pdf.js runtime assets)
+pnpm run typecheck
+pnpm test
+pnpm run build
+
+# 3. Pack and install into local DSH profiles (`desktop` & `web`)
+pnpm run install:dsh
+```
+
+After `pnpm run install:dsh` finishes, restart or reload DeepSeek Harness to load the updated bundle.
+
+To install into a specific profile or uninstall:
+
+```bash
+# Install into a single profile
+node scripts/install-local.mjs desktop
+
+# Uninstall from local profiles
+node scripts/install-local.mjs --uninstall
+```
+
+---
+
+## Project Structure
+
+```text
+├── src/
+│   ├── core/          # Data models, standalone library store, EPUB parser, seed data, tests
+│   ├── host/          # Cordis entry integration, RPC/SSE/raw routes, LLM query, TTS, rs_* tools
+│   └── client/        # Workbench UI, Markdown/EPUB/PDF readers, MindMap canvas, DSH chat integration
+├── assets/            # Bundled companion skill doc (pdf.js assets are copied during build)
+├── locale/            # Bilingual UI strings (en.json, zh.json)
+├── scripts/           # Build (esbuild) and local DSH profile tarball installer
+└── cordis.patch.yml   # DSH Cordis bundle patch manifest
+```
+
+---
+
+## License
+
+[MIT](./LICENSE) © 2026 AwakerOTE

@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, normalize, relative, resolve, sep } from 'node:path'
+import { fetchAndExtractWebArticle } from '../host/web-extractor.ts'
+import { extractEpubCoverImage, extractEpubPlainText, inspectEpubBook } from './epub-service.ts'
 import {
   generateSeedActivityDays,
   SEED_ARCHIVES,
@@ -18,11 +20,13 @@ import {
   type ArchiveItemType,
   type BridgeRuntimeStatus,
   type DiscoveredVault,
+  type EpubBookSummary,
   type FileMappingData,
   type GlobalSearchResult,
   type HighlightColor,
   type HighlightSourceKind,
   type HighlightSpaceData,
+  type LookupMarkRecord,
   type LookupResult,
   type MarginNoteExportPackage,
   type MindMapDoc,
@@ -35,6 +39,10 @@ import {
   type ReadingSpaceOverview,
   type ReadingStatus,
   type SynapsePromptItem,
+  type VocabMasteryLevel,
+  type WeReadImportPreview,
+  type WeReadImportResult,
+  type WeReadParsedEntry,
   type WebPageUpsertPayload,
 } from './types.ts'
 
@@ -42,10 +50,13 @@ const STORAGE_DIR = '.reading-space'
 const HIGHLIGHTS_SUBDIR = `${STORAGE_DIR}/highlights`
 const METADATA_SUBDIR = `${STORAGE_DIR}/metadata`
 const MINDMAPS_SUBDIR = `${STORAGE_DIR}/mindmaps`
+const AUDIO_CACHE_SUBDIR = `${STORAGE_DIR}/audio-cache`
+const COVERS_SUBDIR = `${STORAGE_DIR}/covers`
 const FILE_MAPPING_REL = `${METADATA_SUBDIR}/file-mapping.json`
 const ARCHIVES_INDEX_REL = `${METADATA_SUBDIR}/archives-index.json`
 const QUICKNOTE_INDEX_REL = `${METADATA_SUBDIR}/quicknote-index.json`
 const ACTIVITY_LOG_REL = `${METADATA_SUBDIR}/reading-activity.json`
+const LOOKUP_MARKS_REL = `${METADATA_SUBDIR}/lookup-marks.json`
 const SYNAPSE_BUFFER_REL = `${STORAGE_DIR}/synapse-buffer.json`
 const MN_MANAGED_START = '<!-- reading-space-mn-export:start -->'
 const MN_MANAGED_END = '<!-- reading-space-mn-export:end -->'
@@ -65,7 +76,7 @@ const BUILTIN_LEXICON: Record<string, { phonetic?: string; defs: string[] }> = {
   synapse: {
     phonetic: '/ˈsɪnæps/',
     defs: [
-      'n. 神经元突触；在 ReadingSpace 中指连接零散阅读摘录与深度思考提问的「思跃速记组装台」',
+      'n. 神经元突触；在 ReadingSpace 中指连接零散阅读摘录与深度思考提问的「速记板」',
     ],
   },
   zettelkasten: {
@@ -212,6 +223,370 @@ const COVER_PALETTE = [
   'linear-gradient(135deg, #db2777, #9333ea)',
 ]
 
+export function normalizeAnnotationStyle(raw: unknown): AnnotationStyle {
+  if (raw === 'underline' || raw === 'wavy' || raw === 'highlight') return raw
+  return 'highlight'
+}
+
+/**
+ * Parse WeChat Reading (微信读书 WeRead) exported notes from:
+ * 1) Standard App / Web clipboard export (`《书名》` + `◆ 章节` + `◆ YYYY/MM/DD 发表想法` + `原文：...` + `◆ 纯划线`)
+ * 2) Markdown quote exports (`# 书名` + `## 章节` + `> 划线` + `- 想法：...`)
+ * 3) JSON exports (`{ book, bookmarks/highlights, reviews }` or array)
+ */
+export function parseWeReadExportText(
+  rawInput: string,
+  overrideTitle?: string,
+  overrideAuthor?: string,
+): WeReadImportPreview {
+  const raw = String(rawInput || '').replace(/\r\n/g, '\n').trim()
+  if (!raw) {
+    return {
+      bookTitle: overrideTitle?.trim() || '微信读书笔记',
+      author: overrideAuthor?.trim() || undefined,
+      chapterCount: 0,
+      highlightCount: 0,
+      thoughtCount: 0,
+      entries: [],
+    }
+  }
+
+  // 1) JSON format support
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      const entries: WeReadParsedEntry[] = []
+      let jsonTitle = ''
+      let jsonAuthor = ''
+      if (Array.isArray(parsed)) {
+        for (const row of parsed) {
+          if (!row || typeof row !== 'object') continue
+          const r = row as Record<string, unknown>
+          const quote = String(r.markText || r.quote || r.content || r.text || '').trim()
+          const thought = String(r.thought || r.review || r.abstract || r.comment || '').trim()
+          const chapter = String(r.chapterTitle || r.chapter || '').trim()
+          if (quote) {
+            entries.push({
+              quote,
+              ...(thought && thought !== quote ? { thought } : {}),
+              ...(chapter ? { chapter } : {}),
+            })
+          }
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>
+        const book = (obj.book ?? {}) as Record<string, unknown>
+        jsonTitle = String(book.title || obj.title || obj.bookTitle || '').trim()
+        jsonAuthor = String(book.author || obj.author || '').trim()
+        const bookmarks = Array.isArray(obj.bookmarks)
+          ? obj.bookmarks
+          : Array.isArray(obj.highlights)
+            ? obj.highlights
+            : []
+        const reviews = Array.isArray(obj.reviews)
+          ? obj.reviews
+          : Array.isArray(obj.thoughts)
+            ? obj.thoughts
+            : []
+        for (const bm of bookmarks) {
+          if (!bm || typeof bm !== 'object') continue
+          const b = bm as Record<string, unknown>
+          const quote = String(b.markText || b.quote || b.content || '').trim()
+          const chapter = String(b.chapterTitle || b.chapter || '').trim()
+          if (quote) entries.push({ quote, ...(chapter ? { chapter } : {}) })
+        }
+        for (const rv of reviews) {
+          if (!rv || typeof rv !== 'object') continue
+          const v = rv as Record<string, unknown>
+          const inner = (v.review && typeof v.review === 'object' ? v.review : v) as Record<string, unknown>
+          const quote = String(inner.abstract || inner.markText || inner.quote || '').trim()
+          const thought = String(inner.content || inner.thought || '').trim()
+          const chapter = String(inner.chapterTitle || inner.chapter || '').trim()
+          if (quote || thought) {
+            entries.push({
+              quote: quote || thought,
+              ...(quote && thought ? { thought } : {}),
+              ...(chapter ? { chapter } : {}),
+            })
+          }
+        }
+      }
+      if (entries.length > 0) {
+        const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
+        return {
+          bookTitle:
+            overrideTitle?.trim() ||
+            jsonTitle.replace(/^[《「]|[》」]$/g, '').trim() ||
+            '微信读书笔记',
+          author: overrideAuthor?.trim() || jsonAuthor || undefined,
+          chapterCount: Math.max(1, chapters.size),
+          highlightCount: entries.length,
+          thoughtCount: entries.filter((e) => Boolean(e.thought)).length,
+          entries,
+        }
+      }
+    } catch {
+      // Fall through to text parser
+    }
+  }
+
+  // 2) Standard WeRead `◆` clipboard format
+  if (raw.includes('◆')) {
+    const firstDiamondIdx = raw.indexOf('◆')
+    const headerLines = raw
+      .slice(0, firstDiamondIdx)
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !/^\d+\s*个?(?:笔记|划线|想法)/.test(l) && !/^点评/.test(l))
+
+    const rawBookTitle = (headerLines[0] || '')
+      .replace(/^#+\s*/, '')
+      .replace(/^[《「『]+|[》」』]+$/g, '')
+      .trim()
+    const rawAuthor = (headerLines[1] || '')
+      .replace(/^(?:作者|著)[:：\s]*/, '')
+      .trim()
+
+    const rawBlocks = raw
+      .slice(firstDiamondIdx)
+      .split(/\n(?=(?:◆\s*|\d{4}[./-]\d{1,2}[./-]\d{1,2}\s*发表想法|发表想法[:：\s]|发表想法$))/m)
+      .map((b) => b.replace(/^◆\s*/, '').trim())
+      .filter(Boolean)
+
+    const isLikelyChapterHeading = (block: string, idx: number, total: number): boolean => {
+      if (block.includes('\n')) return false
+      if (/发表想法/.test(block)) return false
+      if (/^(?:第[一二三四五六七八九十百千万0-9]+[章节部篇回卷讲]|Chapter\s+\d+|Part\s+\d+|序言?|前言|导言|引言|结语|后记|跋|附录|目录)/i.test(block)) {
+        return true
+      }
+      // Short single line without sentence-ending punctuation followed by another block
+      if (
+        total > 1 &&
+        idx < total - 1 &&
+        block.length <= 26 &&
+        !/[。！？.!?;；”"’']$/.test(block)
+      ) {
+        return true
+      }
+      return false
+    }
+
+    const entries: WeReadParsedEntry[] = []
+    let currentChapter = ''
+
+    for (let i = 0; i < rawBlocks.length; i++) {
+      const block = rawBlocks[i]
+      const lines = block.split('\n').map((l) => l.trim()).filter(Boolean)
+      if (lines.length === 0) continue
+
+      const firstLine = lines[0]
+      // Case A: `2024/05/12 发表想法`
+      const thoughtHeaderMatch = firstLine.match(/^(\d{4}[./-]\d{1,2}[./-]\d{1,2})?\s*发表想法[:：]?\s*(.*)$/)
+      if (thoughtHeaderMatch) {
+        const ts = thoughtHeaderMatch[1] || undefined
+        const restLines = [thoughtHeaderMatch[2], ...lines.slice(1)].map((l) => l.trim()).filter(Boolean)
+        const origIdx = restLines.findIndex((l) => /^(?:原文|>\s*原文)[:：]?/.test(l) || l.startsWith('原文：') || l.startsWith('原文:'))
+        if (origIdx >= 0) {
+          const thought = restLines.slice(0, origIdx).join('\n').trim()
+          const quote = restLines
+            .slice(origIdx)
+            .join('\n')
+            .replace(/^(?:>\s*)?原文[:：]\s*/, '')
+            .trim()
+          if (quote || thought) {
+            entries.push({
+              quote: quote || thought,
+              ...(quote && thought ? { thought } : {}),
+              ...(currentChapter ? { chapter: currentChapter } : {}),
+              ...(ts ? { timestamp: ts } : {}),
+            })
+          }
+          continue
+        }
+        const combined = restLines.join('\n').trim()
+        if (combined) {
+          entries.push({
+            quote: combined,
+            thought: combined,
+            ...(currentChapter ? { chapter: currentChapter } : {}),
+            ...(ts ? { timestamp: ts } : {}),
+          })
+        }
+        continue
+      }
+
+      if (isLikelyChapterHeading(block, i, rawBlocks.length)) {
+        currentChapter = firstLine
+        continue
+      }
+
+      // Case B: Quote block optionally containing trailing `想法：...`
+      const inlineThoughtIdx = lines.findIndex((l, li) => li > 0 && /^(?:想法|批注|笔记)[:：]/.test(l))
+      if (inlineThoughtIdx > 0) {
+        const quote = lines.slice(0, inlineThoughtIdx).join('\n').replace(/^>\s*/gm, '').trim()
+        const thought = lines
+          .slice(inlineThoughtIdx)
+          .join('\n')
+          .replace(/^(?:想法|批注|笔记)[:：]\s*/, '')
+          .trim()
+        if (quote) {
+          entries.push({
+            quote,
+            ...(thought ? { thought } : {}),
+            ...(currentChapter ? { chapter: currentChapter } : {}),
+          })
+        }
+      } else {
+        const cleanQuote = block.replace(/^>\s*/gm, '').trim()
+        if (cleanQuote) {
+          entries.push({
+            quote: cleanQuote,
+            ...(currentChapter ? { chapter: currentChapter } : {}),
+          })
+        }
+      }
+    }
+
+    const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
+    return {
+      bookTitle: overrideTitle?.trim() || rawBookTitle || '微信读书笔记',
+      author: overrideAuthor?.trim() || rawAuthor || undefined,
+      chapterCount: Math.max(entries.length > 0 ? 1 : 0, chapters.size),
+      highlightCount: entries.length,
+      thoughtCount: entries.filter((e) => Boolean(e.thought)).length,
+      entries,
+    }
+  }
+
+  // 3) Markdown blockquote / plain lines fallback
+  const lines = raw.split('\n')
+  let mdTitle = ''
+  let mdAuthor = ''
+  let currentChapter = ''
+  const entries: WeReadParsedEntry[] = []
+  let quoteBuffer: string[] = []
+
+  const flushQuote = (thought?: string) => {
+    const q = quoteBuffer.join('\n').trim()
+    quoteBuffer = []
+    if (q) {
+      entries.push({
+        quote: q,
+        ...(thought ? { thought } : {}),
+        ...(currentChapter ? { chapter: currentChapter } : {}),
+      })
+    }
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) {
+      flushQuote()
+      continue
+    }
+    if (line.startsWith('# ') && !mdTitle) {
+      flushQuote()
+      mdTitle = line.slice(2).replace(/^[《「]|[》」]$/g, '').trim()
+      continue
+    }
+    if (/^#{2,4}\s+/.test(line)) {
+      flushQuote()
+      currentChapter = line.replace(/^#{2,4}\s+/, '').trim()
+      continue
+    }
+    const authorMatch = line.match(/^(?:-\s*)?(?:作者|Author)[:：]\s*(.+)$/i)
+    if (authorMatch && !mdAuthor && entries.length === 0) {
+      mdAuthor = authorMatch[1].trim()
+      continue
+    }
+    if (line.startsWith('>')) {
+      quoteBuffer.push(line.replace(/^>\s?/, ''))
+      continue
+    }
+    const thoughtMatch = line.match(/^(?:[-*]\s*)?(?:\*\*)?(?:想法|批注|思考|点评)(?:\*\*)?[:：]\s*(.+)$/)
+    if (thoughtMatch) {
+      if (quoteBuffer.length > 0) {
+        flushQuote(thoughtMatch[1].trim())
+      } else if (entries.length > 0 && !entries[entries.length - 1].thought) {
+        entries[entries.length - 1].thought = thoughtMatch[1].trim()
+      }
+      continue
+    }
+    if (!mdTitle && entries.length === 0 && line.startsWith('《') && line.endsWith('》')) {
+      mdTitle = line.slice(1, -1).trim()
+      continue
+    }
+  }
+  flushQuote()
+
+  const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
+  return {
+    bookTitle: overrideTitle?.trim() || mdTitle || '微信读书笔记',
+    author: overrideAuthor?.trim() || mdAuthor || undefined,
+    chapterCount: Math.max(entries.length > 0 ? 1 : 0, chapters.size),
+    highlightCount: entries.length,
+    thoughtCount: entries.filter((e) => Boolean(e.thought)).length,
+    entries,
+  }
+}
+
+/**
+ * Safely map canonical `HighlightColor` names, custom palette hex IDs (`c-#rrggbb`),
+ * AND arbitrary CSS hex/rgb strings imported from external Obsidian ReadingSpace vaults
+ * (e.g. `#fffb8f`, `#f3aebe`, `#ccfdc4`) so UI tokens and filters never crash on unknown strings.
+ */
+export function normalizeHighlightColor(raw: unknown): HighlightColor {
+  if (raw === 'yellow' || raw === 'green' || raw === 'purple' || raw === 'blue' || raw === 'red') {
+    return raw
+  }
+  if (typeof raw !== 'string') return 'yellow'
+  const s = raw.trim().toLowerCase()
+  if (s === '') return 'yellow'
+  if (/^c-#[0-9a-f]{6}$/.test(s)) {
+    return s as HighlightColor
+  }
+  if (s.includes('green') || s.includes('mint') || s.includes('emerald')) return 'green'
+  if (s.includes('blue') || s.includes('cyan') || s.includes('sky')) return 'blue'
+  if (s.includes('purple') || s.includes('violet')) return 'purple'
+  if (s.includes('red') || s.includes('pink') || s.includes('rose')) return 'red'
+
+  const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+  if (hexMatch) {
+    const hex = hexMatch[1]
+    const r =
+      hex.length === 3
+        ? parseInt(hex[0] + hex[0], 16)
+        : parseInt(hex.slice(0, 2), 16)
+    const g =
+      hex.length === 3
+        ? parseInt(hex[1] + hex[1], 16)
+        : parseInt(hex.slice(2, 4), 16)
+    const b =
+      hex.length === 3
+        ? parseInt(hex[2] + hex[2], 16)
+        : parseInt(hex.slice(4, 6), 16)
+
+    const max = Math.max(r, g, b)
+    const min = Math.min(r, g, b)
+    const delta = max - min
+    if (delta >= 12) {
+      let hue = 0
+      if (max === r) hue = ((g - b) / delta) % 6
+      else if (max === g) hue = (b - r) / delta + 2
+      else hue = (r - g) / delta + 4
+      hue = Math.round(hue * 60)
+      if (hue < 0) hue += 360
+
+      if (hue >= 35 && hue < 78) return 'yellow'
+      if (hue >= 78 && hue < 168) return 'green'
+      if (hue >= 168 && hue < 250) return 'blue'
+      if (hue >= 250 && hue < 315) return 'purple'
+      return 'red'
+    }
+  }
+  return 'yellow'
+}
+
 /**
  * Unified ReadingSpace Store powering all 9 native spaces in standalone or connected mode.
  */
@@ -248,6 +623,9 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, HIGHLIGHTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, MINDMAPS_SUBDIR), { recursive: true })
+    if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
+      await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
+    }
 
     if (isBrandNew && this.allowStandaloneSeed && !existsSync(join(this.libraryRoot, '.obsidian'))) {
       await this.seedStandaloneSpace()
@@ -329,36 +707,71 @@ export class ReadingSpaceVaultStore {
       }
     }
 
-    // Auto-discover any unindexed Markdown files in the library (e.g., when mounting an existing folder)
+    // Auto-discover any unindexed Markdown, EPUB, or PDF files in the library (e.g., when mounting an existing folder)
     const knownPaths = new Set(Object.values(index).map((a) => a.notePath))
-    const discovered = await this.scanMarkdownFiles(50)
+    const discovered = await this.scanLibraryDocumentFiles(120)
     let mutated = false
     for (const f of discovered) {
       if (f.relPath.startsWith('Library/Inbox/') || f.relPath.startsWith('ReadingSpace/Inbox/')) continue
       if (!knownPaths.has(f.relPath)) {
         const id = `arc-${hashFilePath(f.relPath)}`
+        const lowerExt = extname(f.relPath).toLowerCase()
+        const inferredType: ArchiveItemType =
+          lowerExt === '.pdf'
+            ? 'pdf'
+            : lowerExt === '.epub'
+              ? 'epub'
+              : f.relPath.includes('Articles') || f.relPath.includes('Web')
+                ? 'article'
+                : 'markdown'
         index[id] = {
           id,
           title: basename(f.relPath, extname(f.relPath)),
-          itemType: f.relPath.includes('Articles') || f.relPath.includes('Web') ? 'article' : 'markdown',
+          itemType: inferredType,
           readingStatus: 'unread',
           progress: 0,
           notePath: f.relPath,
           coverColor: COVER_PALETTE[Object.keys(index).length % COVER_PALETTE.length],
-          tags: [],
+          tags: lowerExt === '.pdf' ? ['PDF'] : lowerExt === '.epub' ? ['EPUB'] : [],
           createdAt: f.mtimeMs,
           updatedAt: f.mtimeMs,
         }
         mutated = true
       }
     }
+
+    // Backfill embedded covers for already-imported standalone EPUB books once
+    if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
+      for (const item of Object.values(index)) {
+        if (item.itemType === 'epub' && !item.coverImage && !item.coverChecked) {
+          item.coverChecked = true
+          mutated = true
+          try {
+            const absBook = this.resolveSafe(item.notePath)
+            if (existsSync(absBook)) {
+              const extracted = await extractEpubCoverImage(absBook)
+              if (extracted) {
+                const relCover = `${COVERS_SUBDIR}/${item.id}.${extracted.ext}`
+                const absCover = join(this.libraryRoot, relCover)
+                await mkdir(dirname(absCover), { recursive: true })
+                await writeFile(absCover, Buffer.from(extracted.bytes))
+                item.coverImage = relCover
+              }
+            }
+          } catch {
+            // Non-fatal if EPUB has no valid cover
+          }
+        }
+      }
+    }
+
     if (mutated) {
       await atomicWriteUtf8(p, JSON.stringify(index, null, 2))
     }
     return index
   }
 
-  private async scanMarkdownFiles(maxFiles = 80): Promise<Array<{ relPath: string; mtimeMs: number; size: number }>> {
+  private async scanLibraryDocumentFiles(maxFiles = 120): Promise<Array<{ relPath: string; mtimeMs: number; size: number }>> {
     const out: Array<{ relPath: string; mtimeMs: number; size: number }> = []
     const walk = async (relDir: string, depth: number) => {
       if (depth > 4 || out.length >= maxFiles) return
@@ -369,7 +782,7 @@ export class ReadingSpaceVaultStore {
         const childRel = relDir === '' ? e.name : `${relDir}/${e.name}`
         if (e.isDirectory()) {
           await walk(childRel, depth + 1)
-        } else if (e.isFile() && /\.(md|txt)$/i.test(e.name)) {
+        } else if (e.isFile() && /\.(md|txt|markdown|epub|pdf)$/i.test(e.name)) {
           const st = await stat(join(this.libraryRoot, childRel)).catch(() => null)
           if (st) out.push({ relPath: childRel, mtimeMs: st.mtimeMs, size: st.size })
         }
@@ -444,68 +857,276 @@ export class ReadingSpaceVaultStore {
   }
 
   /**
-   * Built-in clean Web Reader importer: fetches an HTTP(S) article URL directly
-   * from Node and converts its readable body into a Library article!
+   * Multi-Platform Web Reader importer: supports WeChat Official Accounts (`mp.weixin.qq.com`),
+   * Xiaohongshu (`xiaohongshu.com` / `xhslink.com` share texts), and general articles!
    */
-  async importUrlToArchive(rawUrl: string, customTitle?: string): Promise<ArchiveItem> {
-    const parsed = new URL(rawUrl.trim())
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('仅支持 http:// 或 https:// 网页地址')
+  async importUrlToArchive(rawUrlOrShareText: string, customTitle?: string): Promise<ArchiveItem> {
+    const extracted = await fetchAndExtractWebArticle(rawUrlOrShareText, customTitle)
+    const finalTitle = customTitle?.trim() || extracted.title || '网页精读文章'
+    const mdContent = [
+      `# ${finalTitle}`,
+      '',
+      `> 原文链接：${extracted.finalUrl}${extracted.author ? ` · 来源/作者：${extracted.author}` : ''}`,
+      '',
+      extracted.markdown || '（未能提取到正文段落，你可在浏览器复制全文后通过新建书稿粘贴导入）',
+      '',
+    ].join('\n')
+
+    const item = await this.createOrUpdateArchiveDocument({
+      title: finalTitle,
+      author: extracted.author,
+      itemType: 'article',
+      sourceUrl: extracted.finalUrl,
+      content: mdContent,
+      tags: Array.from(new Set([extracted.platformTag, ...extracted.extraTags])),
+    })
+
+    // Best-effort download of remote cover image (e.g. Xiaohongshu note image or WeChat cover) into `.reading-space/covers/`
+    if (extracted.coverImageUrl && !existsSync(join(this.libraryRoot, '.obsidian'))) {
+      try {
+        const ctrl = new AbortController()
+        const t = setTimeout(() => ctrl.abort(), 6000)
+        const imgRes = await fetch(extracted.coverImageUrl, {
+          headers: {
+            'user-agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+          },
+          signal: ctrl.signal,
+        }).finally(() => clearTimeout(t))
+        if (imgRes.ok) {
+          const ct = (imgRes.headers.get('content-type') || '').toLowerCase()
+          const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg'
+          const bytes = Buffer.from(await imgRes.arrayBuffer())
+          if (bytes.byteLength > 256 && bytes.byteLength < 8 * 1024 * 1024) {
+            const b64 = `data:image/${ext};base64,${bytes.toString('base64')}`
+            const withCover = await this.saveArchiveCoverBase64(item.id, b64)
+            if (withCover) return withCover
+          }
+        }
+      } catch {
+        // Fallback to typographic cover if hotlink blocks direct cover fetch
+      }
     }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 15_000)
+    return item
+  }
+
+  async importBinaryArchive(input: {
+    fileName: string
+    base64Data: string
+    title?: string
+    author?: string
+    tags?: string[]
+  }): Promise<ArchiveItem> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前处于外部 Obsidian 挂载只读保护模式，请在原库目录放入文件或切回 DSH 独立空间导入')
+    }
+    await this.initialize()
+    const ext = extname(input.fileName).toLowerCase()
+    if (ext !== '.pdf' && ext !== '.epub') {
+      throw new Error('二进制藏书导入仅支持 .pdf 或 .epub 格式')
+    }
+    const itemType: ArchiveItemType = ext === '.pdf' ? 'pdf' : 'epub'
+    const rawBaseName = basename(input.fileName, ext)
+    const safeName = sanitizeFileName(input.title?.trim() || rawBaseName, 'Book')
+    const relPath = `Library/Books/${safeName}${ext}`
+    const absTarget = this.resolveSafe(relPath)
+    await mkdir(dirname(absTarget), { recursive: true })
+
+    const cleanBase64 = input.base64Data.replace(/^data:[^;]+;base64,/, '')
+    const bytes = Buffer.from(cleanBase64, 'base64')
+    const tmpPath = `${absTarget}.tmp.${process.pid}.${Date.now()}`
+    await writeFile(tmpPath, bytes)
+    await rename(tmpPath, absTarget)
+
+    let resolvedTitle = input.title?.trim() || safeName
+    let resolvedAuthor = input.author?.trim() || undefined
+    let resolvedSummary = itemType === 'pdf' ? `PDF 文献（${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB）` : 'EPUB 电子书'
+
+    if (itemType === 'epub') {
+      try {
+        const summary = await inspectEpubBook('preview', absTarget)
+        if (!input.title?.trim() && summary.title) resolvedTitle = summary.title
+        if (!resolvedAuthor && summary.creator) resolvedAuthor = summary.creator
+        resolvedSummary = `EPUB 电子书 · 共 ${summary.chapterCount} 章${summary.publisher ? ` · ${summary.publisher}` : ''}`
+      } catch {
+        // Fallback to filename metadata
+      }
+    }
+
+    const index = await this.readArchivesIndex()
+    const id = `arc-${hashFilePath(relPath)}`
+    const now = Date.now()
+    const existing = index[id]
+    let coverImage = existing?.coverImage
+    let coverChecked = existing?.coverChecked
+
+    if (itemType === 'epub') {
+      coverChecked = true
+      try {
+        const extracted = await extractEpubCoverImage(absTarget)
+        if (extracted) {
+          const relCover = `${COVERS_SUBDIR}/${id}.${extracted.ext}`
+          const absCover = join(this.libraryRoot, relCover)
+          await mkdir(dirname(absCover), { recursive: true })
+          await writeFile(absCover, Buffer.from(extracted.bytes))
+          coverImage = relCover
+        }
+      } catch {
+        // Fallback to typographic cover if no embedded image
+      }
+    }
+
+    const record: ArchiveItem = {
+      id,
+      title: resolvedTitle,
+      author: resolvedAuthor ?? existing?.author,
+      itemType,
+      readingStatus: existing?.readingStatus ?? 'reading',
+      progress: existing?.progress ?? 0,
+      lastLocation: existing?.lastLocation,
+      notePath: relPath,
+      coverColor: existing?.coverColor ?? COVER_PALETTE[Object.keys(index).length % COVER_PALETTE.length],
+      ...(coverImage ? { coverImage } : {}),
+      ...(coverChecked ? { coverChecked } : {}),
+      summary: resolvedSummary,
+      tags: Array.from(new Set([...(existing?.tags ?? []), ...(input.tags ?? [itemType.toUpperCase()])])),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      lastReadAt: now,
+    }
+    index[id] = record
+    await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    await this.recordReadingActivity({ readingMinutes: 2 })
+    return record
+  }
+
+  async resolveArchiveFile(archiveIdOrPath: string): Promise<{
+    archive?: ArchiveItem
+    relPath: string
+    absPath: string
+    itemType: ArchiveItemType
+  }> {
+    const index = await this.readArchivesIndex()
+    const byId = index[archiveIdOrPath]
+    const byPath = Object.values(index).find((a) => a.notePath === archiveIdOrPath)
+    const archive = byId ?? byPath
+    const relPath = normalizeRelPath(archive ? archive.notePath : archiveIdOrPath)
+    const absPath = this.resolveSafe(relPath)
+    const ext = extname(relPath).toLowerCase()
+    const itemType: ArchiveItemType =
+      archive?.itemType ?? (ext === '.pdf' ? 'pdf' : ext === '.epub' ? 'epub' : 'markdown')
+    return { archive, relPath, absPath, itemType }
+  }
+
+  async resolveRelativeAssetPath(baseNotePath: string, assetRelHref: string): Promise<string> {
+    const baseDir = dirname(normalizeRelPath(baseNotePath))
+    const joined = baseDir === '.' ? assetRelHref : `${baseDir}/${assetRelHref}`
+    return this.resolveSafe(joined)
+  }
+
+  getAudioCacheDir(): string {
+    return join(this.libraryRoot, AUDIO_CACHE_SUBDIR)
+  }
+
+  async ensureArchiveCoverFile(archiveId: string): Promise<string | null> {
+    const index = await this.readArchivesIndex()
+    const item = index[archiveId]
+    if (!item) return null
+    if (item.coverImage) {
+      const abs = this.resolveSafe(item.coverImage)
+      if (existsSync(abs)) return abs
+    }
+    if (item.itemType === 'epub' && !existsSync(join(this.libraryRoot, '.obsidian'))) {
+      try {
+        const absBook = this.resolveSafe(item.notePath)
+        const extracted = await extractEpubCoverImage(absBook)
+        if (extracted) {
+          const relCover = `${COVERS_SUBDIR}/${item.id}.${extracted.ext}`
+          const absCover = join(this.libraryRoot, relCover)
+          await mkdir(dirname(absCover), { recursive: true })
+          await writeFile(absCover, Buffer.from(extracted.bytes))
+          item.coverImage = relCover
+          item.coverChecked = true
+          await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+          return absCover
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return null
+  }
+
+  async saveArchiveCoverBase64(archiveId: string, base64Data: string): Promise<ArchiveItem | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) return null
+    const index = await this.readArchivesIndex()
+    const item = index[archiveId]
+    if (!item) return null
+    const mimeMatch = base64Data.match(/^data:image\/([a-z0-9+.-]+);base64,/i)
+    const rawExt = mimeMatch?.[1]?.toLowerCase() || 'jpeg'
+    const ext = rawExt === 'png' ? 'png' : rawExt === 'webp' ? 'webp' : 'jpg'
+    const cleanB64 = base64Data.replace(/^data:[^;]+;base64,/, '').trim()
+    if (!cleanB64) return null
+    const bytes = Buffer.from(cleanB64, 'base64')
+    if (bytes.byteLength < 64) return null
+
+    const relCover = `${COVERS_SUBDIR}/${item.id}.${ext}`
+    const absCover = join(this.libraryRoot, relCover)
+    await mkdir(dirname(absCover), { recursive: true })
+    await writeFile(absCover, bytes)
+
+    const updated: ArchiveItem = {
+      ...item,
+      coverImage: relCover,
+      coverChecked: true,
+      updatedAt: Date.now(),
+    }
+    index[archiveId] = updated
+    await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    return updated
+  }
+
+  async deleteArchive(
+    archiveId: string,
+    options?: { forbidExternalObsidianVault?: boolean },
+  ): Promise<{ deleted: boolean; removedId: string }> {
+    const cleanId = archiveId.trim()
+    if (!cleanId) return { deleted: false, removedId: cleanId }
+    if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此删除原库文献')
+    }
+    const index = await this.readArchivesIndex()
+    const item = index[cleanId]
+    if (!item) return { deleted: false, removedId: cleanId }
+
+    delete index[cleanId]
+    await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+
     try {
-      const res = await fetch(parsed.href, {
-        headers: {
-          'user-agent': 'Mozilla/5.0 (compatible; ReadingSpaceDSH/0.2)',
-          accept: 'text/html,application/xhtml+xml,text/plain,*/*',
-        },
-        signal: controller.signal,
-      })
-      if (!res.ok) {
-        throw new Error(`抓取网页失败 (HTTP ${res.status})`)
-      }
-      const rawText = await res.text()
-      const contentType = res.headers.get('content-type') || ''
-      if (contentType.includes('text/plain') || contentType.includes('markdown')) {
-        const title = customTitle?.trim() || parsed.pathname.split('/').pop() || parsed.hostname
-        return this.createOrUpdateArchiveDocument({
-          title,
-          author: parsed.hostname,
-          itemType: 'article',
-          sourceUrl: parsed.href,
-          content: `# ${title}\n\n> 来源：${parsed.href}\n\n${rawText}`,
-          tags: ['网页精读'],
-        })
-      }
-
-      const extracted = stripHtmlToReadableMarkdown(rawText)
-      const finalTitle = customTitle?.trim() || extracted.title || parsed.hostname
-      const mdContent = [
-        `# ${finalTitle}`,
-        '',
-        `> 原文链接：${parsed.href}${extracted.author ? ` · 作者：${extracted.author}` : ''}`,
-        '',
-        extracted.markdown || '（未能提取到正文段落，请检查目标页面是否需要动态登录）',
-        '',
-      ].join('\n')
-
-      return this.createOrUpdateArchiveDocument({
-        title: finalTitle,
-        author: extracted.author || parsed.hostname,
-        itemType: 'article',
-        sourceUrl: parsed.href,
-        content: mdContent,
-        tags: ['网页精读'],
-      })
-    } finally {
-      clearTimeout(timer)
+      const absNote = this.resolveSafe(item.notePath)
+      if (existsSync(absNote)) await rm(absNote, { force: true })
+    } catch {
+      /* ignore */
     }
+    if (item.coverImage) {
+      try {
+        const absCover = this.resolveSafe(item.coverImage)
+        if (existsSync(absCover)) await rm(absCover, { force: true })
+      } catch {
+        /* ignore */
+      }
+    }
+    return { deleted: true, removedId: cleanId }
   }
 
   async updateArchiveProgress(
     archiveId: string,
-    patch: { progress?: number; readingStatus?: ReadingStatus; addMinutes?: number },
+    patch: {
+      progress?: number
+      readingStatus?: ReadingStatus
+      addMinutes?: number
+      lastLocation?: ArchiveItem['lastLocation']
+    },
   ): Promise<ArchiveItem | null> {
     const index = await this.readArchivesIndex()
     const item = index[archiveId]
@@ -522,6 +1143,7 @@ export class ReadingSpaceVaultStore {
       ...item,
       progress,
       readingStatus,
+      lastLocation: patch.lastLocation ? { ...item.lastLocation, ...patch.lastLocation } : item.lastLocation,
       updatedAt: now,
       lastReadAt: now,
     }
@@ -533,34 +1155,197 @@ export class ReadingSpaceVaultStore {
     return updated
   }
 
-  async readDocument(archiveIdOrPath: string): Promise<{
+  private async extractNodePdfPlainText(
+    absPdfPath: string,
+    opts?: { pageStart?: number; pageEnd?: number; maxChars?: number },
+  ): Promise<{ text: string; numPages: number; pageStart: number; pageEnd: number }> {
+    const { fileURLToPath, pathToFileURL } = await import('node:url')
+    const thisDir = dirname(fileURLToPath(import.meta.url))
+    const candidates = [
+      resolve(thisDir, '../assets', 'pdf.min.mjs'),
+      resolve(thisDir, '../../assets', 'pdf.min.mjs'),
+    ]
+    const pdfMjsPath = candidates.find((p) => existsSync(p))
+    if (!pdfMjsPath) {
+      return { text: '', numPages: 0, pageStart: 1, pageEnd: 0 }
+    }
+    const workerPath = resolve(dirname(pdfMjsPath), 'pdf.worker.min.mjs')
+    const dynamicImporter = new Function('u', 'return import(u)') as (u: string) => Promise<{
+      GlobalWorkerOptions?: { workerSrc: string }
+      getDocument: (src: {
+        data: Uint8Array
+        disableFontFace?: boolean
+        isEvalSupported?: boolean
+      }) => {
+        promise: Promise<{
+          numPages: number
+          getPage: (n: number) => Promise<{
+            getTextContent: () => Promise<{ items: Array<{ str?: string; hasEOL?: boolean }> }>
+          }>
+          destroy?: () => Promise<void>
+        }>
+      }
+    }>
+    const pdfjs = await dynamicImporter(pathToFileURL(pdfMjsPath).href)
+    if (pdfjs.GlobalWorkerOptions && existsSync(workerPath)) {
+      pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href
+    }
+
+    const bytes = await readFile(absPdfPath)
+    const doc = await pdfjs.getDocument({
+      data: new Uint8Array(bytes),
+      disableFontFace: true,
+      isEvalSupported: false,
+    }).promise
+
+    try {
+      const numPages = doc.numPages || 0
+      if (numPages === 0) return { text: '', numPages: 0, pageStart: 1, pageEnd: 0 }
+      const pStart = Math.max(1, Math.min(numPages, Math.floor(opts?.pageStart ?? 1)))
+      const pEnd = Math.max(
+        pStart,
+        Math.min(numPages, Math.floor(opts?.pageEnd ?? Math.min(numPages, pStart + 19))),
+      )
+      const maxChars = opts?.maxChars ?? 75_000
+      const pageBlocks: string[] = []
+      let totalLen = 0
+
+      for (let p = pStart; p <= pEnd; p++) {
+        const page = await doc.getPage(p)
+        const tc = await page.getTextContent()
+        const pageStr = tc.items
+          .map((it) => `${it.str ?? ''}${it.hasEOL ? '\n' : ' '}`)
+          .join('')
+          .replace(/[ \t]+\n/g, '\n')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim()
+        if (pageStr) {
+          const block = `### 第 ${p} 页\n${pageStr}`
+          pageBlocks.push(block)
+          totalLen += block.length
+          if (totalLen >= maxChars) break
+        }
+      }
+
+      return {
+        text: pageBlocks.join('\n\n').slice(0, maxChars),
+        numPages,
+        pageStart: pStart,
+        pageEnd: Math.min(pEnd, pStart + Math.max(0, pageBlocks.length - 1)),
+      }
+    } finally {
+      await doc.destroy?.().catch(() => {})
+    }
+  }
+
+  async readDocument(
+    archiveIdOrPath: string,
+    options?: { chapterIndex?: number; pageStart?: number; pageEnd?: number; includeBinaryText?: boolean },
+  ): Promise<{
     archive?: ArchiveItem
     notePath: string
     title: string
+    itemType: ArchiveItemType
     content: string
+    fileSize: number
+    epubSummary?: EpubBookSummary
+    pdfSummary?: { numPages: number; pageStart: number; pageEnd: number }
     updatedAt: number
     highlights: OptimizedHighlight[]
+    lookupMarks: LookupMarkRecord[]
   }> {
-    const index = await this.readArchivesIndex()
-    const byId = index[archiveIdOrPath]
-    const byPath = Object.values(index).find((a) => a.notePath === archiveIdOrPath)
-    const archive = byId ?? byPath
-    const cleanRel = normalizeRelPath(archive ? archive.notePath : archiveIdOrPath)
-    const abs = this.resolveSafe(cleanRel)
+    if (archiveIdOrPath.startsWith('dsh-session://')) {
+      const highlights = await this.getAllHighlights({ filePath: archiveIdOrPath })
+      const lookupMarks = await this.listLookupMarks(archiveIdOrPath)
+      return {
+        notePath: archiveIdOrPath,
+        title: highlights[0]?.sourceTitle || 'DSH 对话记录',
+        itemType: 'article',
+        content: highlights.map((h) => `> ${h.content}`).join('\n\n'),
+        fileSize: 0,
+        updatedAt: Date.now(),
+        highlights,
+        lookupMarks,
+      }
+    }
 
-    const [content, info, highlights] = await Promise.all([
-      readFile(abs, 'utf8'),
-      stat(abs),
-      this.getAllHighlights({ filePath: cleanRel }),
+    const { archive, relPath, absPath, itemType } = await this.resolveArchiveFile(archiveIdOrPath)
+    const [info, highlights, lookupMarks] = await Promise.all([
+      stat(absPath),
+      this.getAllHighlights({ filePath: relPath }),
+      this.listLookupMarks(relPath),
     ])
 
+    if (itemType === 'epub' || relPath.toLowerCase().endsWith('.epub')) {
+      const epubSummary = await inspectEpubBook(archive?.id || relPath, absPath)
+      let content = ''
+      if (options?.includeBinaryText || typeof options?.chapterIndex === 'number') {
+        const extracted = await extractEpubPlainText(absPath, options?.chapterIndex, 90_000)
+        content = extracted.text
+      }
+      return {
+        archive,
+        notePath: relPath,
+        title: archive?.title || epubSummary.title || basename(relPath, extname(relPath)),
+        itemType: 'epub',
+        content,
+        fileSize: info.size,
+        epubSummary,
+        updatedAt: info.mtimeMs,
+        highlights,
+        lookupMarks,
+      }
+    }
+
+    if (itemType === 'pdf' || relPath.toLowerCase().endsWith('.pdf')) {
+      let content = ''
+      let pdfSummary: { numPages: number; pageStart: number; pageEnd: number } | undefined
+      if (
+        options?.includeBinaryText ||
+        typeof options?.pageStart === 'number' ||
+        typeof options?.pageEnd === 'number'
+      ) {
+        try {
+          const extracted = await this.extractNodePdfPlainText(absPath, {
+            pageStart: options?.pageStart,
+            pageEnd: options?.pageEnd,
+            maxChars: 75_000,
+          })
+          content = extracted.text
+          pdfSummary = {
+            numPages: extracted.numPages,
+            pageStart: extracted.pageStart,
+            pageEnd: extracted.pageEnd,
+          }
+        } catch {
+          // Graceful fallback if encrypted/corrupted PDF cannot be parsed in Node
+        }
+      }
+      return {
+        archive,
+        notePath: relPath,
+        title: archive?.title || basename(relPath, extname(relPath)),
+        itemType: 'pdf',
+        content,
+        fileSize: info.size,
+        ...(pdfSummary ? { pdfSummary } : {}),
+        updatedAt: info.mtimeMs,
+        highlights,
+        lookupMarks,
+      }
+    }
+
+    const content = await readFile(absPath, 'utf8')
     return {
       archive,
-      notePath: cleanRel,
-      title: archive?.title || basename(cleanRel, extname(cleanRel)),
+      notePath: relPath,
+      title: archive?.title || basename(relPath, extname(relPath)),
+      itemType,
       content,
+      fileSize: info.size,
       updatedAt: info.mtimeMs,
       highlights,
+      lookupMarks,
     }
   }
 
@@ -596,6 +1381,7 @@ export class ReadingSpaceVaultStore {
     filePath?: string
     style?: AnnotationStyle | 'all'
     color?: HighlightColor | 'all'
+    sourceKind?: HighlightSourceKind | 'all'
     tag?: string
     limit?: number
   }): Promise<OptimizedHighlight[]> {
@@ -614,8 +1400,10 @@ export class ReadingSpaceVaultStore {
           if (!prev || (h.updated ?? 0) >= (prev.updated ?? 0)) {
             deduped.set(h.id, {
               ...h,
-              style: h.style ?? 'highlight',
-              color: h.color ?? 'yellow',
+              content: typeof h.content === 'string' ? h.content : String(h.content ?? ''),
+              filePath: typeof h.filePath === 'string' ? h.filePath : String(h.filePath ?? ''),
+              style: normalizeAnnotationStyle(h.style),
+              color: normalizeHighlightColor(h.color),
             })
           }
         }
@@ -628,12 +1416,15 @@ export class ReadingSpaceVaultStore {
     const tagFilter = options?.tag?.trim().toLowerCase() ?? ''
     const styleFilter = options?.style && options.style !== 'all' ? options.style : undefined
     const colorFilter = options?.color && options.color !== 'all' ? options.color : undefined
+    const sourceFilter =
+      options?.sourceKind && options.sourceKind !== 'all' ? options.sourceKind : undefined
 
     let list = [...deduped.values()].filter((h) => {
       if (options?.archiveId && h.archiveId !== options.archiveId) return false
       if (options?.filePath && h.filePath !== options.filePath && !h.filePath.includes(options.filePath)) return false
       if (styleFilter && (h.style ?? 'highlight') !== styleFilter) return false
       if (colorFilter && (h.color ?? 'yellow') !== colorFilter) return false
+      if (sourceFilter && (h.sourceKind ?? 'native') !== sourceFilter) return false
       if (tagFilter && !(h.tags ?? []).some((t) => t.toLowerCase() === tagFilter)) return false
       if (q !== '') {
         const hay = [
@@ -660,7 +1451,7 @@ export class ReadingSpaceVaultStore {
 
   async upsertHighlight(
     input: Partial<OptimizedHighlight> & { filePath: string; content: string },
-    options?: { preserveExistingComments?: boolean },
+    options?: { preserveExistingComments?: boolean; recordActivity?: boolean },
   ): Promise<OptimizedHighlight> {
     await this.initialize()
     const mapping = await this.readFileMapping()
@@ -698,6 +1489,25 @@ export class ReadingSpaceVaultStore {
       mergedComments = [...byId.values()]
     }
 
+    // Extract inline `#tag` tokens from manual comments (Obsidian / Flomo style)
+    const inlineTagsFromComments: string[] = []
+    for (const c of mergedComments) {
+      if (c.type !== 'manual') continue
+      const tagRe = /(?:^|\s)#([^\s#,，。；;:：!！?？"'()[\]{}]+)/g
+      let tm: RegExpExecArray | null
+      while ((tm = tagRe.exec(c.content)) !== null) {
+        const cleanTag = tm[1].trim()
+        if (cleanTag && cleanTag.length <= 24) {
+          inlineTagsFromComments.push(cleanTag)
+        }
+      }
+    }
+
+    const baseTags =
+      input.tags !== undefined
+        ? input.tags.map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+        : (existing?.tags ?? []).map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+
     const record: OptimizedHighlight = {
       ...existing,
       ...input,
@@ -709,7 +1519,7 @@ export class ReadingSpaceVaultStore {
       created: existing?.created ?? input.created ?? now,
       updated: input.updated ?? now,
       comments: mergedComments,
-      tags: Array.from(new Set([...(existing?.tags ?? []), ...(input.tags ?? [])])),
+      tags: Array.from(new Set([...baseTags, ...inlineTagsFromComments])),
       linkedMindMapIds: Array.from(
         new Set([...(existing?.linkedMindMapIds ?? []), ...(input.linkedMindMapIds ?? [])]),
       ),
@@ -720,16 +1530,267 @@ export class ReadingSpaceVaultStore {
     shard.highlights[id] = record
     shard.lastModified = now
     await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
-    if (!existing) {
+    if (!existing && options?.recordActivity !== false) {
       await this.recordReadingActivity({ highlightsCreated: 1 })
     }
     return record
   }
 
+  private async unlinkHighlightIdsFromMindMaps(removedIds: Set<string>): Promise<void> {
+    if (removedIds.size === 0) return
+    const maps = await this.listMindMaps()
+    for (const doc of maps) {
+      let changed = false
+      const scrub = (node: MindMapNode) => {
+        if (node.linkedHighlightId && removedIds.has(node.linkedHighlightId)) {
+          delete node.linkedHighlightId
+          changed = true
+        }
+        for (const child of node.children) scrub(child)
+      }
+      scrub(doc.root)
+      if (changed) {
+        await atomicWriteUtf8(
+          join(this.libraryRoot, MINDMAPS_SUBDIR, `${doc.id}.json`),
+          JSON.stringify({ ...doc, updatedAt: Date.now() }, null, 2),
+        )
+      }
+    }
+  }
+
+  /**
+   * Delete a single highlight card from DSH standalone space.
+   * Refuses to touch a directory containing `.obsidian` when `forbidExternalObsidianVault` is enabled (default).
+   */
+  async deleteHighlight(
+    highlightId: string,
+    options?: { forbidExternalObsidianVault?: boolean },
+  ): Promise<{ deleted: boolean; removedId: string }> {
+    const cleanId = highlightId.trim()
+    if (!cleanId) return { deleted: false, removedId: cleanId }
+    if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前目录为原 Obsidian 知识库，为保护原 Obsidian ReadingSpace 数据，禁止在此删除原库卡片')
+    }
+
+    const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
+    if (!existsSync(dir)) return { deleted: false, removedId: cleanId }
+    const files = await readdir(dir).catch(() => [] as string[])
+    const removedShardRels = new Set<string>()
+    let deleted = false
+
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      const shardRel = `${HIGHLIGHTS_SUBDIR}/${file}`
+      const absShard = join(dir, file)
+      try {
+        const shard = JSON.parse(await readFile(absShard, 'utf8')) as HighlightSpaceData
+        if (!shard.highlights || !(cleanId in shard.highlights)) continue
+        if (!shard.highlights[cleanId]?.deleted) {
+          deleted = true
+        }
+        delete shard.highlights[cleanId]
+        const remainingActive = Object.values(shard.highlights).filter((h) => h && !h.deleted)
+        if (remainingActive.length === 0) {
+          await rm(absShard, { force: true })
+          removedShardRels.add(shardRel)
+        } else {
+          shard.lastModified = Date.now()
+          await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
+        }
+      } catch {
+        // Ignore unreadable shard
+      }
+    }
+
+    if (removedShardRels.size > 0) {
+      const mapping = await this.readFileMapping()
+      let mapChanged = false
+      for (const [docPath, rel] of mapping.entries()) {
+        if (removedShardRels.has(rel.replace(/^\/+/, ''))) {
+          mapping.delete(docPath)
+          mapChanged = true
+        }
+      }
+      if (mapChanged) await this.writeFileMapping(mapping)
+    }
+
+    if (deleted) {
+      await this.unlinkHighlightIdsFromMindMaps(new Set([cleanId]))
+    }
+    return { deleted, removedId: cleanId }
+  }
+
+  /**
+   * Batch update color, annotation style, and `#tags` across multiple selected highlight cards.
+   */
+  async batchUpdateHighlights(
+    ids: string[],
+    patch: {
+      color?: HighlightColor
+      style?: AnnotationStyle
+      addTags?: string[]
+      removeTags?: string[]
+      replaceTags?: string[]
+    },
+  ): Promise<{ updatedCount: number }> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间进行批量修改')
+    }
+    const targetIds = new Set(ids.map((x) => x.trim()).filter(Boolean))
+    if (targetIds.size === 0) return { updatedCount: 0 }
+
+    const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
+    if (!existsSync(dir)) return { updatedCount: 0 }
+    const files = await readdir(dir).catch(() => [] as string[])
+    let updatedCount = 0
+    const now = Date.now()
+
+    const cleanAdd = (patch.addTags ?? []).map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+    const cleanRemove = new Set((patch.removeTags ?? []).map((t) => t.replace(/^#+/, '').trim().toLowerCase()))
+    const cleanReplace =
+      patch.replaceTags !== undefined
+        ? patch.replaceTags.map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+        : undefined
+
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      const absShard = join(dir, file)
+      try {
+        const shard = JSON.parse(await readFile(absShard, 'utf8')) as HighlightSpaceData
+        if (!shard.highlights) continue
+        let shardMutated = false
+
+        for (const [id, hl] of Object.entries(shard.highlights)) {
+          if (!hl || hl.deleted || !targetIds.has(hl.id || id)) continue
+          if (patch.color) hl.color = normalizeHighlightColor(patch.color)
+          if (patch.style) hl.style = normalizeAnnotationStyle(patch.style)
+          if (cleanReplace !== undefined) {
+            hl.tags = Array.from(new Set(cleanReplace))
+          } else if (cleanAdd.length > 0 || cleanRemove.size > 0) {
+            const cur = (hl.tags ?? []).map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+            const merged = Array.from(new Set([...cur, ...cleanAdd])).filter(
+              (t) => !cleanRemove.has(t.toLowerCase()),
+            )
+            hl.tags = merged
+          }
+          hl.updated = now
+          shardMutated = true
+          updatedCount++
+        }
+
+        if (shardMutated) {
+          shard.lastModified = now
+          await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
+        }
+      } catch {
+        // Ignore broken shard
+      }
+    }
+
+    return { updatedCount }
+  }
+
+  /**
+   * Batch delete multiple highlight cards strictly inside DSH standalone library.
+   */
+  async batchDeleteHighlights(
+    ids: string[],
+    options?: { forbidExternalObsidianVault?: boolean },
+  ): Promise<{ removedCount: number }> {
+    if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前目录为原 Obsidian 知识库，禁止在此批量删除原库卡片')
+    }
+    let removedCount = 0
+    for (const rawId of ids) {
+      const res = await this.deleteHighlight(rawId, options)
+      if (res.deleted) removedCount++
+    }
+    return { removedCount }
+  }
+
+  /**
+   * Count how many active `sourceKind === 'obsidian'` imported cards currently reside in this DSH standalone library.
+   */
+  async countImportedObsidianHighlights(): Promise<number> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) return 0
+    const list = await this.getAllHighlights({ sourceKind: 'obsidian' })
+    return list.length
+  }
+
+  /**
+   * Purge ONLY copies imported from Obsidian (`sourceKind === 'obsidian'`) inside DSH standalone library.
+   * Strictly refuses to run if `libraryRoot` contains `.obsidian`, ensuring 0 risk to the user's real Obsidian Vault.
+   */
+  async purgeImportedObsidianContent(): Promise<{ removedHighlights: number; removedShards: number }> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('安全保护拦截：检测到 .obsidian 目录，绝不在原 Obsidian 知识库内执行导入清理')
+    }
+
+    const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
+    if (!existsSync(dir)) return { removedHighlights: 0, removedShards: 0 }
+
+    const files = await readdir(dir).catch(() => [] as string[])
+    const removedIds = new Set<string>()
+    const removedShardRels = new Set<string>()
+    let removedShards = 0
+
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      const shardRel = `${HIGHLIGHTS_SUBDIR}/${file}`
+      const absShard = join(dir, file)
+      try {
+        const shard = JSON.parse(await readFile(absShard, 'utf8')) as HighlightSpaceData
+        const entries = Object.entries(shard.highlights ?? {})
+        let mutated = false
+        for (const [id, h] of entries) {
+          if (h && h.sourceKind === 'obsidian') {
+            if (!h.deleted) removedIds.add(h.id || id)
+            delete shard.highlights[id]
+            mutated = true
+          }
+        }
+        if (!mutated) continue
+
+        const remainingActive = Object.values(shard.highlights ?? {}).filter((h) => h && !h.deleted)
+        if (remainingActive.length === 0) {
+          await rm(absShard, { force: true })
+          removedShardRels.add(shardRel)
+          removedShards++
+        } else {
+          shard.lastModified = Date.now()
+          await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
+        }
+      } catch {
+        // Ignore broken shard
+      }
+    }
+
+    if (removedShardRels.size > 0) {
+      const mapping = await this.readFileMapping()
+      let mapChanged = false
+      for (const [docPath, rel] of mapping.entries()) {
+        if (removedShardRels.has(rel.replace(/^\/+/, ''))) {
+          mapping.delete(docPath)
+          mapChanged = true
+        }
+      }
+      if (mapChanged) await this.writeFileMapping(mapping)
+    }
+
+    if (removedIds.size > 0) {
+      await this.unlinkHighlightIdsFromMindMaps(removedIds)
+    }
+
+    return {
+      removedHighlights: removedIds.size,
+      removedShards,
+    }
+  }
+
   async addHighlightComment(
     highlightId: string,
     commentText: string,
-    commentType: 'ai' | 'manual' = 'manual',
+    commentType: 'ai' | 'manual' | 'fusion' = 'manual',
   ): Promise<OptimizedHighlight | null> {
     const all = await this.getAllHighlights()
     const target = all.find((h) => h.id === highlightId)
@@ -747,6 +1808,49 @@ export class ReadingSpaceVaultStore {
       ...target,
       updated: now,
       comments: [...(target.comments ?? []), comment],
+    })
+  }
+
+  async updateHighlightComment(
+    highlightId: string,
+    commentId: string,
+    nextContent: string,
+  ): Promise<OptimizedHighlight | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+    }
+    const trimmed = nextContent.trim()
+    if (!trimmed) return this.deleteHighlightComment(highlightId, commentId)
+    const all = await this.getAllHighlights()
+    const target = all.find((h) => h.id === highlightId)
+    if (!target) return null
+    const now = Date.now()
+    const nextComments = (target.comments ?? []).map((c) =>
+      c.id === commentId ? { ...c, content: trimmed, updated: now } : c,
+    )
+    return this.upsertHighlight({
+      ...target,
+      updated: now,
+      comments: nextComments,
+    })
+  }
+
+  async deleteHighlightComment(
+    highlightId: string,
+    commentId: string,
+  ): Promise<OptimizedHighlight | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：禁止在 DSH 内删除原库批注')
+    }
+    const all = await this.getAllHighlights()
+    const target = all.find((h) => h.id === highlightId)
+    if (!target) return null
+    const now = Date.now()
+    const nextComments = (target.comments ?? []).filter((c) => c.id !== commentId)
+    return this.upsertHighlight({
+      ...target,
+      updated: now,
+      comments: nextComments,
     })
   }
 
@@ -775,12 +1879,29 @@ export class ReadingSpaceVaultStore {
     const clientNoteId = payload.clientNoteId?.trim() || `qn-${randomUUID().slice(0, 8)}`
     const existing = index[clientNoteId]
     const folder = normalizeRelPath(payload.targetFolder || 'Library/Inbox') || 'Library/Inbox'
-    const safeTitle = sanitizeFileName(payload.title || payload.content.slice(0, 28) || '思跃闪念')
+    const safeTitle = sanitizeFileName(payload.title || payload.content.slice(0, 28) || '闪念速记')
     const notePath = existing?.notePath || normalizeRelPath(payload.notePath || `${folder}/${safeTitle}.md`)
     const nowIso = new Date().toISOString()
     const kind = payload.kind ?? existing?.kind ?? 'note'
     const completed = typeof payload.completed === 'boolean' ? payload.completed : existing?.completed ?? false
-    const tags = Array.from(new Set(payload.tags ?? []))
+    const tags = Array.from(new Set(payload.tags ?? existing?.tags ?? []))
+    const dueAt =
+      payload.dueAt === null
+        ? undefined
+        : typeof payload.dueAt === 'number' && Number.isFinite(payload.dueAt)
+          ? payload.dueAt
+          : existing?.dueAt
+    const remindedAt =
+      payload.remindedAt === null
+        ? undefined
+        : typeof payload.remindedAt === 'number' && Number.isFinite(payload.remindedAt)
+          ? payload.remindedAt
+          : existing?.remindedAt
+    const recurrence = payload.recurrence ?? existing?.recurrence ?? 'none'
+    const priority = payload.priority ?? existing?.priority ?? 'none'
+    const externalTaskId = payload.externalTaskId ?? existing?.externalTaskId
+    const externalProjectId = payload.externalProjectId ?? existing?.externalProjectId
+    const externalTaskUrl = payload.externalTaskUrl ?? existing?.externalTaskUrl
 
     const mdText = [
       '---',
@@ -788,6 +1909,9 @@ export class ReadingSpaceVaultStore {
       `kind: ${JSON.stringify(kind)}`,
       `completed: ${String(completed)}`,
       `title: ${JSON.stringify(payload.title || safeTitle)}`,
+      ...(dueAt ? [`dueAt: ${dueAt}`] : []),
+      ...(priority && priority !== 'none' ? [`priority: ${JSON.stringify(priority)}`] : []),
+      ...(recurrence && recurrence !== 'none' ? [`recurrence: ${JSON.stringify(recurrence)}`] : []),
       `updatedAt: ${JSON.stringify(nowIso)}`,
       'tags:',
       ...tags.map((t) => `  - ${JSON.stringify(t)}`),
@@ -808,6 +1932,13 @@ export class ReadingSpaceVaultStore {
       completed,
       linkedArchiveId: payload.linkedArchiveId ?? existing?.linkedArchiveId,
       linkedHighlightId: payload.linkedHighlightId ?? existing?.linkedHighlightId,
+      ...(dueAt ? { dueAt } : {}),
+      ...(remindedAt ? { remindedAt } : {}),
+      ...(recurrence && recurrence !== 'none' ? { recurrence } : {}),
+      ...(priority && priority !== 'none' ? { priority } : {}),
+      ...(externalTaskId ? { externalTaskId } : {}),
+      ...(externalProjectId ? { externalProjectId } : {}),
+      ...(externalTaskUrl ? { externalTaskUrl } : {}),
       notePath,
       title: payload.title || safeTitle,
       content: payload.content.trim(),
@@ -836,12 +1967,44 @@ export class ReadingSpaceVaultStore {
     const index = await this.readQuickNoteIndex()
     const item = index[clientNoteId]
     if (!item) return null
+    const nextCompleted = !item.completed
+    // If recurring todo is marked completed, advance `dueAt` to next cycle and keep actionable if desired, or complete cleanly:
+    if (nextCompleted && item.dueAt && item.recurrence && item.recurrence !== 'none') {
+      const stepMs = item.recurrence === 'daily' ? 86_400_000 : 7 * 86_400_000
+      const base = Math.max(Date.now(), item.dueAt)
+      await this.upsertQuickNote({
+        ...item,
+        kind: 'todo',
+        completed: false,
+        dueAt: base + stepMs,
+        remindedAt: null,
+      })
+      return (await this.readQuickNoteIndex())[clientNoteId] ?? null
+    }
     await this.upsertQuickNote({
       ...item,
       kind: 'todo',
-      completed: !item.completed,
+      completed: nextCompleted,
     })
     return (await this.readQuickNoteIndex())[clientNoteId] ?? null
+  }
+
+  async deleteQuickNote(clientNoteId: string): Promise<boolean> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内删除原库笔记')
+    }
+    const index = await this.readQuickNoteIndex()
+    const item = index[clientNoteId]
+    if (!item) return false
+    delete index[clientNoteId]
+    await atomicWriteUtf8(join(this.libraryRoot, QUICKNOTE_INDEX_REL), JSON.stringify(index, null, 2))
+    try {
+      const abs = this.resolveSafe(item.notePath)
+      if (existsSync(abs)) await rm(abs, { force: true })
+    } catch {
+      /* ignore */
+    }
+    return true
   }
 
   async listQuickNotes(): Promise<QuickNoteRecord[]> {
@@ -854,7 +2017,7 @@ export class ReadingSpaceVaultStore {
     return index[key] ?? Object.values(index).find((n) => n.notePath === key) ?? null
   }
 
-  // ── Synapse Prompt Staging Board ──
+  // ── Synapse Prompt Staging Board (`readingspace-web` PromptBufferPanel full parity) ──
 
   async listSynapsePrompts(): Promise<SynapsePromptItem[]> {
     const p = join(this.libraryRoot, SYNAPSE_BUFFER_REL)
@@ -867,26 +2030,51 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async upsertSynapsePrompt(item: Partial<SynapsePromptItem> & { content: string }): Promise<SynapsePromptItem> {
+  async upsertSynapsePrompt(
+    item: Partial<SynapsePromptItem> & { content: string; pinned?: boolean; completed?: boolean },
+  ): Promise<SynapsePromptItem> {
     await this.initialize()
     const list = await this.listSynapsePrompts()
     const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
     const id = item.id?.trim() || `syn-${randomUUID().slice(0, 8)}`
     const idx = list.findIndex((x) => x.id === id)
+    const prev = idx >= 0 ? list[idx] : undefined
+
+    const pinnedAt =
+      typeof item.pinned === 'boolean'
+        ? item.pinned
+          ? prev?.pinnedAt || nowMs
+          : undefined
+        : item.pinnedAt !== undefined
+          ? item.pinnedAt
+          : prev?.pinnedAt
+
+    const completedAt =
+      typeof item.completed === 'boolean'
+        ? item.completed
+          ? prev?.completedAt || nowMs
+          : undefined
+        : item.completedAt !== undefined
+          ? item.completedAt
+          : prev?.completedAt
+
     const next: SynapsePromptItem = {
       id,
-      title: item.title?.trim() || item.content.trim().slice(0, 30) || '速记片段',
+      title: item.title?.trim() || prev?.title || item.content.trim().slice(0, 30) || '速记片段',
       content: item.content.trim(),
-      tags: item.tags ?? [],
-      sourceRef: item.sourceRef,
-      sourceUrl: item.sourceUrl,
-      sourceTitle: item.sourceTitle,
-      selected: item.selected ?? true,
-      createdAt: idx >= 0 ? list[idx].createdAt : item.createdAt || nowIso,
+      tags: item.tags ?? prev?.tags ?? [],
+      sourceRef: item.sourceRef ?? prev?.sourceRef,
+      sourceUrl: item.sourceUrl ?? prev?.sourceUrl,
+      sourceTitle: item.sourceTitle ?? prev?.sourceTitle,
+      selected: item.selected ?? prev?.selected ?? true,
+      ...(pinnedAt ? { pinnedAt } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      createdAt: prev ? prev.createdAt : item.createdAt || nowIso,
       updatedAt: nowIso,
     }
     if (idx >= 0) list[idx] = next
-    else list.push(next)
+    else list.unshift(next)
     await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(list, null, 2))
     return next
   }
@@ -903,12 +2091,80 @@ export class ReadingSpaceVaultStore {
     return copy
   }
 
+  async setSynapsePromptOrder(orderedIds: string[]): Promise<SynapsePromptItem[]> {
+    const list = await this.listSynapsePrompts()
+    if (list.length <= 1 || orderedIds.length === 0) return list
+    const byId = new Map(list.map((item) => [item.id, item]))
+    const reordered: SynapsePromptItem[] = []
+    const seen = new Set<string>()
+    for (const id of orderedIds) {
+      const hit = byId.get(id)
+      if (hit && !seen.has(id)) {
+        reordered.push(hit)
+        seen.add(id)
+      }
+    }
+    for (const item of list) {
+      if (!seen.has(item.id)) {
+        reordered.push(item)
+      }
+    }
+    await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(reordered, null, 2))
+    return reordered
+  }
+
+  async sortSynapsePromptsByTime(order: 'asc' | 'desc'): Promise<SynapsePromptItem[]> {
+    const list = await this.listSynapsePrompts()
+    const sorted = [...list].sort((a, b) =>
+      order === 'asc' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt),
+    )
+    await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(sorted, null, 2))
+    return sorted
+  }
+
+  async mergeSynapsePrompts(ids: string[]): Promise<{ merged: SynapsePromptItem | null; synapsePrompts: SynapsePromptItem[] }> {
+    const list = await this.listSynapsePrompts()
+    const idSet = new Set(ids)
+    const chosen = list.filter((x) => idSet.has(x.id))
+    if (chosen.length < 2) {
+      return { merged: null, synapsePrompts: list }
+    }
+    const nowIso = new Date().toISOString()
+    const mergedItem: SynapsePromptItem = {
+      id: `syn-${randomUUID().slice(0, 8)}`,
+      title: `合并片段 (${chosen.length}) · ${chosen[0].title.slice(0, 18)}`,
+      content: chosen.map((c) => c.content).join('\n\n'),
+      tags: Array.from(new Set(chosen.flatMap((c) => c.tags))),
+      sourceTitle: chosen.map((c) => c.sourceTitle).filter(Boolean).join(' / ') || undefined,
+      selected: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    const firstIdx = list.findIndex((x) => idSet.has(x.id))
+    const remaining = list.filter((x) => !idSet.has(x.id))
+    remaining.splice(Math.max(0, firstIdx), 0, mergedItem)
+    await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(remaining, null, 2))
+    return { merged: mergedItem, synapsePrompts: remaining }
+  }
+
   async deleteSynapsePrompt(id: string): Promise<boolean> {
     const list = await this.listSynapsePrompts()
     const next = list.filter((x) => x.id !== id)
     if (next.length === list.length) return false
     await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(next, null, 2))
     return true
+  }
+
+  async batchDeleteSynapsePrompts(ids?: string[]): Promise<SynapsePromptItem[]> {
+    if (!ids || ids.length === 0) {
+      await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify([], null, 2))
+      return []
+    }
+    const idSet = new Set(ids)
+    const list = await this.listSynapsePrompts()
+    const next = list.filter((x) => !idSet.has(x.id))
+    await atomicWriteUtf8(join(this.libraryRoot, SYNAPSE_BUFFER_REL), JSON.stringify(next, null, 2))
+    return next
   }
 
   // ── 4. Mind Space & Visual Knowledge Graph (「图」) ──
@@ -933,16 +2189,31 @@ export class ReadingSpaceVaultStore {
     await this.initialize()
     const now = Date.now()
     const id = doc.id?.trim() || `mind-${randomUUID().slice(0, 8)}`
+    let prev: MindMapDoc | undefined
+    const targetPath = join(this.libraryRoot, MINDMAPS_SUBDIR, `${id}.json`)
+    if (existsSync(targetPath)) {
+      try {
+        prev = JSON.parse(await readFile(targetPath, 'utf8')) as MindMapDoc
+      } catch {
+        prev = undefined
+      }
+    }
     const full: MindMapDoc = {
       id,
       title: doc.title.trim() || '未命名思维导图',
-      description: doc.description,
-      linkedArchiveId: doc.linkedArchiveId,
+      description: doc.description ?? prev?.description,
+      linkedArchiveId: doc.linkedArchiveId ?? prev?.linkedArchiveId,
+      connectorMode: doc.connectorMode ?? prev?.connectorMode ?? 'rounded',
+      arrangeMode: doc.arrangeMode ?? prev?.arrangeMode ?? 'both',
+      cardStyle: doc.cardStyle ?? prev?.cardStyle ?? 'classic',
+      groupFrames: doc.groupFrames ?? prev?.groupFrames ?? [],
+      floatingTopics: doc.floatingTopics ?? prev?.floatingTopics ?? [],
+      relationships: doc.relationships ?? prev?.relationships ?? [],
       root: doc.root,
-      createdAt: doc.createdAt ?? now,
+      createdAt: doc.createdAt ?? prev?.createdAt ?? now,
       updatedAt: now,
     }
-    await atomicWriteUtf8(join(this.libraryRoot, MINDMAPS_SUBDIR, `${id}.json`), JSON.stringify(full, null, 2))
+    await atomicWriteUtf8(targetPath, JSON.stringify(full, null, 2))
     return full
   }
 
@@ -950,25 +2221,69 @@ export class ReadingSpaceVaultStore {
     highlightId: string,
     mindMapId?: string,
     parentNodeId?: string,
-  ): Promise<{ mindMap: MindMapDoc; highlight: OptimizedHighlight }> {
+  ): Promise<{ mindMap: MindMapDoc; highlight: OptimizedHighlight; alreadyAttached?: boolean; nodeId: string }> {
     const highlights = await this.getAllHighlights()
     const hl = highlights.find((h) => h.id === highlightId)
     if (!hl) throw new Error(`未找到高亮卡片: ${highlightId}`)
 
+    const cleanInlineText = (raw: string): string =>
+      raw
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^[#>*\-\s]+/, '')
+        .replace(/\*\*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+
     const maps = await this.listMindMaps()
-    let targetMap = mindMapId ? maps.find((m) => m.id === mindMapId) : maps[0]
+    let targetMap = mindMapId
+      ? maps.find((m) => m.id === mindMapId)
+      : (hl.archiveId ? maps.find((m) => m.linkedArchiveId === hl.archiveId) : undefined) ?? maps[0]
+
     if (!targetMap) {
       targetMap = await this.saveMindMap({
         title: `${hl.sourceTitle || '阅读摘录'} 思维导图`,
         linkedArchiveId: hl.archiveId,
+        connectorMode: 'rounded',
+        arrangeMode: 'both',
         root: { id: 'root', text: hl.sourceTitle || '核心主题', children: [] },
       })
     }
 
+    // Idempotent deduplication: check both main root tree and floatingTopics!
+    let existingNodeId: string | null = null
+    const findExisting = (node: MindMapNode): boolean => {
+      if (node.linkedHighlightId === hl.id) {
+        existingNodeId = node.id
+        return true
+      }
+      return node.children.some(findExisting)
+    }
+    if (
+      (findExisting(targetMap.root) || (targetMap.floatingTopics ?? []).some(findExisting)) &&
+      existingNodeId
+    ) {
+      return {
+        mindMap: targetMap,
+        highlight: hl,
+        alreadyAttached: true,
+        nodeId: existingNodeId,
+      }
+    }
+
+    const cleanedQuote = cleanInlineText(hl.content)
+    const cleanedTitle = cleanInlineText(hl.cardTitle || '')
+    const finalNodeTitle =
+      cleanedTitle || (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) || '摘录要点'
+    const firstComment = hl.comments?.[0]?.content?.trim()
+
+    const newNodeId = `node-${randomUUID().slice(0, 6)}`
     const newNode: MindMapNode = {
-      id: `node-${randomUUID().slice(0, 6)}`,
-      text: hl.cardTitle?.trim() || hl.content.slice(0, 38) + (hl.content.length > 38 ? '…' : ''),
-      note: hl.content,
+      id: newNodeId,
+      text: finalNodeTitle,
+      // Do NOT duplicate the highlight title/quote into `note`! Only carry over user's comment if present.
+      ...(firstComment ? { note: firstComment } : {}),
       linkedHighlightId: hl.id,
       linkedArchiveId: hl.archiveId,
       color: '#6366f1',
@@ -994,7 +2309,113 @@ export class ReadingSpaceVaultStore {
       ...hl,
       linkedMindMapIds: [...(hl.linkedMindMapIds ?? []), savedMap.id],
     })
-    return { mindMap: savedMap, highlight: savedHl }
+    return { mindMap: savedMap, highlight: savedHl, alreadyAttached: false, nodeId: newNodeId }
+  }
+
+  // ── Inline Lookup Marks Persistence (`.reading-space/metadata/lookup-marks.json`) ──
+
+  async listLookupMarks(filePath?: string): Promise<LookupMarkRecord[]> {
+    const p = join(this.libraryRoot, LOOKUP_MARKS_REL)
+    if (!existsSync(p)) return []
+    try {
+      const list = JSON.parse(await readFile(p, 'utf8')) as LookupMarkRecord[]
+      if (!Array.isArray(list)) return []
+      if (!filePath) return list
+      return list.filter((m) => m.filePath === filePath)
+    } catch {
+      return []
+    }
+  }
+
+  async upsertLookupMark(
+    input: Partial<LookupMarkRecord> & { filePath: string; term: string; brief: string },
+    options?: { attachFusionToHighlight?: boolean },
+  ): Promise<LookupMarkRecord> {
+    await this.initialize()
+    const list = await this.listLookupMarks()
+    const now = Date.now()
+    const id = input.id?.trim() || `lm-${randomUUID().slice(0, 8)}`
+    const idx = list.findIndex((m) => m.id === id || (m.filePath === input.filePath && m.term === input.term))
+    const prev = idx >= 0 ? list[idx] : undefined
+    const record: LookupMarkRecord = {
+      id: prev ? prev.id : id,
+      filePath: input.filePath,
+      archiveId: input.archiveId ?? prev?.archiveId,
+      sourceTitle: input.sourceTitle ?? prev?.sourceTitle,
+      term: input.term.trim(),
+      brief: input.brief.trim(),
+      detailMd: input.detailMd ?? prev?.detailMd,
+      templateId: input.templateId ?? prev?.templateId,
+      sentence: input.sentence ?? prev?.sentence,
+      chapterIndex: input.chapterIndex ?? prev?.chapterIndex,
+      pageNumber: input.pageNumber ?? prev?.pageNumber,
+      prefix: input.prefix ?? prev?.prefix,
+      suffix: input.suffix ?? prev?.suffix,
+      mastery: input.mastery ?? prev?.mastery ?? 'learning',
+      reviewCount: typeof input.reviewCount === 'number' ? input.reviewCount : (prev?.reviewCount ?? 0),
+      lastReviewedAt: input.lastReviewedAt ?? prev?.lastReviewedAt,
+      createdAt: prev ? prev.createdAt : now,
+      updatedAt: now,
+    }
+    if (idx >= 0) list[idx] = record
+    else list.unshift(record)
+    await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(list, null, 2))
+
+    // Obsidian-parity Fusion Card attachment: attach lookup insight onto matching highlight card in the same file
+    if (options?.attachFusionToHighlight && !existsSync(join(this.libraryRoot, '.obsidian'))) {
+      const cleanTerm = record.term.trim()
+      const fusionText = (record.detailMd || record.brief).trim().slice(0, 800)
+      if (cleanTerm.length >= 2 && fusionText) {
+        const docHighlights = await this.getAllHighlights({ filePath: record.filePath, limit: 200 })
+        for (const hl of docHighlights) {
+          const hit = hl.content.includes(cleanTerm) || cleanTerm.includes(hl.content)
+          if (!hit) continue
+          const alreadyHas = (hl.comments ?? []).some(
+            (c) => c.type === 'fusion' && c.content.includes(cleanTerm.slice(0, 12)),
+          )
+          if (!alreadyHas) {
+            await this.addHighlightComment(
+              hl.id,
+              `**[${cleanTerm}]** ${fusionText}`,
+              'fusion',
+            )
+          }
+        }
+      }
+    }
+
+    return record
+  }
+
+  async reviewLookupMark(id: string, mastery: VocabMasteryLevel): Promise<LookupMarkRecord | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库保护模式：禁止修改外部库标记')
+    }
+    const list = await this.listLookupMarks()
+    const idx = list.findIndex((m) => m.id === id)
+    if (idx < 0) return null
+    const now = Date.now()
+    const updated: LookupMarkRecord = {
+      ...list[idx],
+      mastery,
+      reviewCount: (list[idx].reviewCount ?? 0) + 1,
+      lastReviewedAt: now,
+      updatedAt: now,
+    }
+    list[idx] = updated
+    await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(list, null, 2))
+    return updated
+  }
+
+  async deleteLookupMark(id: string): Promise<boolean> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库保护模式：禁止删除外部库标记')
+    }
+    const list = await this.listLookupMarks()
+    const next = list.filter((m) => m.id !== id)
+    if (next.length === list.length) return false
+    await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(next, null, 2))
+    return true
   }
 
   exportMindMapAsMermaid(doc: MindMapDoc): string {
@@ -1035,7 +2456,9 @@ export class ReadingSpaceVaultStore {
     readingMinutes?: number
     highlightsCreated?: number
     notesCreated?: number
-  }): Promise<void> {
+    checkedIn?: boolean
+    pomodorosCompleted?: number
+  }): Promise<ReadingActivityDay> {
     const p = join(this.libraryRoot, ACTIVITY_LOG_REL)
     let days: ReadingActivityDay[] = []
     if (existsSync(p)) {
@@ -1045,25 +2468,39 @@ export class ReadingSpaceVaultStore {
         days = []
       }
     }
-    const today = new Date().toISOString().slice(0, 10)
+    const nowD = new Date()
+    const today = [
+      nowD.getFullYear(),
+      String(nowD.getMonth() + 1).padStart(2, '0'),
+      String(nowD.getDate()).padStart(2, '0'),
+    ].join('-')
     const idx = days.findIndex((d) => d.date === today)
+    let record: ReadingActivityDay
     if (idx >= 0) {
-      days[idx] = {
+      const prev = days[idx]
+      record = {
         date: today,
-        readingMinutes: days[idx].readingMinutes + (delta.readingMinutes ?? 0),
-        highlightsCreated: days[idx].highlightsCreated + (delta.highlightsCreated ?? 0),
-        notesCreated: days[idx].notesCreated + (delta.notesCreated ?? 0),
+        readingMinutes: prev.readingMinutes + (delta.readingMinutes ?? 0),
+        highlightsCreated: prev.highlightsCreated + (delta.highlightsCreated ?? 0),
+        notesCreated: prev.notesCreated + (delta.notesCreated ?? 0),
+        checkedIn: delta.checkedIn !== undefined ? delta.checkedIn : prev.checkedIn,
+        pomodorosCompleted: (prev.pomodorosCompleted ?? 0) + (delta.pomodorosCompleted ?? 0),
       }
+      days[idx] = record
     } else {
-      days.push({
+      record = {
         date: today,
         readingMinutes: delta.readingMinutes ?? 0,
         highlightsCreated: delta.highlightsCreated ?? 0,
         notesCreated: delta.notesCreated ?? 0,
-      })
+        ...(delta.checkedIn !== undefined ? { checkedIn: delta.checkedIn } : {}),
+        ...(delta.pomodorosCompleted ? { pomodorosCompleted: delta.pomodorosCompleted } : {}),
+      }
+      days.push(record)
     }
-    if (days.length > 90) days = days.slice(days.length - 90)
+    if (days.length > 120) days = days.slice(days.length - 120)
     await atomicWriteUtf8(p, JSON.stringify(days, null, 2))
+    return record
   }
 
   async getActivityDays(): Promise<ReadingActivityDay[]> {
@@ -1161,7 +2598,7 @@ export class ReadingSpaceVaultStore {
             ...h,
             sourceKind: 'obsidian',
           },
-          { preserveExistingComments: true },
+          { preserveExistingComments: true, recordActivity: false },
         )
         importedHighlights++
       }
@@ -1321,6 +2758,114 @@ export class ReadingSpaceVaultStore {
     return { ok: true, markdownPath, importedHighlights: count, updatedAt: now, warnings: [] }
   }
 
+  /**
+   * Import WeChat Reading (微信读书 WeRead) highlights & personal thoughts into DSH standalone space
+   * with idempotent deduplication (`wr:<hash>`).
+   */
+  async importWeReadNotes(
+    rawText: string,
+    options?: { overrideTitle?: string; overrideAuthor?: string },
+  ): Promise<WeReadImportResult> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间导入微信读书笔记')
+    }
+    const preview = parseWeReadExportText(rawText, options?.overrideTitle, options?.overrideAuthor)
+    if (preview.entries.length === 0) {
+      throw new Error('未能从输入文本中识别出有效的微信读书划线或想法，请粘贴微信读书「复制到剪贴板」的笔记全文')
+    }
+
+    await this.initialize()
+    const bookTitle = preview.bookTitle || '微信读书笔记'
+    const author = preview.author
+    const arcId = `arc-weread-${hashFilePath(bookTitle)}`
+
+    const chapterGroups = new Map<string, WeReadParsedEntry[]>()
+    for (const entry of preview.entries) {
+      const ch = entry.chapter || '精选划线与想法'
+      const arr = chapterGroups.get(ch) ?? []
+      arr.push(entry)
+      chapterGroups.set(ch, arr)
+    }
+
+    const mdLines: string[] = [
+      `# ${bookTitle}`,
+      '',
+      `> 来源：微信读书笔记导入${author ? ` · 作者：${author}` : ''} · 共 ${preview.highlightCount} 条划线${preview.thoughtCount > 0 ? `、${preview.thoughtCount} 条想法` : ''}`,
+      '',
+    ]
+
+    for (const [chTitle, items] of chapterGroups.entries()) {
+      mdLines.push(`## ${chTitle}`, '')
+      for (const it of items) {
+        mdLines.push(`> ${it.quote.replace(/\n/g, '\n> ')}`, '')
+        if (it.thought) {
+          mdLines.push(`**想法批注**${it.timestamp ? ` (${it.timestamp})` : ''}：${it.thought}`, '')
+        }
+      }
+    }
+
+    const archive = await this.createOrUpdateArchiveDocument({
+      id: arcId,
+      title: bookTitle,
+      author,
+      itemType: 'book',
+      sourceUrl: `weread://book/${encodeURIComponent(bookTitle)}`,
+      summary: `微信读书导入 · ${preview.chapterCount} 个章节 · ${preview.highlightCount} 条划线${preview.thoughtCount ? ` · ${preview.thoughtCount} 条想法` : ''}`,
+      content: mdLines.join('\n'),
+      tags: ['微信读书', ...(author ? [author] : [])],
+    })
+
+    const now = Date.now()
+    let importedCount = 0
+    for (let i = 0; i < preview.entries.length; i++) {
+      const entry = preview.entries[i]
+      const deterministicId = `wr:${hashFilePath(`${bookTitle}::${entry.quote.trim()}`)}`
+      const comments: OptimizedComment[] = entry.thought
+        ? [
+            {
+              id: `wr-cmt:${hashFilePath(`${deterministicId}::${entry.thought}`)}`,
+              content: entry.thought,
+              type: 'manual',
+              timestamp: entry.timestamp || new Date(now).toISOString(),
+              created: now - (preview.entries.length - i) * 1000,
+              updated: now,
+            },
+          ]
+        : []
+
+      await this.upsertHighlight(
+        {
+          id: deterministicId,
+          archiveId: archive.id,
+          filePath: archive.notePath,
+          sourceTitle: bookTitle,
+          sourceUrl: archive.sourceUrl,
+          sourceKind: 'weread',
+          content: entry.quote,
+          style: entry.thought ? 'wavy' : 'highlight',
+          color: entry.thought ? 'purple' : 'yellow',
+          meta: {
+            type: 'markdown',
+            exact: entry.quote,
+            chapterTitle: entry.chapter,
+          },
+          tags: ['微信读书', ...(entry.chapter ? [entry.chapter.slice(0, 20)] : [])],
+          comments,
+        },
+        { preserveExistingComments: true, recordActivity: false },
+      )
+      importedCount++
+    }
+
+    await this.recordReadingActivity({ highlightsCreated: Math.min(importedCount, 10) })
+    return {
+      archive,
+      importedHighlights: importedCount,
+      thoughtCount: preview.thoughtCount,
+      chapterCount: preview.chapterCount,
+    }
+  }
+
   async listFolders(): Promise<Array<{ path: string; name: string; parentPath: string; depth: number }>> {
     const out: Array<{ path: string; name: string; parentPath: string; depth: number }> = []
     const walk = async (relDir: string, depth: number) => {
@@ -1338,7 +2883,11 @@ export class ReadingSpaceVaultStore {
     return out
   }
 
-  async getOverview(bridge: BridgeRuntimeStatus, isStandaloneMode = true): Promise<ReadingSpaceOverview> {
+  async getOverview(
+    bridge: BridgeRuntimeStatus,
+    isStandaloneMode = true,
+    standaloneImportedObsidianCount?: number,
+  ): Promise<ReadingSpaceOverview> {
     const [archives, highlights, quickNotes, synapse, mindMaps, activityDays] = await Promise.all([
       this.listArchives(),
       this.getAllHighlights(),
@@ -1359,10 +2908,16 @@ export class ReadingSpaceVaultStore {
     }
 
     const activeDaysCount = activityDays.filter(
-      (d) => d.readingMinutes > 0 || d.highlightsCreated > 0 || d.notesCreated > 0,
+      (d) => d.readingMinutes > 0 || d.highlightsCreated > 0 || d.notesCreated > 0 || Boolean(d.checkedIn),
     ).length
     const reviewHighlight =
       highlights.length > 0 ? highlights[new Date().getDate() % highlights.length] : null
+    const importedObsidianHighlights =
+      typeof standaloneImportedObsidianCount === 'number'
+        ? standaloneImportedObsidianCount
+        : isStandaloneMode
+          ? highlights.filter((h) => h.sourceKind === 'obsidian').length
+          : 0
 
     return {
       libraryName: this.getLibraryName(),
@@ -1372,6 +2927,7 @@ export class ReadingSpaceVaultStore {
       readingArchives: archives.filter((a) => a.readingStatus === 'reading').length,
       finishedArchives: archives.filter((a) => a.readingStatus === 'finished').length,
       totalHighlights: highlights.length,
+      importedObsidianHighlights,
       byStyle,
       totalQuickNotes: quickNotes.length,
       pendingTodos: quickNotes.filter((q) => q.kind === 'todo' && !q.completed).length,

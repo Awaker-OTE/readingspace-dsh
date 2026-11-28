@@ -8,6 +8,17 @@ import {
   writeJson,
 } from './host/bridge-server.ts'
 import { ReadingSpaceConfigManager } from './host/config-manager.ts'
+import {
+  DshNativeQueryRuntime,
+  type DshDefaultModelServiceLike,
+  type DshLlmServiceLike,
+} from './host/dsh-query-service.ts'
+import { EdgeVoiceCompanionHub } from './host/edge-companion-service.ts'
+import {
+  handleBundledAssetRoute,
+  handleRawContentRoute,
+  handleStreamQueryRoute,
+} from './host/raw-routes.ts'
 import { registerReadingSpaceSkill, type SkillsHostContext } from './host/skill-provider.ts'
 import { registerReadingSpaceTools } from './host/tools.ts'
 
@@ -22,6 +33,7 @@ export interface HostCordisContext {
   effect(fn: () => () => void | Promise<void>, label?: string): void
   inject(deps: readonly string[], callback: (subCtx: HostCordisContext) => void): void
   provide?(serviceName: string, value: unknown): void
+  get?(name: string): unknown
   logger?: {
     info?(...args: unknown[]): void
     warn?(...args: unknown[]): void
@@ -31,6 +43,8 @@ export interface HostCordisContext {
     register(tool: unknown): () => void
   }
   skills?: SkillsHostContext['skills']
+  llm?: DshLlmServiceLike
+  agentDefaultModel?: DshDefaultModelServiceLike
   webServer?: {
     register(route: {
       kind: 'exact' | 'prefix'
@@ -47,6 +61,8 @@ export interface HostCordisContext {
 export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpacePluginConfig>): void {
   const configMgr = new ReadingSpaceConfigManager(inlineConfig)
   const bridgeCtrl = new StandaloneBridgeController(configMgr)
+  const queryRuntime = new DshNativeQueryRuntime()
+  const edgeCompanion = new EdgeVoiceCompanionHub()
 
   // Initialize configuration, vault store, and optional standalone 27124 bridge
   const initPromise = configMgr
@@ -59,14 +75,28 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
   ctx.effect(() => {
     return () => {
       void bridgeCtrl.stop()
+      void edgeCompanion.stop()
     }
-  }, 'dsh-readingspace: standalone bridge lifecycle')
+  }, 'dsh-readingspace: standalone bridge & edge companion lifecycle')
 
   // Expose service on Cordis context for programmatic consumers
   ctx.provide?.('readingSpace', {
     getConfig: () => configMgr.getConfig(),
     getStore: () => configMgr.getStore(),
     getBridgeStatus: () => bridgeCtrl.getStatus(),
+  })
+
+  // 0. Connect native DSH `llm` + `agentDefaultModel` services (zero API-key config!)
+  ctx.inject(['llm', 'agentDefaultModel'], (llmCtx) => {
+    const llm = llmCtx.llm ?? (llmCtx.get?.('llm') as DshLlmServiceLike | undefined)
+    const defModel =
+      llmCtx.agentDefaultModel ?? (llmCtx.get?.('agentDefaultModel') as DshDefaultModelServiceLike | undefined)
+    queryRuntime.attachLlm(llm, defModel)
+    llmCtx.effect(() => {
+      return () => {
+        queryRuntime.detachLlm()
+      }
+    }, 'dsh-readingspace: native llm binding')
   })
 
   // 1. Register `rs_*` tools in every profile that carries `tools` (web, desktop, headless, sdk, acp)
@@ -143,9 +173,21 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
               writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown method' } })
               return
             }
+            const reqAbort = new AbortController()
+            res.on('close', () => {
+              if (!res.writableEnded) reqAbort.abort()
+            })
             try {
               const body = await readJsonBody(req)
-              const value = await handleInternalPanelApi(configMgr, bridgeCtrl, method, body)
+              const value = await handleInternalPanelApi(
+                configMgr,
+                bridgeCtrl,
+                method,
+                body,
+                queryRuntime,
+                edgeCompanion,
+                reqAbort.signal,
+              )
               writeJson(res, 200, { ok: true, value })
             } catch (error) {
               const err = error as { statusCode?: number; message?: string }
@@ -159,7 +201,60 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
       'dsh-readingspace: /readingspace/api routes',
     )
 
-    // 3b. Embedded Bridge endpoint (`/readingspace/bridge/api/v1/*`) on DSH webServer port
+    // 3b. SSE Streaming Query endpoint (`/readingspace/stream/query`) for Quick Query Floating Window
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: '/readingspace/stream/query',
+          handler: async (req, res) => {
+            if (!isAuthorizedSameOrigin(req)) {
+              writeJson(res, 403, { ok: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } })
+              return
+            }
+            await initPromise
+            await handleStreamQueryRoute(configMgr, queryRuntime, req, res)
+          },
+        }),
+      'dsh-readingspace: /readingspace/stream/query route',
+    )
+
+    // 3c. Same-origin Binary Range & EPUB/TTS Asset Streaming (`/readingspace/raw/*`)
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: '/readingspace/raw',
+          handler: async (req, res) => {
+            if (!isAuthorizedSameOrigin(req)) {
+              writeJson(res, 403, { ok: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } })
+              return
+            }
+            await initPromise
+            await handleRawContentRoute(configMgr, req, res)
+          },
+        }),
+      'dsh-readingspace: /readingspace/raw routes',
+    )
+
+    // 3d. Bundled Static Runtime Assets (`/readingspace/assets/*`, e.g. pdf.min.mjs & pdf.worker.min.mjs)
+    webCtx.effect(
+      () =>
+        webServer.register({
+          kind: 'prefix',
+          path: '/readingspace/assets',
+          handler: async (req, res) => {
+            if (!isAuthorizedSameOrigin(req)) {
+              writeJson(res, 403, { ok: false, error: { code: 'FORBIDDEN', message: 'Forbidden' } })
+              return
+            }
+            await handleBundledAssetRoute(req, res)
+          },
+        }),
+      'dsh-readingspace: /readingspace/assets routes',
+    )
+
+    // 3e. Embedded Bridge endpoint (`/readingspace/bridge/api/v1/*`) on DSH webServer port
     webCtx.effect(
       () =>
         webServer.register({

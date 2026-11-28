@@ -1,21 +1,51 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { resolve } from 'node:path'
 import {
   READING_SPACE_WEB_PROTOCOL_VERSION,
+  type AiPromptsConfig,
   type AnnotationStyle,
+  type ArchiveItem,
   type ArchiveItemType,
   type BridgeRuntimeStatus,
+  type BuiltinHighlightColor,
+  type DshModelRoute,
+  type HighlightAnchorMeta,
   type HighlightColor,
+  type HighlightPaletteItem,
+  type HighlightSourceKind,
   type IntegrationsConfig,
   type MarginNoteExportPackage,
+  type MindArrangeMode,
+  type MindCardStyle,
+  type MindConnectorMode,
+  type MindGroupFrame,
+  type MindMapDoc,
   type MindMapNode,
   type QuickNotePayload,
+  type QuickNoteRecord,
+  type QuickQueryTemplate,
+  type ReadingSpaceOverview,
   type ReadingStatus,
+  type RsColorMode,
+  type RsThemeId,
+  type SpaceId,
+  type ToolbarId,
+  type TtsEngineConfig,
+  type VocabMasteryLevel,
   type WebPageUpsertPayload,
 } from '../core/types.ts'
-import { discoverObsidianVaultsOptIn } from '../core/vault-store.ts'
-import type { ReadingSpaceConfigManager } from './config-manager.ts'
+import { readEpubChapterHtml } from '../core/epub-service.ts'
+import { discoverObsidianVaultsOptIn, parseWeReadExportText } from '../core/vault-store.ts'
+import {
+  DEFAULT_AI_PROMPTS,
+  DEFAULT_QUICK_QUERY_TEMPLATES,
+  type ReadingSpaceConfigManager,
+} from './config-manager.ts'
+import type { DshNativeQueryRuntime } from './dsh-query-service.ts'
+import type { EdgeVoiceCompanionHub } from './edge-companion-service.ts'
+import { BUILTIN_EDGE_VOICES, TTS_CLOUD_PRESETS } from './tts-service.ts'
 
-const MAX_JSON_BODY = 12 * 1024 * 1024
+const MAX_JSON_BODY = 64 * 1024 * 1024
 
 export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
@@ -112,7 +142,7 @@ export async function handleReadingSpaceBridgeV1(
           ok: true,
           service: 'ReadingSpace DSH Bridge',
           protocolVersion: READING_SPACE_WEB_PROTOCOL_VERSION,
-          pluginVersion: '0.2.0',
+          pluginVersion: '0.2.4',
           libraryName: store.getLibraryName(),
         },
         corsHeaders,
@@ -187,7 +217,11 @@ export class StandaloneBridgeController {
   private state: BridgeRuntimeStatus['standaloneState'] = 'disabled'
   private message = '未开启（默认独立运行，不监听外部端口）'
 
-  constructor(private readonly configMgr: ReadingSpaceConfigManager) {}
+  private readonly configMgr: ReadingSpaceConfigManager
+
+  constructor(configMgr: ReadingSpaceConfigManager) {
+    this.configMgr = configMgr
+  }
 
   setDshRouteActive(active: boolean): void {
     this.dshRouteActive = active
@@ -256,6 +290,155 @@ export class StandaloneBridgeController {
   }
 }
 
+async function buildPanelOverview(
+  configMgr: ReadingSpaceConfigManager,
+  bridgeCtrl: StandaloneBridgeController,
+): Promise<ReadingSpaceOverview> {
+  const store = configMgr.getStore()
+  const isStandalone = configMgr.isStandaloneMode()
+  const standaloneImported = isStandalone
+    ? undefined
+    : await configMgr.getStandaloneStore().countImportedObsidianHighlights()
+  return store.getOverview(bridgeCtrl.getStatus(), isStandalone, standaloneImported)
+}
+
+function resolveDidaProjectIdForRecord(qn: QuickNoteRecord, cfgProjectId?: string): string {
+  if (qn.externalProjectId?.trim()) return qn.externalProjectId.trim()
+  if (qn.externalTaskUrl) {
+    const m = qn.externalTaskUrl.match(/#p\/([^/]+)\/tasks\//)
+    if (m?.[1]) return m[1]
+  }
+  return cfgProjectId?.trim() || ''
+}
+
+function buildDidaTaskPayload(qn: QuickNoteRecord, projectId?: string): Record<string, unknown> {
+  const priorityNum =
+    qn.priority === 'high' ? 5 : qn.priority === 'medium' ? 3 : qn.priority === 'low' ? 1 : 0
+  const body: Record<string, unknown> = {
+    title: qn.title,
+    content: qn.content,
+    priority: priorityNum,
+    reminders: [],
+    ...(projectId ? { projectId } : {}),
+  }
+  if (qn.dueAt) {
+    body.dueDate = new Date(qn.dueAt).toISOString().replace(/\.\d{3}Z$/, '+0000')
+    body.isAllDay = false
+  }
+  return body
+}
+
+async function createRemoteDidaTask(
+  cfg: IntegrationsConfig,
+  qn: QuickNoteRecord,
+): Promise<{ taskId: string; projectId: string; taskUrl: string } | null> {
+  const token = cfg.didaAccessToken?.trim()
+  if (!cfg.didaEnabled || !token) return null
+  const server = cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+  const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+  const webHost = server === 'ticktick' ? 'https://ticktick.com' : 'https://dida365.com'
+
+  const res = await fetch(`${apiBase}/open/v1/task`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(buildDidaTaskPayload(qn, cfg.didaProjectId?.trim() || undefined)),
+  })
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => '')
+    throw new Error(`同步待办失败 (HTTP ${res.status})${errBody ? `: ${errBody.slice(0, 120)}` : ''}`)
+  }
+  const created = (await res.json()) as { id?: string; projectId?: string }
+  const taskId = created.id || ''
+  const projectId = created.projectId || cfg.didaProjectId?.trim() || 'inbox'
+  const taskUrl =
+    taskId && projectId
+      ? `${webHost}/webapp/#p/${projectId}/tasks/${taskId}`
+      : `${webHost}/webapp/`
+  return taskId ? { taskId, projectId, taskUrl } : null
+}
+
+async function syncUpdateRemoteDidaTaskBestEffort(
+  cfg: IntegrationsConfig,
+  qn: QuickNoteRecord,
+): Promise<void> {
+  const token = cfg.didaAccessToken?.trim()
+  if (!cfg.didaEnabled || !token || cfg.didaSyncUpdates === false || !qn.externalTaskId) return
+  const server = cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+  const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+  const projectId = resolveDidaProjectIdForRecord(qn, cfg.didaProjectId)
+
+  try {
+    await fetch(`${apiBase}/open/v1/task/${encodeURIComponent(qn.externalTaskId)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: qn.externalTaskId,
+        ...buildDidaTaskPayload(qn, projectId || undefined),
+        status: qn.completed ? 2 : 0,
+      }),
+    })
+  } catch {
+    // Non-blocking remote update
+  }
+}
+
+async function syncCompleteRemoteDidaTaskBestEffort(
+  cfg: IntegrationsConfig,
+  qn: QuickNoteRecord,
+): Promise<void> {
+  const token = cfg.didaAccessToken?.trim()
+  if (!cfg.didaEnabled || !token || cfg.didaSyncUpdates === false || !qn.externalTaskId) return
+  const projectId = resolveDidaProjectIdForRecord(qn, cfg.didaProjectId)
+  if (!projectId) return
+  const server = cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+  const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+
+  try {
+    if (qn.completed) {
+      await fetch(
+        `${apiBase}/open/v1/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(qn.externalTaskId)}/complete`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      )
+    } else {
+      await syncUpdateRemoteDidaTaskBestEffort(cfg, qn)
+    }
+  } catch {
+    // Non-blocking remote completion sync
+  }
+}
+
+async function syncDeleteRemoteDidaTaskBestEffort(
+  cfg: IntegrationsConfig,
+  qn: QuickNoteRecord,
+): Promise<void> {
+  const token = cfg.didaAccessToken?.trim()
+  if (!cfg.didaEnabled || !token || !cfg.didaSyncDelete || !qn.externalTaskId) return
+  const projectId = resolveDidaProjectIdForRecord(qn, cfg.didaProjectId)
+  if (!projectId) return
+  const server = cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+  const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+  try {
+    await fetch(
+      `${apiBase}/open/v1/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(qn.externalTaskId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    )
+  } catch {
+    // Non-blocking remote delete
+  }
+}
+
 /**
  * Unified same-origin RPC dispatcher (`/readingspace/api/<method>`) for all 9 spaces.
  */
@@ -264,15 +447,65 @@ export async function handleInternalPanelApi(
   bridgeCtrl: StandaloneBridgeController,
   method: string,
   payload: Record<string, unknown>,
+  queryRuntime?: DshNativeQueryRuntime,
+  edgeCompanion?: EdgeVoiceCompanionHub,
+  reqSignal?: AbortSignal,
 ): Promise<unknown> {
   const store = configMgr.getStore()
 
   switch (method) {
-    case 'overview':
+    case 'overview': {
+      const compStatus = edgeCompanion?.getStatus() ?? null
       return {
-        overview: await store.getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
         config: configMgr.getConfig(),
+        dshQueryReady: queryRuntime?.isAvailable() ?? false,
+        dshModels: queryRuntime
+          ? await queryRuntime.listConfiguredModels()
+          : { defaultRoute: null, models: [] },
+        ttsVoices: compStatus?.voices?.length ? compStatus.voices : BUILTIN_EDGE_VOICES,
+        edgeCompanion: compStatus,
+        ttsCloudPresets: TTS_CLOUD_PRESETS,
+        defaultAiPrompts: DEFAULT_AI_PROMPTS,
+        defaultQuickTemplates: DEFAULT_QUICK_QUERY_TEMPLATES,
       }
+    }
+
+    // ── Edge Browser Voice Companion Bridge (100% W3C speechSynthesis · Zero 403) ──
+    case 'tts.edgeCompanionStatus': {
+      if (!edgeCompanion) return { status: null }
+      if (payload.ensure === true) {
+        await edgeCompanion.ensureServer()
+      }
+      return { status: edgeCompanion.getStatus() }
+    }
+
+    case 'tts.edgeCompanionOpen': {
+      if (!edgeCompanion) {
+        throw new Error('当前宿主环境未初始化 Edge TTS 语音服务')
+      }
+      return edgeCompanion.openInMicrosoftEdge()
+    }
+
+    case 'tts.edgeCompanionSpeak': {
+      if (!edgeCompanion) {
+        throw new Error('当前宿主环境未初始化 Edge TTS 语音服务')
+      }
+      const res = await edgeCompanion.speakSentence(
+        {
+          text: String(payload.text ?? ''),
+          voice: typeof payload.voice === 'string' ? payload.voice : undefined,
+          rate: typeof payload.rate === 'number' ? payload.rate : undefined,
+        },
+        reqSignal,
+      )
+      return { spoken: res.spoken, status: edgeCompanion.getStatus() }
+    }
+
+    case 'tts.edgeCompanionStop': {
+      edgeCompanion?.stopSpeaking()
+      return { ok: true }
+    }
 
     // ── Archive & Reader ──
     case 'archives.list':
@@ -294,7 +527,23 @@ export async function handleInternalPanelApi(
         author: typeof payload.author === 'string' ? payload.author : undefined,
         itemType: (payload.itemType as ArchiveItemType | undefined) ?? 'markdown',
         content,
+        sourceUrl: typeof payload.sourceUrl === 'string' ? payload.sourceUrl : undefined,
+        summary: typeof payload.summary === 'string' ? payload.summary : undefined,
         tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+      })
+      return { archive }
+    }
+
+    case 'archives.importBinary': {
+      const fileName = String(payload.fileName ?? '').trim()
+      const base64Data = String(payload.base64Data ?? '').trim()
+      if (!fileName || !base64Data) throw new Error('文件名与二进制内容不能为空')
+      const archive = await store.importBinaryArchive({
+        fileName,
+        base64Data,
+        title: typeof payload.title === 'string' ? payload.title : undefined,
+        author: typeof payload.author === 'string' ? payload.author : undefined,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
       })
       return { archive }
     }
@@ -315,14 +564,96 @@ export async function handleInternalPanelApi(
         progress: typeof payload.progress === 'number' ? payload.progress : undefined,
         readingStatus: payload.readingStatus as ReadingStatus | undefined,
         addMinutes: typeof payload.addMinutes === 'number' ? payload.addMinutes : undefined,
+        lastLocation: payload.lastLocation as ArchiveItem['lastLocation'] | undefined,
       })
       return { archive }
+    }
+
+    case 'archives.saveCover': {
+      const archiveId = String(payload.archiveId ?? '').trim()
+      const base64Data = String(payload.base64Data ?? '').trim()
+      if (!archiveId || !base64Data) return { archive: null }
+      const archive = await store.saveArchiveCoverBase64(archiveId, base64Data)
+      return { archive }
+    }
+
+    case 'archives.delete': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于外部 Obsidian 库挂载模式，禁止删除原库文献')
+      }
+      const archiveId = String(payload.archiveId ?? '').trim()
+      if (!archiveId) throw new Error('archiveId 不能为空')
+      const res = await store.deleteArchive(archiveId, { forbidExternalObsidianVault: true })
+      return {
+        ...res,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
     }
 
     case 'documents.read': {
       const target = String(payload.target ?? '').trim()
       if (!target) throw new Error('target is required')
-      return store.readDocument(target)
+      return store.readDocument(target, {
+        chapterIndex: typeof payload.chapterIndex === 'number' ? payload.chapterIndex : undefined,
+        includeBinaryText: payload.includeBinaryText === true,
+      })
+    }
+
+    case 'epub.chapter': {
+      const archiveId = String(payload.archiveId ?? '').trim()
+      const chapterIndex = typeof payload.chapterIndex === 'number' ? payload.chapterIndex : 0
+      const rawBaseUrl = String(payload.rawAssetBaseUrl ?? '/readingspace/raw/epub')
+      const { archive, absPath } = await store.resolveArchiveFile(archiveId)
+      return readEpubChapterHtml(archive?.id || archiveId, absPath, chapterIndex, rawBaseUrl)
+    }
+
+    case 'lookupMarks.list': {
+      const filePath = typeof payload.filePath === 'string' ? payload.filePath : undefined
+      return { marks: await store.listLookupMarks(filePath) }
+    }
+
+    case 'lookupMarks.upsert': {
+      const filePath = String(payload.filePath ?? '').trim()
+      const term = String(payload.term ?? '').trim()
+      const brief = String(payload.brief ?? '').trim()
+      if (!filePath || !term || !brief) throw new Error('filePath, term 与 brief 不能为空')
+      const mastery: VocabMasteryLevel | undefined =
+        payload.mastery === 'learning' || payload.mastery === 'reviewing' || payload.mastery === 'mastered'
+          ? payload.mastery
+          : undefined
+      const mark = await store.upsertLookupMark(
+        {
+          id: typeof payload.id === 'string' ? payload.id : undefined,
+          filePath,
+          archiveId: typeof payload.archiveId === 'string' ? payload.archiveId : undefined,
+          sourceTitle: typeof payload.sourceTitle === 'string' ? payload.sourceTitle : undefined,
+          term,
+          brief,
+          detailMd: typeof payload.detailMd === 'string' ? payload.detailMd : undefined,
+          templateId: typeof payload.templateId === 'string' ? payload.templateId : undefined,
+          sentence: typeof payload.sentence === 'string' ? payload.sentence : undefined,
+          chapterIndex: typeof payload.chapterIndex === 'number' ? payload.chapterIndex : undefined,
+          pageNumber: typeof payload.pageNumber === 'number' ? payload.pageNumber : undefined,
+          mastery,
+        },
+        { attachFusionToHighlight: payload.attachFusionToHighlight === true },
+      )
+      return { mark, marks: await store.listLookupMarks(filePath) }
+    }
+
+    case 'lookupMarks.review': {
+      const id = String(payload.id ?? '').trim()
+      const mastery: VocabMasteryLevel =
+        payload.mastery === 'mastered' || payload.mastery === 'reviewing' ? payload.mastery : 'learning'
+      const mark = await store.reviewLookupMark(id, mastery)
+      return { mark, marks: await store.listLookupMarks() }
+    }
+
+    case 'lookupMarks.delete': {
+      const id = String(payload.id ?? '').trim()
+      const filePath = typeof payload.filePath === 'string' ? payload.filePath : undefined
+      await store.deleteLookupMark(id)
+      return { marks: await store.listLookupMarks(filePath) }
     }
 
     // ── Highlights ──
@@ -334,10 +665,57 @@ export async function handleInternalPanelApi(
           filePath: typeof payload.filePath === 'string' ? payload.filePath : undefined,
           style: (payload.style as AnnotationStyle | 'all' | undefined) ?? 'all',
           color: (payload.color as HighlightColor | 'all' | undefined) ?? 'all',
+          sourceKind: (payload.sourceKind as HighlightSourceKind | 'all' | undefined) ?? 'all',
           tag: typeof payload.tag === 'string' ? payload.tag : undefined,
           limit: typeof payload.limit === 'number' ? payload.limit : 120,
         }),
       }
+
+    case 'highlights.delete': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于直接挂载 Obsidian 库模式，为保护原 Obsidian ReadingSpace 数据，禁止在此删除原库卡片')
+      }
+      const highlightId = String(payload.highlightId ?? '').trim()
+      if (!highlightId) throw new Error('highlightId 不能为空')
+      const res = await store.deleteHighlight(highlightId, { forbidExternalObsidianVault: true })
+      return {
+        ...res,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'highlights.batchUpdate': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于外部 Obsidian 库挂载只读保护模式，禁止在此批量修改原库卡片')
+      }
+      const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : []
+      const res = await store.batchUpdateHighlights(ids, {
+        color: typeof payload.color === 'string' ? (payload.color as HighlightColor) : undefined,
+        style:
+          payload.style === 'highlight' || payload.style === 'underline' || payload.style === 'wavy'
+            ? payload.style
+            : undefined,
+        addTags: Array.isArray(payload.addTags) ? payload.addTags.map(String) : undefined,
+        removeTags: Array.isArray(payload.removeTags) ? payload.removeTags.map(String) : undefined,
+        replaceTags: Array.isArray(payload.replaceTags) ? payload.replaceTags.map(String) : undefined,
+      })
+      return {
+        ...res,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'highlights.batchDelete': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于外部 Obsidian 库挂载模式，禁止在此批量删除原库卡片')
+      }
+      const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : []
+      const res = await store.batchDeleteHighlights(ids, { forbidExternalObsidianVault: true })
+      return {
+        ...res,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
 
     case 'highlights.upsert': {
       const content = String(payload.content ?? '').trim()
@@ -353,7 +731,13 @@ export async function handleInternalPanelApi(
         content,
         style: (payload.style as AnnotationStyle | undefined) ?? 'highlight',
         color: (payload.color as HighlightColor | undefined) ?? 'yellow',
-        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        sourceKind: payload.sourceKind as HighlightSourceKind | undefined,
+        sourceUrl: typeof payload.sourceUrl === 'string' ? payload.sourceUrl : undefined,
+        pageNumber: typeof payload.pageNumber === 'number' ? payload.pageNumber : undefined,
+        position: typeof payload.position === 'number' ? payload.position : undefined,
+        endPosition: typeof payload.endPosition === 'number' ? payload.endPosition : undefined,
+        meta: payload.meta as HighlightAnchorMeta | undefined,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
         comments:
           typeof payload.comment === 'string' && payload.comment.trim() !== ''
             ? [
@@ -374,13 +758,123 @@ export async function handleInternalPanelApi(
     case 'highlights.comment': {
       const highlightId = String(payload.highlightId ?? '').trim()
       const comment = String(payload.comment ?? '').trim()
-      const updated = await store.addHighlightComment(
-        highlightId,
-        comment,
-        payload.type === 'ai' ? 'ai' : 'manual',
-      )
+      const commentType =
+        payload.type === 'ai' ? 'ai' : payload.type === 'fusion' ? 'fusion' : 'manual'
+      const updated = await store.addHighlightComment(highlightId, comment, commentType)
       if (!updated) throw new Error('未找到目标卡片')
       return { highlight: updated }
+    }
+
+    case 'highlights.updateComment': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+      }
+      const highlightId = String(payload.highlightId ?? '').trim()
+      const commentId = String(payload.commentId ?? '').trim()
+      const comment = String(payload.comment ?? '')
+      const updated = await store.updateHighlightComment(highlightId, commentId, comment)
+      if (!updated) throw new Error('未找到目标卡片')
+      return { highlight: updated }
+    }
+
+    case 'highlights.deleteComment': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('外部 Obsidian 库挂载只读保护：禁止在此删除原库批注')
+      }
+      const highlightId = String(payload.highlightId ?? '').trim()
+      const commentId = String(payload.commentId ?? '').trim()
+      const updated = await store.deleteHighlightComment(highlightId, commentId)
+      if (!updated) throw new Error('未找到目标卡片')
+      return { highlight: updated }
+    }
+
+    case 'activity.record': {
+      const day = await store.recordReadingActivity({
+        readingMinutes: typeof payload.readingMinutes === 'number' ? payload.readingMinutes : undefined,
+        highlightsCreated: typeof payload.highlightsCreated === 'number' ? payload.highlightsCreated : undefined,
+        notesCreated: typeof payload.notesCreated === 'number' ? payload.notesCreated : undefined,
+        checkedIn: typeof payload.checkedIn === 'boolean' ? payload.checkedIn : undefined,
+        pomodorosCompleted:
+          typeof payload.pomodorosCompleted === 'number' ? payload.pomodorosCompleted : undefined,
+      })
+      return {
+        day,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'archives.previewWeRead': {
+      const rawText = String(payload.rawText ?? '')
+      const preview = parseWeReadExportText(
+        rawText,
+        typeof payload.overrideTitle === 'string' ? payload.overrideTitle : undefined,
+        typeof payload.overrideAuthor === 'string' ? payload.overrideAuthor : undefined,
+      )
+      return { preview }
+    }
+
+    case 'archives.importWeRead': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于外部 Obsidian 挂载模式，请切回 DSH 独立空间导入微信读书笔记')
+      }
+      const rawText = String(payload.rawText ?? '')
+      const result = await store.importWeReadNotes(rawText, {
+        overrideTitle: typeof payload.overrideTitle === 'string' ? payload.overrideTitle : undefined,
+        overrideAuthor: typeof payload.overrideAuthor === 'string' ? payload.overrideAuthor : undefined,
+      })
+      return {
+        result,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'reader.translateParagraphs': {
+      if (!queryRuntime || !queryRuntime.isAvailable()) {
+        throw new Error('尚未检测到可用的 DSH 模型服务，请确认已在对话框选择默认模型')
+      }
+      const rawList = Array.isArray(payload.paragraphs) ? payload.paragraphs.map((p) => String(p ?? '').trim()) : []
+      const paragraphs = rawList.slice(0, 18)
+      if (paragraphs.length === 0) return { translations: [], model: '' }
+
+      const numberedSource = paragraphs.map((p, idx) => `[[${idx + 1}]] ${p}`).join('\n\n')
+      const abortCtrl = new AbortController()
+      const timer = setTimeout(() => abortCtrl.abort(), 55_000)
+      reqSignal?.addEventListener('abort', () => abortCtrl.abort(), { once: true })
+
+      try {
+        const { fullText, route } = await queryRuntime.runTextCompletion(configMgr, {
+          systemPrompt:
+            '你是出版级双语对照翻译助手。对于每个以 [[序号]] 开头的段落：若原文以英文/外文为主则译为自然流畅的中文；若原文以中文为主则译为地道精准的英文。严格保持 [[序号]] 标记一一对应输出，不要遗漏任何一段，不要输出多余解释。',
+          userPrompt: `请逐段翻译以下 ${paragraphs.length} 个段落，每段必须原样保留 [[序号]] 前缀：\n\n${numberedSource}`,
+          maxTokens: 3200,
+          purpose: 'query',
+          templateId: 'quick-translate',
+          signal: abortCtrl.signal,
+        })
+
+        const translations = paragraphs.map(() => '')
+        const regex = /\[\[(\d+)\]\]\s*([\s\S]*?)(?=(?:\n*\[\[\d+\]\])|$)/g
+        let match: RegExpExecArray | null
+        while ((match = regex.exec(fullText)) !== null) {
+          const idx = Number(match[1]) - 1
+          if (idx >= 0 && idx < translations.length) {
+            translations[idx] = match[2].trim()
+          }
+        }
+        // Fallback line-by-line split if model omitted `[[n]]` markers
+        if (translations.every((t) => !t) && fullText.trim()) {
+          const splitBlocks = fullText
+            .split(/\n{2,}/)
+            .map((s) => s.replace(/^\s*(?:\[\d+\]|\d+[.)、])\s*/, '').trim())
+            .filter(Boolean)
+          for (let i = 0; i < Math.min(translations.length, splitBlocks.length); i++) {
+            translations[i] = splitBlocks[i]
+          }
+        }
+        return { translations, model: route.model }
+      } finally {
+        clearTimeout(timer)
+      }
     }
 
     // ── QuickNotes & Synapse Staging ──
@@ -393,21 +887,89 @@ export async function handleInternalPanelApi(
     case 'quicknotes.upsert': {
       const content = String(payload.content ?? '').trim()
       if (!content) throw new Error('内容不能为空')
-      return store.upsertQuickNote({
+      const upserted = await store.upsertQuickNote({
         clientNoteId: typeof payload.clientNoteId === 'string' ? payload.clientNoteId : `qn-${Date.now()}`,
         kind: payload.kind === 'todo' ? 'todo' : 'note',
-        completed: typeof payload.completed === 'boolean' ? payload.completed : false,
+        completed: typeof payload.completed === 'boolean' ? payload.completed : undefined,
         linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
         linkedHighlightId: typeof payload.linkedHighlightId === 'string' ? payload.linkedHighlightId : undefined,
+        dueAt: payload.dueAt === null ? null : typeof payload.dueAt === 'number' ? payload.dueAt : undefined,
+        remindedAt:
+          payload.remindedAt === null ? null : typeof payload.remindedAt === 'number' ? payload.remindedAt : undefined,
+        recurrence:
+          payload.recurrence === 'daily' || payload.recurrence === 'weekly' || payload.recurrence === 'none'
+            ? payload.recurrence
+            : undefined,
+        priority:
+          payload.priority === 'high' ||
+          payload.priority === 'medium' ||
+          payload.priority === 'low' ||
+          payload.priority === 'none'
+            ? payload.priority
+            : undefined,
+        externalTaskId: typeof payload.externalTaskId === 'string' ? payload.externalTaskId : undefined,
+        externalProjectId: typeof payload.externalProjectId === 'string' ? payload.externalProjectId : undefined,
+        externalTaskUrl: typeof payload.externalTaskUrl === 'string' ? payload.externalTaskUrl : undefined,
         title: typeof payload.title === 'string' && payload.title.trim() !== '' ? payload.title.trim() : content.slice(0, 28),
         content,
         tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
       })
+
+      // Full-lifecycle Dida365 / TickTick auto-sync (auto-create on new todo OR auto-update on edited todo)
+      const intCfg = configMgr.getConfig().integrations
+      if (intCfg.didaEnabled && intCfg.didaAccessToken?.trim()) {
+        const savedQn = await store.readQuickNote(upserted.clientNoteId)
+        if (savedQn && savedQn.kind === 'todo') {
+          if (!savedQn.externalTaskId && intCfg.didaAutoSync) {
+            try {
+              const remote = await createRemoteDidaTask(intCfg, savedQn)
+              if (remote) {
+                await store.upsertQuickNote({
+                  ...savedQn,
+                  externalTaskId: remote.taskId,
+                  externalProjectId: remote.projectId,
+                  externalTaskUrl: remote.taskUrl,
+                })
+              }
+            } catch {
+              // Keep local todo saved even if network is offline
+            }
+          } else if (savedQn.externalTaskId && payload.skipExternalSync !== true) {
+            void syncUpdateRemoteDidaTaskBestEffort(intCfg, savedQn)
+          }
+        }
+      }
+      return upserted
     }
 
     case 'quicknotes.toggleTodo': {
       const item = await store.toggleQuickNoteTodo(String(payload.clientNoteId ?? ''))
+      if (item && item.externalTaskId) {
+        const intCfg = configMgr.getConfig().integrations
+        if (item.completed) {
+          await syncCompleteRemoteDidaTaskBestEffort(intCfg, item)
+        } else {
+          await syncUpdateRemoteDidaTaskBestEffort(intCfg, item)
+        }
+      }
       return { item }
+    }
+
+    case 'quicknotes.delete': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('当前处于外部 Obsidian 库挂载模式，禁止删除原库笔记')
+      }
+      const targetId = String(payload.clientNoteId ?? '')
+      const beforeDelete = await store.readQuickNote(targetId)
+      const deleted = await store.deleteQuickNote(targetId)
+      if (deleted && beforeDelete?.externalTaskId) {
+        void syncDeleteRemoteDidaTaskBestEffort(configMgr.getConfig().integrations, beforeDelete)
+      }
+      return {
+        deleted,
+        quickNotes: await store.listQuickNotes(),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
     }
 
     case 'synapse.upsert': {
@@ -417,8 +979,12 @@ export async function handleInternalPanelApi(
         content: String(payload.content ?? ''),
         sourceTitle: typeof payload.sourceTitle === 'string' ? payload.sourceTitle : undefined,
         sourceRef: typeof payload.sourceRef === 'string' ? payload.sourceRef : undefined,
-        selected: typeof payload.selected === 'boolean' ? payload.selected : true,
-        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        selected: typeof payload.selected === 'boolean' ? payload.selected : undefined,
+        pinned: typeof payload.pinned === 'boolean' ? payload.pinned : undefined,
+        completed: typeof payload.completed === 'boolean' ? payload.completed : undefined,
+        pinnedAt: typeof payload.pinnedAt === 'number' ? payload.pinnedAt : undefined,
+        completedAt: typeof payload.completedAt === 'number' ? payload.completedAt : undefined,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
       })
       return { item, synapsePrompts: await store.listSynapsePrompts() }
     }
@@ -431,9 +997,31 @@ export async function handleInternalPanelApi(
       return { synapsePrompts: list }
     }
 
+    case 'synapse.setOrder': {
+      const orderedIds = Array.isArray(payload.orderedIds) ? payload.orderedIds.map(String) : []
+      const list = await store.setSynapsePromptOrder(orderedIds)
+      return { synapsePrompts: list }
+    }
+
+    case 'synapse.sortTime': {
+      const list = await store.sortSynapsePromptsByTime(payload.order === 'asc' ? 'asc' : 'desc')
+      return { synapsePrompts: list }
+    }
+
+    case 'synapse.merge': {
+      const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : []
+      return store.mergeSynapsePrompts(ids)
+    }
+
     case 'synapse.delete': {
       await store.deleteSynapsePrompt(String(payload.id ?? ''))
       return { synapsePrompts: await store.listSynapsePrompts() }
+    }
+
+    case 'synapse.batchDelete': {
+      const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : undefined
+      const synapsePrompts = await store.batchDeleteSynapsePrompts(ids)
+      return { synapsePrompts }
     }
 
     // ── Mind Space ──
@@ -446,9 +1034,41 @@ export async function handleInternalPanelApi(
         title: String(payload.title ?? '未命名思维导图'),
         description: typeof payload.description === 'string' ? payload.description : undefined,
         linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+        connectorMode: payload.connectorMode as MindConnectorMode | undefined,
+        arrangeMode: payload.arrangeMode as MindArrangeMode | undefined,
+        cardStyle: payload.cardStyle as MindCardStyle | undefined,
+        groupFrames: Array.isArray(payload.groupFrames) ? (payload.groupFrames as MindGroupFrame[]) : undefined,
+        floatingTopics: Array.isArray(payload.floatingTopics)
+          ? (payload.floatingTopics as MindMapNode[])
+          : undefined,
+        relationships: Array.isArray(payload.relationships)
+          ? (payload.relationships as MindMapDoc['relationships'])
+          : undefined,
         root: payload.root as MindMapNode,
       })
       return { mindMap: doc, mermaid: store.exportMindMapAsMermaid(doc) }
+    }
+
+    case 'mindmaps.autoGenerate': {
+      if (!queryRuntime) throw new Error('DSH 查询引擎尚未初始化')
+      const archiveId = typeof payload.archiveId === 'string' ? payload.archiveId : undefined
+      const title = String(payload.title ?? '知识导图').trim()
+      let sourceText = typeof payload.sourceText === 'string' ? payload.sourceText : ''
+      if (!sourceText.trim() && archiveId) {
+        const doc = await store.readDocument(archiveId, {
+          chapterIndex: typeof payload.chapterIndex === 'number' ? payload.chapterIndex : undefined,
+          includeBinaryText: true,
+        })
+        sourceText = doc.content
+      }
+      const mindMap = await queryRuntime.generateAutoMindMap(configMgr, {
+        archiveId,
+        title,
+        sourceText,
+        scopeLabel: typeof payload.scopeLabel === 'string' ? payload.scopeLabel : undefined,
+        modelOverride: (payload.modelOverride as DshModelRoute | null | undefined) ?? null,
+      })
+      return { mindMap, mermaid: store.exportMindMapAsMermaid(mindMap) }
     }
 
     case 'mindmaps.attachHighlight': {
@@ -483,18 +1103,169 @@ export async function handleInternalPanelApi(
           payload.defaultPresentation === 'workspace' || payload.defaultPresentation === 'companion'
             ? payload.defaultPresentation
             : undefined,
+        theme:
+          payload.theme === 'editorial-ink' ||
+          payload.theme === 'linear-slate' ||
+          payload.theme === 'warm-craft' ||
+          payload.theme === 'violet-ink'
+            ? (payload.theme as RsThemeId)
+            : undefined,
+        colorMode:
+          payload.colorMode === 'auto' || payload.colorMode === 'light' || payload.colorMode === 'dark'
+            ? (payload.colorMode as RsColorMode)
+            : undefined,
         iconStyle:
           payload.iconStyle === 'lucide' || payload.iconStyle === 'emoji'
             ? payload.iconStyle
             : undefined,
+        buttonDisplayMode:
+          payload.buttonDisplayMode === 'both' ||
+          payload.buttonDisplayMode === 'icon' ||
+          payload.buttonDisplayMode === 'text'
+            ? payload.buttonDisplayMode
+            : undefined,
+        colorLabels:
+          payload.colorLabels && typeof payload.colorLabels === 'object'
+            ? (payload.colorLabels as Record<BuiltinHighlightColor, string>)
+            : undefined,
+        highlightPalette: Array.isArray(payload.highlightPalette)
+          ? (payload.highlightPalette as HighlightPaletteItem[])
+          : undefined,
+        navTabOrder: Array.isArray(payload.navTabOrder)
+          ? (payload.navTabOrder as SpaceId[])
+          : undefined,
+        hiddenNavTabs: Array.isArray(payload.hiddenNavTabs)
+          ? (payload.hiddenNavTabs as SpaceId[])
+          : undefined,
+        toolbarHiddenItems:
+          payload.toolbarHiddenItems && typeof payload.toolbarHiddenItems === 'object'
+            ? (payload.toolbarHiddenItems as Partial<Record<ToolbarId, string[]>>)
+            : undefined,
+        defaultMindCardStyle:
+          typeof payload.defaultMindCardStyle === 'string'
+            ? (payload.defaultMindCardStyle as MindCardStyle)
+            : undefined,
         ttsRate: typeof payload.ttsRate === 'number' ? payload.ttsRate : undefined,
+        tts: payload.tts as Partial<TtsEngineConfig> | undefined,
+        quickTemplates: Array.isArray(payload.quickTemplates)
+          ? (payload.quickTemplates as QuickQueryTemplate[])
+          : undefined,
+        quickExplainModelOverride:
+          payload.quickExplainModelOverride !== undefined
+            ? (payload.quickExplainModelOverride as DshModelRoute | null)
+            : undefined,
+        quickTranslateModelOverride:
+          payload.quickTranslateModelOverride !== undefined
+            ? (payload.quickTranslateModelOverride as DshModelRoute | null)
+            : undefined,
+        quickQueryModelOverride:
+          payload.quickQueryModelOverride !== undefined
+            ? (payload.quickQueryModelOverride as DshModelRoute | null)
+            : undefined,
+        mindMapModelOverride:
+          payload.mindMapModelOverride !== undefined
+            ? (payload.mindMapModelOverride as DshModelRoute | null)
+            : undefined,
+        aiPrompts:
+          payload.aiPrompts && typeof payload.aiPrompts === 'object'
+            ? (payload.aiPrompts as Partial<AiPromptsConfig>)
+            : undefined,
         integrations: payload.integrations as Partial<IntegrationsConfig> | undefined,
       })
       await bridgeCtrl.sync()
       return {
         config: updated,
         bridge: bridgeCtrl.getStatus(),
-        overview: await configMgr.getStore().getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'integrations.didaListProjects': {
+      const cfg = configMgr.getConfig().integrations
+      const server =
+        payload.didaServer === 'ticktick' || cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+      const token = String(payload.didaAccessToken ?? cfg.didaAccessToken ?? '').trim()
+      if (!token) {
+        throw new Error('请先填写你的滴答清单 / TickTick 官方 OpenAPI Access Token')
+      }
+      const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+      const res = await fetch(`${apiBase}/open/v1/project`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) {
+        const body = await res.text().catch(() => '')
+        throw new Error(`连接滴答清单 API 失败 (HTTP ${res.status})${body ? `: ${body.slice(0, 120)}` : ''}`)
+      }
+      const projects = (await res.json()) as Array<{ id: string; name: string; color?: string }>
+      return { projects: Array.isArray(projects) ? projects : [] }
+    }
+
+    case 'integrations.didaSyncTodo': {
+      const cfg = configMgr.getConfig().integrations
+      if (!cfg.didaEnabled || !cfg.didaAccessToken?.trim()) {
+        throw new Error('请先在「设置 → 生态连接器」开启并配置滴答清单 / TickTick Access Token')
+      }
+      const clientNoteId = String(payload.clientNoteId ?? '').trim()
+      const qn = await store.readQuickNote(clientNoteId)
+      if (!qn) throw new Error('未找到目标待办项')
+
+      const remote = await createRemoteDidaTask(cfg, qn)
+      if (!remote) throw new Error('远端滴答未返回任务 ID')
+
+      await store.upsertQuickNote({
+        ...qn,
+        externalTaskId: remote.taskId,
+        externalProjectId: remote.projectId,
+        externalTaskUrl: remote.taskUrl,
+      })
+      return {
+        ok: true,
+        externalTaskId: remote.taskId,
+        externalProjectId: remote.projectId,
+        externalTaskUrl: remote.taskUrl,
+        taskId: remote.taskId,
+        taskUrl: remote.taskUrl,
+        item: await store.readQuickNote(clientNoteId),
+        quickNotes: await store.listQuickNotes(),
+      }
+    }
+
+    case 'integrations.didaPullStatus': {
+      const cfg = configMgr.getConfig().integrations
+      const token = cfg.didaAccessToken?.trim()
+      if (!cfg.didaEnabled || !token || cfg.didaSyncUpdates === false) {
+        return { syncedCount: 0, quickNotes: await store.listQuickNotes() }
+      }
+      const server = cfg.didaServer === 'ticktick' ? 'ticktick' : 'dida365'
+      const apiBase = server === 'ticktick' ? 'https://api.ticktick.com' : 'https://api.dida365.com'
+      const notes = await store.listQuickNotes()
+      const linkedPending = notes.filter((n) => n.kind === 'todo' && !n.completed && n.externalTaskId)
+      let syncedCount = 0
+
+      for (const n of linkedPending.slice(0, 15)) {
+        const projectId = resolveDidaProjectIdForRecord(n, cfg.didaProjectId)
+        if (!projectId || !n.externalTaskId) continue
+        try {
+          const res = await fetch(
+            `${apiBase}/open/v1/project/${encodeURIComponent(projectId)}/task/${encodeURIComponent(n.externalTaskId)}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          )
+          if (res.ok) {
+            const remote = (await res.json()) as { status?: number; title?: string }
+            if (remote && remote.status === 2) {
+              await store.upsertQuickNote({ ...n, completed: true })
+              syncedCount++
+            }
+          }
+        } catch {
+          // Ignore transient network errors during status pull
+        }
+      }
+
+      return {
+        syncedCount,
+        quickNotes: await store.listQuickNotes(),
+        overview: syncedCount > 0 ? await buildPanelOverview(configMgr, bridgeCtrl) : undefined,
       }
     }
 
@@ -514,7 +1285,21 @@ export async function handleInternalPanelApi(
       const result = await store.syncWithExternalObsidianVault(vaultPath, direction)
       return {
         ...result,
-        overview: await store.getOverview(bridgeCtrl.getStatus(), configMgr.isStandaloneMode()),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'integrations.purgeObsidianImports': {
+      const cfg = configMgr.getConfig()
+      const standaloneStore = configMgr.getStandaloneStore()
+      const obsPath = cfg.integrations.obsidianVaultPath.trim()
+      if (obsPath !== '' && resolve(standaloneStore.getLibraryPath()) === resolve(obsPath)) {
+        throw new Error('安全保护拦截：当前独立空间目录与所选 Obsidian 库路径相同，拒绝执行清理以保护原库数据')
+      }
+      const result = await standaloneStore.purgeImportedObsidianContent()
+      return {
+        ...result,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
       }
     }
 

@@ -1,8 +1,9 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { AnnotationStyle, HighlightColor } from '../core/types.ts'
 import { RsIcon } from './icons.tsx'
-import { annotationQuoteStyle, COLOR_TOKENS, STYLE_LABELS } from './spaces/shared-styles.ts'
+import { annotationQuoteStyle, resolveColorToken, resolveStyleLabel } from './spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from './state.ts'
+import { ensureRsThemeStyles, useResolvedColorScheme } from './theme.tsx'
 
 interface ToolViewBlockShape {
   isError?: boolean
@@ -41,7 +42,21 @@ export function ReadingSpaceToolCard({
   const iconStyle = useSyncExternalStore(
     uiStore ? uiStore.subscribe : noopSubscribe,
     () => (uiStore ? uiStore.getSnapshot().iconStyle : 'lucide'),
+    () => (uiStore ? uiStore.getSnapshot().iconStyle : 'lucide'),
   )
+  const theme = useSyncExternalStore(
+    uiStore ? uiStore.subscribe : noopSubscribe,
+    () => (uiStore ? uiStore.getSnapshot().theme : 'editorial-ink'),
+    () => (uiStore ? uiStore.getSnapshot().theme : 'editorial-ink'),
+  )
+  const colorMode = useSyncExternalStore(
+    uiStore ? uiStore.subscribe : noopSubscribe,
+    () => (uiStore ? uiStore.getSnapshot().colorMode : 'auto'),
+    () => (uiStore ? uiStore.getSnapshot().colorMode : 'auto'),
+  )
+  const resolvedScheme = useResolvedColorScheme(colorMode)
+  ensureRsThemeStyles()
+
   const meta = (block?.meta ?? {}) as Record<string, unknown>
   const args = (block?.arguments ?? {}) as Record<string, unknown>
   const isError = block?.isError === true
@@ -52,11 +67,15 @@ export function ReadingSpaceToolCard({
 
   return (
     <div
+      className="rs-root"
+      data-rs-theme={theme}
+      data-rs-scheme={resolvedScheme}
       style={{
         margin: '6px 0',
-        borderRadius: 10,
-        border: `1px solid ${isError ? 'rgba(239,68,68,0.4)' : 'var(--dsw-alias-border-subtle, rgba(128,128,145,0.22))'}`,
-        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.06))',
+        borderRadius: 'var(--rs-radius-card)',
+        border: `1px solid ${isError ? 'var(--rs-danger-border)' : 'var(--rs-border)'}`,
+        background: 'var(--rs-surface)',
+        boxShadow: 'var(--rs-shadow-card)',
         overflow: 'hidden',
         fontSize: 13,
       }}
@@ -69,7 +88,8 @@ export function ReadingSpaceToolCard({
           justifyContent: 'space-between',
           padding: '8px 12px',
           cursor: 'pointer',
-          background: 'linear-gradient(90deg, rgba(99,102,241,0.10), rgba(139,92,246,0.04))',
+          background: 'var(--rs-surface-subtle)',
+          borderBottom: expanded ? '1px solid var(--rs-border)' : 'none',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
@@ -78,45 +98,57 @@ export function ReadingSpaceToolCard({
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 20,
-              height: 20,
+              width: 19,
+              height: 19,
               borderRadius: 5,
-              background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
-              color: '#fff',
+              background: 'var(--rs-primary-bg)',
+              color: 'var(--rs-primary-fg)',
+              fontFamily: 'var(--rs-font-display)',
               fontSize: 11,
               fontWeight: 700,
             }}
           >
-            RS
+            R
           </span>
           <span>
             {TOOL_TITLES[toolName] || toolName}
             {args.query ? ` · "${String(args.query)}"` : ''}
           </span>
         </div>
-        <span style={{ fontSize: 11, opacity: 0.7 }}>{expanded ? '收起 ▾' : '展开 ▸'}</span>
+        <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>{expanded ? '收起 ▾' : '展开 ▸'}</span>
       </div>
 
       {expanded && (
         <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
           {toolName === 'rs_overview' && meta.libraryName !== undefined && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(99,102,241,0.12)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <RsIcon name="archive" mode={iconStyle} size={13} />
-                <span>藏书：{String(meta.totalArchives ?? 0)}</span>
-              </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(234,179,8,0.14)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <RsIcon name="highlights" mode={iconStyle} size={13} />
-                <span>摘录卡：{String(meta.totalHighlights ?? 0)}</span>
-              </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(16,185,129,0.12)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <RsIcon name="synapse" mode={iconStyle} size={13} />
-                <span>闪念/待办：{String(meta.totalQuickNotes ?? 0)}</span>
-              </span>
-              <span style={{ padding: '3px 8px', borderRadius: 6, background: 'rgba(139,92,246,0.14)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <RsIcon name="mind" mode={iconStyle} size={13} />
-                <span>脑图：{String(meta.totalMindMaps ?? 0)}</span>
-              </span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
+              {(
+                [
+                  ['archive', '藏书', meta.totalArchives],
+                  ['highlights', '摘录卡', meta.totalHighlights],
+                  ['synapse', '闪念/待办', meta.totalQuickNotes],
+                  ['mind', '脑图', meta.totalMindMaps],
+                ] as const
+              ).map(([ic, lbl, val]) => (
+                <span
+                  key={lbl}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: 'var(--rs-radius-ctrl)',
+                    background: 'var(--rs-surface-subtle)',
+                    border: '1px solid var(--rs-border)',
+                    fontSize: 12,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <RsIcon name={ic} mode={iconStyle} size={12.5} />
+                  <span>
+                    {lbl}：<strong className="rs-num">{String(val ?? 0)}</strong>
+                  </span>
+                </span>
+              ))}
             </div>
           )}
 
@@ -125,21 +157,21 @@ export function ReadingSpaceToolCard({
               {previewHighlights.map((item, idx) => {
                 const st = (item.style as AnnotationStyle | undefined) ?? 'highlight'
                 const col = (item.color as HighlightColor | undefined) ?? 'yellow'
-                const token = COLOR_TOKENS[col] ?? COLOR_TOKENS.yellow
+                const token = resolveColorToken(col)
                 return (
                   <div
                     key={String(item.id || idx)}
                     style={{
-                      padding: '7px 10px',
-                      borderRadius: 7,
-                      borderLeft: `3px solid ${token.hex}`,
-                      background: 'var(--dsw-alias-bg-base, rgba(255,255,255,0.04))',
+                      padding: '8px 10px',
+                      borderRadius: 'var(--rs-radius-ctrl)',
+                      borderLeft: `2px solid ${token.hex}`,
+                      background: 'var(--rs-surface-subtle)',
                     }}
                   >
-                    <div style={{ fontSize: 11, opacity: 0.78, marginBottom: 4 }}>
-                      [{STYLE_LABELS[st]}] 《{String(item.sourceTitle || item.filePath || '')}》
+                    <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', marginBottom: 4 }}>
+                      [{resolveStyleLabel(st)}] 《{String(item.sourceTitle || item.filePath || '')}》
                     </div>
-                    <div style={{ lineHeight: 1.5 }}>
+                    <div className="rs-reading" style={{ lineHeight: 1.55 }}>
                       <span style={annotationQuoteStyle(st, col)}>“{String(item.content ?? '')}”</span>
                     </div>
                   </div>
@@ -150,20 +182,12 @@ export function ReadingSpaceToolCard({
 
           {(toolName === 'rs_read_document' || toolName === 'rs_import_url') && meta.notePath !== undefined && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-              <span>《{String(meta.title || meta.notePath)}》</span>
+              <span className="rs-display">《{String(meta.title || meta.notePath)}》</span>
               {onOpenReader && (
                 <button
                   type="button"
+                  className="rs-btn rs-btn-pill"
                   onClick={() => onOpenReader(String(meta.id || meta.notePath))}
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 6,
-                    border: '1px solid rgba(99,102,241,0.35)',
-                    background: 'rgba(99,102,241,0.1)',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    fontSize: 11,
-                  }}
                 >
                   在阅读器中打开
                 </button>
@@ -173,29 +197,21 @@ export function ReadingSpaceToolCard({
 
           {toolName === 'rs_upsert_mindmap' && meta.id !== undefined && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-              <span style={{ color: '#10b981', fontWeight: 600 }}>✓ 已写入思维导图《{String(meta.title)}》</span>
+              <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>✓ 已写入思维导图《{String(meta.title)}》</span>
               {onOpenMindMap && (
                 <button
                   type="button"
+                  className="rs-btn rs-btn-pill"
                   onClick={() => onOpenMindMap(String(meta.id))}
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 6,
-                    border: '1px solid rgba(139,92,246,0.4)',
-                    background: 'rgba(139,92,246,0.14)',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    fontSize: 11,
-                  }}
                 >
-                  打开脑图空间查看
+                  查看脑图
                 </button>
               )}
             </div>
           )}
 
           {toolName === 'rs_save_card_or_note' && meta.summary !== undefined && (
-            <div style={{ fontSize: 12, color: '#10b981', fontWeight: 500 }}>✓ {String(meta.summary)}</div>
+            <div style={{ fontSize: 12, color: 'var(--rs-accent)', fontWeight: 500 }}>✓ {String(meta.summary)}</div>
           )}
         </div>
       )}

@@ -55,7 +55,7 @@ export function registerReadingSpaceTools(
               text: [
                 `ReadingSpace: ${String(v.libraryName)}`,
                 `- 藏书与文章: ${String(v.totalArchives)} (在读: ${String(v.readingArchives)}, 已读完: ${String(v.finishedArchives)})`,
-                `- 高亮摘录卡: ${String(v.totalHighlights)} | 思跃闪念/待办: ${String(v.totalQuickNotes)} (待完成: ${String(v.pendingTodos)})`,
+                `- 高亮摘录卡: ${String(v.totalHighlights)} | 闪念待办: ${String(v.totalQuickNotes)} (待完成: ${String(v.pendingTodos)})`,
                 `- 思维导图: ${String(v.totalMindMaps)} | 活跃阅读天数: ${String(v.streakDays)}`,
               ].join('\n'),
             },
@@ -167,9 +167,13 @@ export function registerReadingSpaceTools(
     ctx.tools.register(
       defineTool({
         name: 'rs_read_document',
-        description: 'Read the full text and all highlight/annotation cards of a book or article in ReadingSpace by archive id or notePath.',
+        description:
+          'Read the text, structure (TOC/chapters), and all highlight/annotation cards of a Markdown, EPUB, or PDF item in ReadingSpace by archive id or notePath.',
         parameters: {
-          target: { type: 'string', required: true, description: 'Archive id (e.g. "arc-smart-reading") or relative Markdown path.' },
+          target: { type: 'string', required: true, description: 'Archive id (e.g. "arc-smart-reading") or relative path.' },
+          chapterIndex: { type: 'number', description: 'Optional 0-based chapter index when reading a specific EPUB chapter.' },
+          pageStart: { type: 'number', description: 'Optional 1-based start page when reading/paging through a PDF document.' },
+          pageEnd: { type: 'number', description: 'Optional 1-based end page when reading/paging through a PDF document.' },
         },
         output: {
           schema: {
@@ -194,13 +198,27 @@ export function registerReadingSpaceTools(
             },
           ],
         },
-        execute: async (args: { target: string }, exec: ToolRunContext) => {
+        execute: async (
+          args: { target: string; chapterIndex?: number; pageStart?: number; pageEnd?: number },
+          exec: ToolRunContext,
+        ) => {
           exec.signal.throwIfAborted()
-          const doc = await configMgr.getStore().readDocument(args.target)
+          const doc = await configMgr.getStore().readDocument(args.target, {
+            chapterIndex: args.chapterIndex,
+            pageStart: args.pageStart,
+            pageEnd: args.pageEnd,
+            includeBinaryText: true,
+          })
+          const tocLine = doc.epubSummary
+            ? `EPUB 共 ${doc.epubSummary.chapterCount} 章：${doc.epubSummary.chapters.map((c) => `[${c.index}] ${c.title}`).join(' | ')}\n\n`
+            : doc.pdfSummary && doc.pdfSummary.numPages > 0
+              ? `PDF 共 ${doc.pdfSummary.numPages} 页（当前读取第 ${doc.pdfSummary.pageStart}-${doc.pdfSummary.pageEnd} 页；可传 pageStart / pageEnd 翻页继续精读）\n\n`
+              : ''
           return {
             title: doc.title,
             notePath: doc.notePath,
-            content: doc.content,
+            itemType: doc.itemType,
+            content: `${tocLine}${doc.content || '（扫描版或无文本层 PDF 文献，已加载关联高亮与批注上下文）'}`,
             highlightCount: doc.highlights.length,
             highlights: doc.highlights,
           }
@@ -254,7 +272,7 @@ export function registerReadingSpaceTools(
               )
             }
             if (qns.length > 0) {
-              sections.push(`\n[思跃闪念/待办]\n` + qns.map((q) => `- [${String(q.kind)}] ${String(q.title)}: ${String(q.content)}`).join('\n'))
+              sections.push(`\n[闪念待办]\n` + qns.map((q) => `- [${String(q.kind)}] ${String(q.title)}: ${String(q.content)}`).join('\n'))
             }
             if (mms.length > 0) {
               sections.push(`\n[思维导图节点]\n` + mms.map((m) => `- 《${String(m.docTitle)}》 → ${String(m.nodeText)}`).join('\n'))
@@ -384,7 +402,7 @@ export function registerReadingSpaceTools(
           return {
             savedMode: 'quicknote',
             targetId: qn.clientNoteId,
-            summary: `已保存${args.isTodo ? '阅读待办' : '思跃闪念'}至 ${qn.notePath}`,
+            summary: `已保存${args.isTodo ? '阅读待办' : '灵感闪念'}至 ${qn.notePath}`,
           }
         },
       }),

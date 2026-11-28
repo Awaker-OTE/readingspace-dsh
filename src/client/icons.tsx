@@ -1,38 +1,89 @@
 import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
+  ArrowUpRight,
   BarChart3,
+  Bell,
+  BookMarked,
   BookOpen,
   Brain,
+  Calendar,
   Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Columns2,
+  Copy,
+  Cpu,
+  Crop,
   Dices,
   Download,
+  Eye,
+  EyeOff,
+  FileText,
   Flame,
   FolderOpen,
+  GitMerge,
   Globe,
+  GripVertical,
+  Hand,
   Headphones,
+  HelpCircle,
   Highlighter,
   House,
+  Inbox,
+  Languages,
+  LayoutTemplate,
   Library,
   Lightbulb,
   Link2,
+  ListOrdered,
+  ListTree,
   Maximize2,
+  MessageSquare,
+  Minus,
+  Monitor,
+  Moon,
+  Palette,
   PanelRight,
   Pause,
   Pencil,
+  Pin,
   Play,
+  Plus,
   Puzzle,
+  RotateCcw,
+  RotateCw,
   Search,
   Settings,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
   Smile,
   Sparkles,
+  SquareDashedMousePointer,
+  Star,
+  Sun,
+  Tag,
+  Target,
+  Timer,
+  Trash2,
+  Type,
   Underline,
   Waves,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
   type LucideIcon,
 } from 'lucide-react'
 import type React from 'react'
 import { useSyncExternalStore } from 'react'
-import type { IconStyle, SpaceId } from '../core/types.ts'
+import type { ButtonDisplayMode, IconStyle, SpaceId } from '../core/types.ts'
 import type { ReadingSpaceUiStore } from './state.ts'
 
 export type RsIconName =
@@ -54,9 +105,61 @@ export type RsIconName =
   | 'fullscreen'
   | 'sidebar'
   | 'pencil'
+  | 'trash'
   | 'check'
   | 'close'
   | 'smile'
+  | 'palette'
+  | 'sun'
+  | 'moon'
+  | 'monitor'
+  | 'plus'
+  | 'arrowUpRight'
+  | 'arrowDownLeft'
+  | 'swap'
+  | 'pin'
+  | 'minus'
+  | 'copy'
+  | 'crop'
+  | 'toc'
+  | 'chevronDown'
+  | 'chevronLeft'
+  | 'chevronRight'
+  | 'skipBack'
+  | 'skipForward'
+  | 'undo'
+  | 'redo'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'sparkles'
+  | 'inbox'
+  | 'fileText'
+  | 'clock'
+  | 'hand'
+  | 'boxSelect'
+  | 'cpu'
+  | 'bell'
+  | 'calendar'
+  | 'gitMerge'
+  | 'listOrdered'
+  | 'star'
+  | 'helpCircle'
+  | 'arrowUpDown'
+  | 'grip'
+  | 'sliders'
+  | 'tag'
+  | 'checkSquare'
+  | 'layout'
+  | 'eye'
+  | 'eyeOff'
+  | 'chevronUp'
+  | 'languages'
+  | 'type'
+  | 'columns'
+  | 'timer'
+  | 'target'
+  | 'bookMarked'
+  | 'messageSquare'
 
 const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> = {
   // 9 Core Spaces
@@ -88,9 +191,61 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   fullscreen: { lucide: Maximize2, emoji: '⛶' },
   sidebar: { lucide: PanelRight, emoji: '◫' },
   pencil: { lucide: Pencil, emoji: '✎' },
+  trash: { lucide: Trash2, emoji: '🗑️' },
   check: { lucide: Check, emoji: '✓' },
   close: { lucide: X, emoji: '✕' },
   smile: { lucide: Smile, emoji: '😊' },
+  palette: { lucide: Palette, emoji: '🎨' },
+  sun: { lucide: Sun, emoji: '☀️' },
+  moon: { lucide: Moon, emoji: '🌙' },
+  monitor: { lucide: Monitor, emoji: '💻' },
+  plus: { lucide: Plus, emoji: '＋' },
+  arrowUpRight: { lucide: ArrowUpRight, emoji: '↗' },
+  arrowDownLeft: { lucide: ArrowDownLeft, emoji: '↙' },
+  swap: { lucide: ArrowLeftRight, emoji: '⇄' },
+  pin: { lucide: Pin, emoji: '📌' },
+  minus: { lucide: Minus, emoji: '─' },
+  copy: { lucide: Copy, emoji: '📋' },
+  crop: { lucide: Crop, emoji: '⬚' },
+  toc: { lucide: ListTree, emoji: '☰' },
+  chevronDown: { lucide: ChevronDown, emoji: '▾' },
+  chevronLeft: { lucide: ChevronLeft, emoji: '‹' },
+  chevronRight: { lucide: ChevronRight, emoji: '›' },
+  skipBack: { lucide: SkipBack, emoji: '⏮' },
+  skipForward: { lucide: SkipForward, emoji: '⏭' },
+  undo: { lucide: RotateCcw, emoji: '↶' },
+  redo: { lucide: RotateCw, emoji: '↷' },
+  zoomIn: { lucide: ZoomIn, emoji: '＋' },
+  zoomOut: { lucide: ZoomOut, emoji: '－' },
+  sparkles: { lucide: Sparkles, emoji: '✨' },
+  inbox: { lucide: Inbox, emoji: '📥' },
+  fileText: { lucide: FileText, emoji: '📄' },
+  clock: { lucide: Clock, emoji: '⏳' },
+  hand: { lucide: Hand, emoji: '✋' },
+  boxSelect: { lucide: SquareDashedMousePointer, emoji: '⬚' },
+  cpu: { lucide: Cpu, emoji: '🤖' },
+  bell: { lucide: Bell, emoji: '🔔' },
+  calendar: { lucide: Calendar, emoji: '📅' },
+  gitMerge: { lucide: GitMerge, emoji: '⑂' },
+  listOrdered: { lucide: ListOrdered, emoji: '≣' },
+  star: { lucide: Star, emoji: '★' },
+  helpCircle: { lucide: HelpCircle, emoji: '?' },
+  arrowUpDown: { lucide: ArrowUpDown, emoji: '⇅' },
+  grip: { lucide: GripVertical, emoji: '⋮⋮' },
+  sliders: { lucide: SlidersHorizontal, emoji: '⚙' },
+  tag: { lucide: Tag, emoji: '🏷️' },
+  checkSquare: { lucide: CheckSquare, emoji: '☑️' },
+  layout: { lucide: LayoutTemplate, emoji: '▤' },
+  eye: { lucide: Eye, emoji: '👁' },
+  eyeOff: { lucide: EyeOff, emoji: '🚫' },
+  chevronUp: { lucide: ChevronUp, emoji: '▴' },
+  languages: { lucide: Languages, emoji: '译' },
+  type: { lucide: Type, emoji: 'Aa' },
+  columns: { lucide: Columns2, emoji: '▥' },
+  timer: { lucide: Timer, emoji: '⏱' },
+  target: { lucide: Target, emoji: '🎯' },
+  bookMarked: { lucide: BookMarked, emoji: '🔖' },
+  messageSquare: { lucide: MessageSquare, emoji: '💬' },
 }
 
 export interface RsIconProps {
@@ -101,14 +256,11 @@ export interface RsIconProps {
   style?: React.CSSProperties
 }
 
-/**
- * Pure dual-mode icon renderer (`'lucide'` default, `'emoji'` optional).
- */
 export function RsIcon({
   name,
   mode = 'lucide',
   size = 15,
-  strokeWidth = 1.85,
+  strokeWidth = 1.75,
   style,
 }: RsIconProps) {
   const entry = ICON_REGISTRY[name] ?? ICON_REGISTRY.highlights
@@ -121,7 +273,7 @@ export function RsIcon({
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
-          fontSize: Math.max(12, Math.round(size * 0.95)),
+          fontSize: Math.max(12, Math.round(size * 0.92)),
           lineHeight: 1,
           flexShrink: 0,
           ...style,
@@ -142,7 +294,7 @@ export function RsIcon({
         justifyContent: 'center',
         lineHeight: 1,
         flexShrink: 0,
-        verticalAlign: '-0.15em',
+        verticalAlign: '-0.12em',
         ...style,
       }}
     >
@@ -151,19 +303,16 @@ export function RsIcon({
   )
 }
 
-/**
- * Reactive icon bound directly to `uiStore.iconStyle` so switching between
- * Lucide and Emoji in Settings updates every view in 0ms without prop drilling.
- */
 export function SpaceIcon({
   uiStore,
   name,
   size = 15,
-  strokeWidth = 1.85,
+  strokeWidth = 1.75,
   style,
 }: Omit<RsIconProps, 'mode'> & { uiStore: ReadingSpaceUiStore }) {
   const iconStyle = useSyncExternalStore(
     uiStore.subscribe,
+    () => uiStore.getSnapshot().iconStyle,
     () => uiStore.getSnapshot().iconStyle,
   )
   return (
@@ -174,5 +323,45 @@ export function SpaceIcon({
       strokeWidth={strokeWidth}
       style={style}
     />
+  )
+}
+
+/**
+ * Renders button icon + text according to the user's global `buttonDisplayMode`:
+ * - `'both'`: Icon + Label
+ * - `'icon'`: Icon only (falls back to label if no icon supplied)
+ * - `'text'`: Label only (falls back to icon if no label supplied)
+ */
+export function RsBtnLabel({
+  mode = 'both',
+  iconStyle = 'lucide',
+  icon,
+  label,
+  size = 12,
+  iconPosition = 'left',
+}: {
+  mode?: ButtonDisplayMode
+  iconStyle?: IconStyle
+  icon?: RsIconName
+  label?: string
+  size?: number
+  iconPosition?: 'left' | 'right'
+}) {
+  const showIcon = Boolean(icon) && (mode !== 'text' || !label)
+  const showLabel = Boolean(label) && (mode !== 'icon' || !icon)
+
+  if (iconPosition === 'right') {
+    return (
+      <>
+        {showLabel && <span>{label}</span>}
+        {showIcon && icon && <RsIcon name={icon} mode={iconStyle} size={size} />}
+      </>
+    )
+  }
+  return (
+    <>
+      {showIcon && icon && <RsIcon name={icon} mode={iconStyle} size={size} />}
+      {showLabel && <span>{label}</span>}
+    </>
   )
 }

@@ -1,13 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="rs-grad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="55%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#8B5CF6"/>
-    </linearGradient>
-  </defs>
-  <rect x="6" y="6" width="52" height="52" rx="14" fill="url(#rs-grad)"/>
-  <path d="M19 21.5C19 19.567 20.567 18 22.5 18H30C31.657 18 33 19.343 33 21V44.5C33 43.119 31.881 42 30.5 42H22.5C20.567 42 19 40.433 19 38.5V21.5Z" fill="white" fill-opacity="0.95"/>
-  <path d="M45 21.5C45 19.567 43.433 18 41.5 18H34C32.343 18 31 19.343 31 21V44.5C31 43.119 32.119 42 33.5 42H41.5C43.433 42 45 40.433 45 38.5V21.5Z" fill="white" fill-opacity="0.78"/>
-  <path d="M47 13L48.6 17.4L53 19L48.6 20.6L47 25L45.4 20.6L41 19L45.4 17.4L47 13Z" fill="#FDE047"/>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="#1C1917"/>
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M21.5 17.5H34.0C39.4 17.5 42.8 20.6 42.8 25.9C42.8 29.8 40.5 32.6 36.9 33.7L43.2 46.5H37.0L31.5 34.5H27.1V46.5H21.5V17.5ZM27.1 22.3V29.5H33.4C35.8 29.5 37.2 28.2 37.2 25.9C37.2 23.6 35.8 22.3 33.4 22.3H27.1Z"
+    fill="#FAF9F6"
+  />
 </svg>

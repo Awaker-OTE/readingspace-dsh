@@ -1,0 +1,827 @@
+import { execFile } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { EdgeCompanionStatus, EdgeCompanionVoiceInfo } from '../core/types.ts'
+import { BUILTIN_EDGE_VOICES } from './tts-service.ts'
+
+interface CompanionClient {
+  id: string
+  res: ServerResponse
+  isEdgeBrowser: boolean
+}
+
+interface PendingUtterance {
+  utteranceId: string
+  resolve: (res: { spoken: boolean }) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+function renderEdgeCompanionHtml(token: string): string {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReadingSpace · Edge TTS 语音服务</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #FAF9F6;
+      --card: #FFFFFF;
+      --ink-1: #1C1917;
+      --ink-2: #57534E;
+      --ink-3: #78716C;
+      --border: rgba(28, 25, 23, 0.11);
+      --accent: #0F766E;
+      --accent-soft: rgba(15, 118, 110, 0.10);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.10);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141413;
+        --card: #1E1E1C;
+        --ink-1: #F5F5F4;
+        --ink-2: #D6D3D1;
+        --ink-3: #A8A29E;
+        --border: rgba(245, 245, 244, 0.12);
+        --accent: #2DD4BF;
+        --accent-soft: rgba(45, 212, 191, 0.13);
+        --warn: #FBBF24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink-1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 26px 28px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+      width: fit-content;
+    }
+    .badge.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    p {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--ink-2);
+    }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+    @media (prefers-color-scheme: dark) {
+      .btn-primary { color: #0F172A; }
+    }
+    .btn-secondary {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--ink-1);
+    }
+    .live-box {
+      padding: 13px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--ink-2);
+      min-height: 64px;
+      white-space: pre-wrap;
+    }
+    .voice-meta {
+      font-size: 12px;
+      color: var(--ink-3);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="statusBadge" class="badge warn"><span class="dot"></span><span id="statusText">等待点击激活语音授权</span></div>
+    <h1>ReadingSpace · Edge TTS 语音服务</h1>
+    <p id="browserHint">
+      保持此 Microsoft Edge 标签页在后台打开（可最小化窗口），DeepSeek Harness 即可直接调用本机 Edge TTS 原版 <strong>晓晓 / 云希 Online (Natural)</strong> 语音，免配置密钥、歌词逐句同步。
+    </p>
+    <div class="btn-row">
+      <button id="activateBtn" class="btn-primary" type="button">点击激活 Edge TTS 语音</button>
+      <button id="stopBtn" class="btn-secondary" type="button" style="display:none">停止当前朗读</button>
+    </div>
+    <div class="live-box" id="liveBox">点击上方按钮完成一次浏览器语音授权后，即可切回 DeepSeek Harness 开始音频朗读。</div>
+    <div class="voice-meta">
+      <span id="voiceCount">正在检测当前浏览器内置 Edge TTS 音色…</span>
+      <span>仅限本机 127.0.0.1 安全回环通信</span>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      const TOKEN = ${JSON.stringify(token)};
+      const isEdge = /Edg\\//i.test(navigator.userAgent || '');
+      const statusBadge = document.getElementById('statusBadge');
+      const statusText = document.getElementById('statusText');
+      const browserHint = document.getElementById('browserHint');
+      const activateBtn = document.getElementById('activateBtn');
+      const stopBtn = document.getElementById('stopBtn');
+      const liveBox = document.getElementById('liveBox');
+      const voiceCount = document.getElementById('voiceCount');
+
+      let activated = false;
+      let audioCtx = null;
+      let currentUtteranceId = null;
+      let safetyTimer = null;
+      let speakDelayTimer = null;
+
+      if (!isEdge) {
+        browserHint.innerHTML = '提示：检测到当前浏览器不是 <strong>Microsoft Edge</strong>。建议复制本页地址在 Microsoft Edge 中打开，以启用微软原版 <code>Online (Natural)</code> 晓晓 / 云希 Edge TTS 音色。';
+      }
+
+      function voicePriorityRank(v) {
+        const name = String(v.name || '');
+        const lang = String(v.lang || '').toLowerCase();
+        let score = 0;
+        if (/online\\s*\\(natural\\)/i.test(name)) score += 1000;
+        if (lang === 'zh-cn') score += 500;
+        else if (lang.startsWith('zh')) score += 150;
+        else if (lang === 'en-us') score += 300;
+        else if (lang.startsWith('en')) score += 200;
+        if (/xiaoxiao/i.test(name)) score += 90;
+        else if (/yunxi/i.test(name)) score += 80;
+        else if (/xiaoyi|yunjian/i.test(name)) score += 70;
+        else if (/jenny|aria/i.test(name)) score += 60;
+        return score;
+      }
+
+      function mapVoicesPayload() {
+        if (!('speechSynthesis' in window)) return [];
+        const raw = window.speechSynthesis.getVoices() || [];
+        const relevant = raw.filter(v => /^(zh|en)/i.test(v.lang || ''));
+        relevant.sort((a, b) => voicePriorityRank(b) - voicePriorityRank(a));
+        const naturalCount = relevant.filter(v => /online\\s*\\(natural\\)/i.test(v.name)).length;
+        voiceCount.textContent = naturalCount > 0
+          ? '已就绪 ' + naturalCount + ' 款微软 Edge TTS 音色（共 ' + relevant.length + ' 款中英音色）'
+          : '已检测到 ' + relevant.length + ' 款系统语音';
+        return relevant.slice(0, 48).map(v => ({
+          id: v.name,
+          name: v.name
+            .replace(/^Microsoft\\s+/i, '')
+            .replace(/\\s+Online\\s*\\(Natural\\)\\s*-\\s*/i, ' · Edge TTS · '),
+          lang: /^zh/i.test(v.lang) ? 'zh' : 'en',
+          gender: /(yunxi|yunjian|yunyang|guy|christopher|eric|ryan)/i.test(v.name) ? 'male' : 'female',
+          natural: /online\\s*\\(natural\\)/i.test(v.name)
+        }));
+      }
+
+      async function reportVoices() {
+        const voices = mapVoicesPayload();
+        try {
+          await fetch('/voices?token=' + encodeURIComponent(TOKEN), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              activated,
+              isEdgeBrowser: isEdge,
+              voices
+            })
+          });
+        } catch (_) {}
+      }
+
+      if ('speechSynthesis' in window) {
+        mapVoicesPayload();
+        window.speechSynthesis.onvoiceschanged = () => {
+          void reportVoices();
+        };
+      }
+
+      function startSilentKeepAlive() {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          if (!audioCtx) audioCtx = new Ctx();
+          if (audioCtx.state === 'suspended') void audioCtx.resume();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          gain.gain.value = 0.00002;
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+        } catch (_) {}
+      }
+
+      function pickBestVoice(text, preferredVoice) {
+        const all = ('speechSynthesis' in window) ? (window.speechSynthesis.getVoices() || []) : [];
+        if (!all.length) return null;
+
+        const hanChars = (text.match(/[\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]/g) || []).length;
+        const latinTokens = (text.match(/[A-Za-z][A-Za-z0-9+#./-]*/g) || []);
+        const latinChars = latinTokens.reduce((s, t) => s + t.length, 0);
+        const pureEnglishSentence = hanChars === 0 && latinChars >= 6;
+
+        const pref = String(preferredVoice || 'Xiaoxiao').toLowerCase();
+        const shortToken = pref
+          .replace(/^microsoft\\s+/i, '')
+          .replace(/^zh-cn-|^zh-tw-|^zh-hk-|^en-us-|^en-gb-/i, '')
+          .replace(/neural$/i, '')
+          .split(/[\\s·(-]/)[0]
+          .trim();
+
+        if (!pureEnglishSentence) {
+          const exact = all.find(v => v.name === preferredVoice || v.voiceURI === preferredVoice);
+          if (exact) return exact;
+        }
+
+        const targetLangPrefix = pureEnglishSentence ? 'en' : (hanChars > 0 ? 'zh' : (pref.startsWith('en') ? 'en' : 'zh'));
+        const pool = all.filter(v => (v.lang || '').toLowerCase().startsWith(targetLangPrefix));
+        const candidates = pool.length ? pool : all;
+
+        const score = (v) => {
+          const n = (v.name + ' ' + v.voiceURI).toLowerCase();
+          const lang = (v.lang || '').toLowerCase();
+          let s = 0;
+          if (/online\\s*\\(natural\\)/.test(n)) s += 300;
+          if (!pureEnglishSentence && shortToken && n.includes(shortToken)) s += 180;
+          if (targetLangPrefix === 'zh' && lang === 'zh-cn') s += 120;
+          if (targetLangPrefix === 'en' && lang === 'en-us') s += 90;
+          if (pureEnglishSentence && (n.includes('jenny') || n.includes('aria') || n.includes('guy'))) s += 80;
+          if (!pureEnglishSentence && (n.includes('xiaoxiao') || n.includes('yunxi'))) s += 70;
+          return s;
+        };
+        candidates.sort((a, b) => score(b) - score(a));
+        return candidates[0] || null;
+      }
+
+      async function postCallback(utteranceId, status, error) {
+        if (!utteranceId) return;
+        try {
+          await fetch('/callback?token=' + encodeURIComponent(TOKEN), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ utteranceId, status, error })
+          });
+        } catch (_) {}
+      }
+
+      function dispatchUtteranceNow(cmd) {
+        currentUtteranceId = cmd.utteranceId;
+        try {
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+        } catch (_) {}
+
+        const utter = new SpeechSynthesisUtterance(cmd.text);
+        const chosen = pickBestVoice(cmd.text, cmd.voice);
+        if (chosen) {
+          utter.voice = chosen;
+          utter.lang = chosen.lang || 'zh-CN';
+        } else {
+          utter.lang = /[\\u4e00-\\u9fa5]/.test(cmd.text) ? 'zh-CN' : 'en-US';
+        }
+        utter.rate = Math.max(0.5, Math.min(2.2, Number(cmd.rate) || 1.0));
+        utter.volume = 1.0;
+
+        liveBox.textContent = '正在播报' + (chosen ? '（' + chosen.name.replace(/^Microsoft\\s+/i, '').split(' - ')[0] + '）' : '') + '：\\n“' + cmd.text + '”';
+        stopBtn.style.display = 'inline-block';
+
+        let settled = false;
+        const finish = (status, errMsg) => {
+          if (settled) return;
+          settled = true;
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
+          if (currentUtteranceId === cmd.utteranceId) {
+            currentUtteranceId = null;
+            stopBtn.style.display = 'none';
+          }
+          void postCallback(cmd.utteranceId, status, errMsg);
+        };
+
+        utter.onend = () => finish('ended');
+        utter.onerror = (ev) => {
+          if (ev && (ev.error === 'interrupted' || ev.error === 'canceled')) {
+            finish('ended');
+          } else {
+            finish('error', (ev && ev.error) || 'speechSynthesis error');
+          }
+        };
+
+        safetyTimer = setTimeout(() => finish('ended'), Math.max(15000, cmd.text.length * 450));
+        window.speechSynthesis.speak(utter);
+      }
+
+      function handleSpeakCommand(cmd) {
+        if (!('speechSynthesis' in window)) {
+          void postCallback(cmd.utteranceId, 'error', '当前浏览器不支持 speechSynthesis');
+          return;
+        }
+        if (safetyTimer) {
+          clearTimeout(safetyTimer);
+          safetyTimer = null;
+        }
+        if (speakDelayTimer) {
+          clearTimeout(speakDelayTimer);
+          speakDelayTimer = null;
+        }
+        if (audioCtx && audioCtx.state === 'suspended') {
+          try { void audioCtx.resume(); } catch (_) {}
+        }
+
+        // Chromium workaround: only call cancel() if currently speaking/pending, then wait 45ms before speak()
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          try { window.speechSynthesis.cancel(); } catch (_) {}
+          speakDelayTimer = setTimeout(() => {
+            speakDelayTimer = null;
+            dispatchUtteranceNow(cmd);
+          }, 45);
+        } else {
+          dispatchUtteranceNow(cmd);
+        }
+      }
+
+      function connectSse() {
+        const es = new EventSource('/events?token=' + encodeURIComponent(TOKEN) + '&edge=' + (isEdge ? '1' : '0'));
+        es.addEventListener('speak', (ev) => {
+          try {
+            const data = JSON.parse(ev.data);
+            handleSpeakCommand(data);
+          } catch (_) {}
+        });
+        es.addEventListener('stop', () => {
+          if (safetyTimer) {
+            clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
+          if (speakDelayTimer) {
+            clearTimeout(speakDelayTimer);
+            speakDelayTimer = null;
+          }
+          currentUtteranceId = null;
+          stopBtn.style.display = 'none';
+          try { window.speechSynthesis.cancel(); } catch (_) {}
+          liveBox.textContent = '已暂停朗读，等待下一句播报指令…';
+        });
+        es.onopen = () => {
+          void reportVoices();
+        };
+      }
+
+      activateBtn.addEventListener('click', () => {
+        activated = true;
+        startSilentKeepAlive();
+        if ('speechSynthesis' in window) {
+          try {
+            if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+            window.speechSynthesis.cancel();
+            setTimeout(() => {
+              const warm = new SpeechSynthesisUtterance('Edge 语音已连接');
+              const v = pickBestVoice('Edge 语音已连接', 'Xiaoxiao');
+              if (v) warm.voice = v;
+              warm.volume = 0.9;
+              warm.rate = 1.1;
+              window.speechSynthesis.speak(warm);
+            }, 40);
+          } catch (_) {}
+        }
+        statusBadge.className = 'badge';
+        statusText.textContent = isEdge
+          ? '已连接 · Microsoft Edge TTS 在线'
+          : '已连接 · 当前浏览器语音服务在线';
+        activateBtn.textContent = '已激活 Edge TTS（请保持此标签页开启）';
+        liveBox.textContent = 'Edge TTS 语音服务已就绪！现在切回 DeepSeek Harness 点击「朗读」或「试听音色」，将直接通过此页面清晰播报。';
+        void reportVoices();
+      });
+
+      stopBtn.addEventListener('click', () => {
+        const id = currentUtteranceId;
+        currentUtteranceId = null;
+        stopBtn.style.display = 'none';
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+        if (id) void postCallback(id, 'ended');
+      });
+
+      connectSse();
+      void reportVoices();
+    })();
+  </script>
+</body>
+</html>`
+}
+
+function readSmallBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<Record<string, unknown>> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > maxBytes) {
+        rejectPromise(new Error('Payload too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim()
+      if (!raw) {
+        resolvePromise({})
+        return
+      }
+      try {
+        const parsed = JSON.parse(raw)
+        resolvePromise(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {})
+      } catch {
+        resolvePromise({})
+      }
+    })
+    req.on('error', rejectPromise)
+  })
+}
+
+export class EdgeVoiceCompanionHub {
+  private server: Server | null = null
+  private port = 0
+  private readonly token = randomBytes(16).toString('hex')
+  private readonly clients = new Map<string, CompanionClient>()
+  private activated = false
+  private isEdgeBrowser = false
+  private reportedVoices: EdgeCompanionVoiceInfo[] = []
+  private pending: PendingUtterance | null = null
+
+  async ensureServer(): Promise<string> {
+    if (this.server && this.port > 0) {
+      return this.getCompanionUrl()
+    }
+    const srv = createServer((req, res) => {
+      void this.handleRequest(req, res)
+    })
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      srv.once('error', rejectPromise)
+      srv.listen(0, '127.0.0.1', () => {
+        srv.off('error', rejectPromise)
+        resolvePromise()
+      })
+    })
+    const addr = srv.address() as AddressInfo | null
+    this.port = addr?.port ?? 0
+    this.server = srv
+    return this.getCompanionUrl()
+  }
+
+  getCompanionUrl(): string {
+    if (!this.server || this.port <= 0) return ''
+    return `http://127.0.0.1:${this.port}/companion?token=${this.token}`
+  }
+
+  getStatus(): EdgeCompanionStatus {
+    const defaultVoices: EdgeCompanionVoiceInfo[] = BUILTIN_EDGE_VOICES.map((v) => ({
+      id: v.id,
+      name: v.name,
+      lang: v.lang,
+      gender: v.gender,
+      natural: true,
+    }))
+    return {
+      running: Boolean(this.server && this.port > 0),
+      companionUrl: this.getCompanionUrl(),
+      connectedClients: this.clients.size,
+      activated: this.activated && this.clients.size > 0,
+      isEdgeBrowser: this.isEdgeBrowser && this.clients.size > 0,
+      voices: this.reportedVoices.length > 0 ? this.reportedVoices : defaultVoices,
+    }
+  }
+
+  isReadyToSpeak(): boolean {
+    return this.activated && this.clients.size > 0
+  }
+
+  async openInMicrosoftEdge(): Promise<{
+    opened: boolean
+    companionUrl: string
+    status: EdgeCompanionStatus
+    message: string
+  }> {
+    const companionUrl = await this.ensureServer()
+    const platform = process.platform
+
+    const launchCmd = (): Promise<boolean> =>
+      new Promise((resolvePromise) => {
+        if (platform === 'darwin') {
+          execFile('open', ['-a', 'Microsoft Edge', companionUrl], (err) => {
+            resolvePromise(!err)
+          })
+        } else if (platform === 'win32') {
+          execFile('cmd', ['/c', 'start', '', 'msedge', companionUrl], (err) => {
+            resolvePromise(!err)
+          })
+        } else {
+          execFile('microsoft-edge', [companionUrl], (err) => {
+            if (!err) {
+              resolvePromise(true)
+              return
+            }
+            execFile('microsoft-edge-stable', [companionUrl], (err2) => {
+              resolvePromise(!err2)
+            })
+          })
+        }
+      })
+
+    const opened = await launchCmd()
+    return {
+      opened,
+      companionUrl,
+      status: this.getStatus(),
+      message: opened
+        ? '已在 Microsoft Edge 打开语音服务页，请在页面中点击一次「激活 Edge TTS 语音」即可畅听晓晓/云希音色'
+        : '未能自动打开 Microsoft Edge（请确认已安装 Edge，或点击「复制服务地址」粘贴至 Edge 打开）',
+    }
+  }
+
+  async speakSentence(
+    options: { text: string; voice?: string; rate?: number },
+    signal?: AbortSignal,
+  ): Promise<{ spoken: boolean }> {
+    const cleanText = options.text.replace(/\s+/g, ' ').trim()
+    if (!cleanText) return { spoken: true }
+    if (!this.isReadyToSpeak()) {
+      throw Object.assign(new Error('本机 Edge TTS 语音服务尚未连接或未点击激活'), {
+        code: 'EDGE_COMPANION_NOT_ACTIVE',
+      })
+    }
+
+    this.cancelPending('interrupted')
+    const utteranceId = randomUUID()
+
+    return new Promise<{ spoken: boolean }>((resolvePromise, rejectPromise) => {
+      const onAbort = () => {
+        if (this.pending?.utteranceId === utteranceId) {
+          this.pending = null
+          this.broadcastEvent('stop', {})
+        }
+        clearTimeout(timer)
+        rejectPromise(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+
+      if (signal?.aborted) {
+        onAbort()
+        return
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+
+      const timeoutMs = Math.max(18_000, cleanText.length * 500)
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        if (this.pending?.utteranceId === utteranceId) {
+          this.pending = null
+        }
+        resolvePromise({ spoken: true })
+      }, timeoutMs)
+
+      this.pending = {
+        utteranceId,
+        timer,
+        resolve: (val) => {
+          signal?.removeEventListener('abort', onAbort)
+          clearTimeout(timer)
+          resolvePromise(val)
+        },
+        reject: (err) => {
+          signal?.removeEventListener('abort', onAbort)
+          clearTimeout(timer)
+          rejectPromise(err)
+        },
+      }
+
+      this.broadcastEvent('speak', {
+        utteranceId,
+        text: cleanText,
+        voice: options.voice || 'zh-CN-XiaoxiaoNeural',
+        rate: options.rate ?? 1.0,
+      })
+    })
+  }
+
+  stopSpeaking(): void {
+    this.cancelPending('stopped')
+    this.broadcastEvent('stop', {})
+  }
+
+  async stop(): Promise<void> {
+    this.cancelPending('shutdown')
+    for (const c of this.clients.values()) {
+      try {
+        c.res.end()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.clients.clear()
+    this.activated = false
+    const srv = this.server
+    this.server = null
+    this.port = 0
+    if (!srv) return
+    await new Promise<void>((r) => {
+      try {
+        srv.close(() => r())
+      } catch {
+        r()
+      }
+    })
+  }
+
+  private cancelPending(reason: string): void {
+    if (!this.pending) return
+    const cur = this.pending
+    this.pending = null
+    clearTimeout(cur.timer)
+    if (reason === 'interrupted' || reason === 'stopped') {
+      cur.resolve({ spoken: false })
+    } else {
+      cur.reject(new Error(`Edge TTS utterance cancelled: ${reason}`))
+    }
+  }
+
+  private broadcastEvent(event: string, data: unknown): void {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const [id, client] of this.clients.entries()) {
+      if (client.res.writableEnded || client.res.destroyed) {
+        this.clients.delete(id)
+        continue
+      }
+      try {
+        client.res.write(payload)
+      } catch {
+        this.clients.delete(id)
+      }
+    }
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url || '/', `http://127.0.0.1:${this.port || 80}`)
+    const queryToken = url.searchParams.get('token') || req.headers['x-rs-companion-token'] || ''
+    if (queryToken !== this.token) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('Forbidden: invalid token')
+      return
+    }
+
+    if (req.method === 'GET' && url.pathname === '/companion') {
+      const html = renderEdgeCompanionHtml(this.token)
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      })
+      res.end(html)
+      return
+    }
+
+    if (req.method === 'GET' && url.pathname === '/events') {
+      const clientId = randomUUID()
+      const isEdge = url.searchParams.get('edge') === '1' || /Edg\//i.test(String(req.headers['user-agent'] || ''))
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+      })
+      res.write(`event: connected\ndata: ${JSON.stringify({ clientId })}\n\n`)
+      this.clients.set(clientId, { id: clientId, res, isEdgeBrowser: isEdge })
+      if (isEdge) this.isEdgeBrowser = true
+
+      req.on('close', () => {
+        this.clients.delete(clientId)
+        if (this.clients.size === 0) {
+          this.activated = false
+          this.isEdgeBrowser = false
+          this.cancelPending('client_disconnected')
+        } else {
+          this.isEdgeBrowser = Array.from(this.clients.values()).some((c) => c.isEdgeBrowser)
+        }
+      })
+      return
+    }
+
+    if (req.method === 'POST' && url.pathname === '/voices') {
+      const body = await readSmallBody(req)
+      if (typeof body.activated === 'boolean') {
+        this.activated = body.activated
+      }
+      if (typeof body.isEdgeBrowser === 'boolean') {
+        this.isEdgeBrowser = body.isEdgeBrowser
+      }
+      if (Array.isArray(body.voices) && body.voices.length > 0) {
+        const parsed: EdgeCompanionVoiceInfo[] = []
+        for (const item of body.voices) {
+          if (!item || typeof item !== 'object') continue
+          const r = item as Record<string, unknown>
+          const id = String(r.id || '').trim()
+          const name = String(r.name || id).trim()
+          if (!id) continue
+          parsed.push({
+            id,
+            name,
+            lang: r.lang === 'en' ? 'en' : 'zh',
+            gender: r.gender === 'male' ? 'male' : 'female',
+            natural: Boolean(r.natural),
+          })
+        }
+        if (parsed.length > 0) {
+          this.reportedVoices = parsed
+        }
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+
+    if (req.method === 'POST' && url.pathname === '/callback') {
+      const body = await readSmallBody(req)
+      const utteranceId = String(body.utteranceId || '')
+      const status = String(body.status || 'ended')
+      if (this.pending && this.pending.utteranceId === utteranceId) {
+        const cur = this.pending
+        this.pending = null
+        if (status === 'error') {
+          cur.reject(new Error(String(body.error || 'Edge TTS speech error')))
+        } else {
+          cur.resolve({ spoken: true })
+        }
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: true }))
+      return
+    }
+
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ ok: false, error: 'Not found' }))
+  }
+}

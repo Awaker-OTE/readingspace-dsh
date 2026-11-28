@@ -1,15 +1,341 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
+  type AiPromptsConfig,
+  type BuiltinHighlightColor,
+  type ButtonDisplayMode,
+  type ColorLabelsConfig,
+  type DshModelRoute,
+  type HighlightColor,
+  type HighlightPaletteItem,
   type IconStyle,
   type IntegrationsConfig,
+  type MindCardStyle,
+  type QuickQueryTemplate,
   type ReadingSpacePluginConfig,
+  type RsColorMode,
+  type RsThemeId,
+  type SpaceId,
+  type ToolbarId,
+  type TtsCloudPresetId,
+  type TtsEngineConfig,
 } from '../core/types.ts'
 import { ReadingSpaceVaultStore } from '../core/vault-store.ts'
+
+const VALID_THEMES = new Set<RsThemeId>(['editorial-ink', 'linear-slate', 'warm-craft', 'violet-ink'])
+const VALID_COLOR_MODES = new Set<RsColorMode>(['auto', 'light', 'dark'])
+const VALID_BUTTON_MODES = new Set<ButtonDisplayMode>(['both', 'icon', 'text'])
+const VALID_TTS_PRESETS = new Set<TtsCloudPresetId>(['azure', 'openai', 'dashscope', 'siliconflow', 'custom'])
+
+export const DEFAULT_NAV_TAB_ORDER: SpaceId[] = [
+  'home',
+  'archive',
+  'reader',
+  'highlights',
+  'synapse',
+  'mind',
+  'audio',
+  'data',
+  'settings',
+]
+const VALID_SPACES = new Set<SpaceId>(DEFAULT_NAV_TAB_ORDER)
+const VALID_MIND_CARD_STYLES = new Set<MindCardStyle>([
+  'classic',
+  'minimal-underline',
+  'filled-pill',
+  'crisp-outline',
+  'compact',
+])
+const VALID_TOOLBAR_IDS = new Set<ToolbarId>([
+  'workbench-header',
+  'selection-toolbar',
+  'reader-toolbar',
+  'reader-card-toolbar',
+  'mindmap-toolbar',
+  'synapse-toolbar',
+])
+
+export function normalizeNavTabOrder(raw: unknown): SpaceId[] {
+  const out: SpaceId[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && VALID_SPACES.has(item as SpaceId) && !out.includes(item as SpaceId)) {
+        out.push(item as SpaceId)
+      }
+    }
+  }
+  for (const s of DEFAULT_NAV_TAB_ORDER) {
+    if (!out.includes(s)) out.push(s)
+  }
+  return out
+}
+
+export function normalizeHiddenNavTabs(raw: unknown): SpaceId[] {
+  if (!Array.isArray(raw)) return []
+  const out: SpaceId[] = []
+  for (const item of raw) {
+    if (
+      typeof item === 'string' &&
+      item !== 'settings' &&
+      VALID_SPACES.has(item as SpaceId) &&
+      !out.includes(item as SpaceId)
+    ) {
+      out.push(item as SpaceId)
+    }
+  }
+  return out
+}
+
+export function normalizeToolbarHiddenItems(raw: unknown): Partial<Record<ToolbarId, string[]>> {
+  if (!raw || typeof raw !== 'object') return {}
+  const src = raw as Record<string, unknown>
+  const out: Partial<Record<ToolbarId, string[]>> = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (!VALID_TOOLBAR_IDS.has(k as ToolbarId) || !Array.isArray(v)) continue
+    const items = Array.from(
+      new Set(v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())),
+    )
+    if (items.length > 0) {
+      out[k as ToolbarId] = items
+    }
+  }
+  return out
+}
+
+export function normalizeMindCardStyle(raw: unknown): MindCardStyle {
+  return typeof raw === 'string' && VALID_MIND_CARD_STYLES.has(raw as MindCardStyle)
+    ? (raw as MindCardStyle)
+    : 'classic'
+}
+
+export const DEFAULT_COLOR_LABELS: ColorLabelsConfig = {
+  yellow: '核心命题',
+  green: '关键论据',
+  purple: '存疑思辨',
+  blue: '概念方法',
+  red: '重点警示',
+}
+
+const BUILTIN_PALETTE_HEX: Record<BuiltinHighlightColor, string> = {
+  yellow: '#CA8A04',
+  green: '#16A34A',
+  purple: '#7C3AED',
+  blue: '#2563EB',
+  red: '#DC2626',
+}
+
+export function normalizeHighlightPalette(
+  rawPalette: unknown,
+  labels: ColorLabelsConfig = DEFAULT_COLOR_LABELS,
+): HighlightPaletteItem[] {
+  const baseIds: BuiltinHighlightColor[] = ['yellow', 'green', 'purple', 'blue', 'red']
+  const rawList = Array.isArray(rawPalette) ? rawPalette : []
+  const out: HighlightPaletteItem[] = []
+
+  for (const id of baseIds) {
+    const hit = rawList.find((x) => x && typeof x === 'object' && (x as { id?: string }).id === id) as
+      | Partial<HighlightPaletteItem>
+      | undefined
+    const label =
+      (typeof hit?.label === 'string' && hit.label.trim() ? hit.label.trim().slice(0, 14) : '') ||
+      labels[id] ||
+      DEFAULT_COLOR_LABELS[id]
+    out.push({
+      id,
+      label,
+      hex: BUILTIN_PALETTE_HEX[id],
+      builtin: true,
+    })
+  }
+
+  for (const rawItem of rawList) {
+    if (!rawItem || typeof rawItem !== 'object') continue
+    const item = rawItem as Partial<HighlightPaletteItem>
+    if (typeof item.id === 'string' && (baseIds as string[]).includes(item.id)) continue
+    const idMatch = typeof item.id === 'string' ? item.id.trim().toLowerCase().match(/^c-(#[0-9a-f]{6})$/) : null
+    const hexMatch =
+      typeof item.hex === 'string' && /^#[0-9a-f]{6}$/i.test(item.hex.trim())
+        ? item.hex.trim().toLowerCase()
+        : null
+    const hex = idMatch ? idMatch[1] : hexMatch
+    if (!hex) continue
+    const id = `c-${hex}` as HighlightColor
+    if (out.some((p) => p.id === id)) continue
+    out.push({
+      id,
+      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 14) : '自定义标注',
+      hex,
+      builtin: false,
+    })
+    if (out.length >= 12) break
+  }
+  return out
+}
+
+/**
+ * Built-in Prompt Micro-Templates ported from Obsidian ReadingSpace (`smart-insight` & `aiDictionarySettings`),
+ * ready to run out-of-the-box on DeepSeek Harness (`fast-llm` or `dsh-agent`).
+ */
+export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = [
+  {
+    id: 'quick-explain',
+    label: '快速解释',
+    shortLabel: '快解',
+    icon: 'lightbulb',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    prompt: `你是一名严谨的中文写作与知识讲解助手。请对【选中文字】做“10 秒快速解释”，输出言简意赅、信息密度高，不要空话。
+
+工作规则：
+1) 先判断【选中文字】更像“术语/概念”还是“句子/观点”：若为术语以名词解释为主；若为句子以核心主张与逻辑为主。
+2) 严格遵循以下四行 Markdown 列表（缺项写“无”）：
+- **总结**：<不超过 30 字的一句话点破>
+- **解释**：<2-3 句，给出在当前语境中的直观含义与作用>
+- **要点**：<2-3 条关键递进或隐含前提>
+- **例子**：<1 个贴合上下文的具象类比或示例>
+
+【书名/来源】{bookTitle} ({location})
+【选中文字】
+{selectedText}
+
+【邻近上下文】
+{context}`,
+  },
+  {
+    id: 'quick-translate',
+    label: '快捷翻译',
+    shortLabel: '快译',
+    icon: 'globe',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    prompt: `你是一个专业的学术与出版级双语翻译助手。请按规则翻译【选中文字】：
+1) 英文默认译为地道流畅的中文；中文默认译为自然精准的英文。
+2) 若输入是单个英文单词、复合词或短语：仅输出音标 + 1-3 条最贴合当前上下文的中文释义（按常用度排序）。
+3) 若输入来自 PDF/EPUB 出现断行连字符或疑似粘连词（如 Massmarket），先自动还原（mass market）再给出准确译文。
+4) 直接输出译文结果，不要复述原文，不要输出多余寒暄。
+
+【邻近语境参考】{context}
+【选中文字】
+{selectedText}`,
+  },
+  {
+    id: 'word-detail',
+    label: '单词详解',
+    shortLabel: '词典',
+    icon: 'reader',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    prompt: `请作为深度英汉词典助手，结合上下文解析词汇/短语「{selectedText}」（若为中文概念则给出英文对译术语与学术溯源）：
+- **核心释义**：标注词性，按常用度分组列出义项（高亮本句命中的义项）
+- **词源与构词**：50 字内说明词根词缀或演变脉络
+- **高频搭配**：列出 3-4 个典型短语搭配及简译
+- **近反义辨析**：列出 2-3 个近义词并一句话点出微妙差异
+
+【所在原句/上下文】{context}`,
+  },
+  {
+    id: 'syntax-tree',
+    label: '句法拆解',
+    shortLabel: '句法',
+    icon: 'mind',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    prompt: `请对下面的长难句进行精炼中文直译与句法成分拆解，并使用纵向对齐的 ASCII 树形图呈现主干与修饰链：
+1) 先给出一句地道流畅的参考译文。
+2) 用代码块输出 ASCII 句法树（使用 ├─、└─、│ 标注【主/谓/宾/定语从句/状语/插入语】及修饰指向）。
+3) 提炼 1-2 个值得积累的句式或固定搭配。
+
+【目标句子】
+{selectedText}`,
+  },
+  {
+    id: 'knowledge-link',
+    label: '全库关联',
+    shortLabel: '关联',
+    icon: 'puzzle',
+    engine: 'dsh-agent',
+    builtin: true,
+    enabled: true,
+    prompt: `请先调用 rs_search_knowledge 工具检索我 ReadingSpace 知识库中与以下选段相关的历史高亮卡片、闪念速记或思维导图节点（必要时也可调用 rs_read_document 查看本书《{bookTitle}》上下文），然后给出：
+1) **跨书/跨卡片呼应**：这段话与我过去积累的哪些观点形成印证、补充或张力冲突？
+2) **延伸追问**：提出 1-2 个值得进一步探究或加入思维导图的核心问题。
+
+【当前来源】《{bookTitle}》({location})
+【选中原句】
+{selectedText}
+【上下文】
+{context}`,
+  },
+]
+
+export const DEFAULT_AI_PROMPTS: AiPromptsConfig = {
+  mindMapAutoGenPrompt: `请根据以下《{bookTitle}》{scopeLabel}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。
+
+生成规则：
+1) 顺序与原文章节/段落逻辑一致，包含 5 至 9 个一级分支，每个一级分支包含 2 至 5 个二级子节点（必要时可含第三层）。
+2) 每个节点的 text 凝练有力（不超过 18 字），note 提供一句高信息密度补充说明或核心证据（不超过 48 字）。
+3) 只输出合法 JSON 对象本身，不要输出多余说明文字。
+
+【原文内容】：
+{sourceText}`,
+  reviewQuizPrompt:
+    '请围绕这张旧摘录卡片向我提出 2 个苏格拉底式思考问题，检验我是否真正内化。',
+  mindMapCollabPrompt:
+    '请审阅我的这张知识导图，指出逻辑盲点或可以用 rs_upsert_mindmap 帮我扩充深化分支。',
+  quoteFollowUpPrefix: '追问：',
+}
+
+export const DEFAULT_TTS_CONFIG: TtsEngineConfig = {
+  provider: 'edge',
+  edgeVoice: 'zh-CN-XiaoxiaoNeural',
+  httpsPreset: 'azure',
+  httpsEndpoint: 'https://eastasia.tts.speech.microsoft.com/cognitiveservices/v1',
+  httpsApiKey: '',
+  httpsModel: 'azure-neural-24khz',
+  httpsVoice: 'zh-CN-XiaoxiaoNeural',
+}
+
+export function normalizeRsTheme(v: unknown): RsThemeId {
+  return typeof v === 'string' && VALID_THEMES.has(v as RsThemeId) ? (v as RsThemeId) : 'editorial-ink'
+}
+
+export function normalizeRsColorMode(v: unknown): RsColorMode {
+  return typeof v === 'string' && VALID_COLOR_MODES.has(v as RsColorMode) ? (v as RsColorMode) : 'auto'
+}
+
+export function normalizeButtonDisplayMode(v: unknown): ButtonDisplayMode {
+  return typeof v === 'string' && VALID_BUTTON_MODES.has(v as ButtonDisplayMode)
+    ? (v as ButtonDisplayMode)
+    : 'both'
+}
+
+export function normalizeColorLabels(v: unknown, base: ColorLabelsConfig = DEFAULT_COLOR_LABELS): ColorLabelsConfig {
+  const out: ColorLabelsConfig = { ...base }
+  if (!v || typeof v !== 'object') return out
+  const src = v as Record<string, unknown>
+  for (const c of ['yellow', 'green', 'purple', 'blue', 'red'] as BuiltinHighlightColor[]) {
+    if (typeof src[c] === 'string' && src[c].trim()) {
+      out[c] = src[c].trim().slice(0, 14)
+    }
+  }
+  return out
+}
+
+function normalizeModelRoute(v: unknown): DshModelRoute | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  const provider = typeof r.provider === 'string' ? r.provider.trim() : ''
+  const model = typeof r.model === 'string' ? r.model.trim() : ''
+  return provider && model ? { provider, model } : null
+}
 
 export function resolveDshHomeDir(): string {
   const envHome = process.env.DSH_HOME?.trim()
@@ -17,6 +343,10 @@ export function resolveDshHomeDir(): string {
 }
 
 export function getDefaultStandaloneSpacePath(): string {
+  return join(resolveDshHomeDir(), 'readingspace')
+}
+
+export function getLegacyStandaloneSpacePath(): string {
   return join(resolveDshHomeDir(), 'readingspace-space')
 }
 
@@ -41,6 +371,13 @@ export class ReadingSpaceConfigManager {
       webMnBridgeEnabled: false,
       bridgePort: DEFAULT_READING_SPACE_BRIDGE_PORT,
       bridgeToken: `rs-${randomBytes(10).toString('hex')}`,
+      didaEnabled: false,
+      didaServer: 'dida365',
+      didaAccessToken: '',
+      didaProjectId: '',
+      didaAutoSync: false,
+      didaSyncUpdates: true,
+      didaSyncDelete: false,
       ...(overrides?.integrations ?? {}),
     }
 
@@ -49,8 +386,30 @@ export class ReadingSpaceConfigManager {
         ? resolve(overrides.standaloneLibraryPath.trim())
         : this.defaultSpacePath,
       defaultPresentation: overrides?.defaultPresentation ?? 'workspace',
+      theme: normalizeRsTheme(overrides?.theme),
+      colorMode: normalizeRsColorMode(overrides?.colorMode),
       iconStyle: overrides?.iconStyle === 'emoji' ? 'emoji' : 'lucide',
+      buttonDisplayMode: normalizeButtonDisplayMode(overrides?.buttonDisplayMode),
+      navTabOrder: normalizeNavTabOrder(overrides?.navTabOrder),
+      hiddenNavTabs: normalizeHiddenNavTabs(overrides?.hiddenNavTabs),
+      toolbarHiddenItems: normalizeToolbarHiddenItems(overrides?.toolbarHiddenItems),
+      defaultMindCardStyle: normalizeMindCardStyle(overrides?.defaultMindCardStyle),
+      colorLabels: normalizeColorLabels(overrides?.colorLabels),
+      highlightPalette: normalizeHighlightPalette(
+        overrides?.highlightPalette,
+        normalizeColorLabels(overrides?.colorLabels),
+      ),
       ttsRate: overrides?.ttsRate ?? 1.0,
+      tts: { ...DEFAULT_TTS_CONFIG, ...(overrides?.tts ?? {}) },
+      quickTemplates:
+        Array.isArray(overrides?.quickTemplates) && overrides.quickTemplates.length > 0
+          ? overrides.quickTemplates.map((t) => ({ ...t }))
+          : DEFAULT_QUICK_QUERY_TEMPLATES.map((t) => ({ ...t })),
+      quickExplainModelOverride: normalizeModelRoute(overrides?.quickExplainModelOverride),
+      quickTranslateModelOverride: normalizeModelRoute(overrides?.quickTranslateModelOverride),
+      quickQueryModelOverride: normalizeModelRoute(overrides?.quickQueryModelOverride),
+      mindMapModelOverride: normalizeModelRoute(overrides?.mindMapModelOverride),
+      aiPrompts: { ...DEFAULT_AI_PROMPTS, ...(overrides?.aiPrompts ?? {}) },
       integrations: defaultIntegrations,
     }
     this.activeStore = this.buildActiveStore()
@@ -58,7 +417,6 @@ export class ReadingSpaceConfigManager {
 
   private buildActiveStore(): ReadingSpaceVaultStore {
     const { integrations, standaloneLibraryPath } = this.config
-    // Option A ('mount'): when Obsidian connector is explicitly enabled AND mode === 'mount'
     if (
       integrations.obsidianEnabled &&
       integrations.obsidianMode === 'mount' &&
@@ -68,9 +426,10 @@ export class ReadingSpaceConfigManager {
         allowStandaloneSeed: false,
       })
     }
-    // Standalone mode (or Option B 'sync' where DSH keeps its own library!)
     const absStandalone = resolve(standaloneLibraryPath)
-    const isDefaultSpace = absStandalone === resolve(this.defaultSpacePath)
+    const isDefaultSpace =
+      absStandalone === resolve(this.defaultSpacePath) ||
+      absStandalone === resolve(getLegacyStandaloneSpacePath())
     return new ReadingSpaceVaultStore(absStandalone, {
       allowStandaloneSeed: isDefaultSpace,
     })
@@ -88,12 +447,92 @@ export class ReadingSpaceConfigManager {
   getConfig(): ReadingSpacePluginConfig {
     return {
       ...this.config,
+      navTabOrder: normalizeNavTabOrder(this.config.navTabOrder),
+      hiddenNavTabs: normalizeHiddenNavTabs(this.config.hiddenNavTabs),
+      toolbarHiddenItems: normalizeToolbarHiddenItems(this.config.toolbarHiddenItems),
+      defaultMindCardStyle: normalizeMindCardStyle(this.config.defaultMindCardStyle),
+      colorLabels: { ...this.config.colorLabels },
+      highlightPalette: (
+        this.config.highlightPalette ?? normalizeHighlightPalette(undefined, this.config.colorLabels)
+      ).map((p) => ({ ...p })),
+      tts: { ...this.config.tts },
+      quickTemplates: this.config.quickTemplates.map((t) => ({
+        ...t,
+        modelOverride: t.modelOverride ? { ...t.modelOverride } : null,
+      })),
+      quickExplainModelOverride: this.config.quickExplainModelOverride
+        ? { ...this.config.quickExplainModelOverride }
+        : null,
+      quickTranslateModelOverride: this.config.quickTranslateModelOverride
+        ? { ...this.config.quickTranslateModelOverride }
+        : null,
+      quickQueryModelOverride: this.config.quickQueryModelOverride
+        ? { ...this.config.quickQueryModelOverride }
+        : null,
+      mindMapModelOverride: this.config.mindMapModelOverride
+        ? { ...this.config.mindMapModelOverride }
+        : null,
+      aiPrompts: { ...this.config.aiPrompts },
       integrations: { ...this.config.integrations },
     }
   }
 
   getStore(): ReadingSpaceVaultStore {
     return this.activeStore
+  }
+
+  getStandaloneStore(): ReadingSpaceVaultStore {
+    if (this.isStandaloneMode()) {
+      return this.activeStore
+    }
+    const absStandalone = resolve(this.config.standaloneLibraryPath)
+    return new ReadingSpaceVaultStore(absStandalone, { allowStandaloneSeed: false })
+  }
+
+  /**
+   * Automatically and losslessly migrates legacy `~/.dsh/readingspace-space` into clean `~/.dsh/readingspace`
+   * if the user had not customized a non-default library directory.
+   */
+  private async migrateLegacyStandaloneDirIfNeeded(): Promise<boolean> {
+    const legacyDir = resolve(getLegacyStandaloneSpacePath())
+    const cleanDir = resolve(this.defaultSpacePath)
+    const configuredDir = resolve(this.config.standaloneLibraryPath)
+
+    if (configuredDir !== legacyDir && configuredDir !== cleanDir) {
+      return false
+    }
+
+    let migrated = false
+    if (existsSync(legacyDir)) {
+      const cleanHasLibrary =
+        existsSync(join(cleanDir, '.reading-space')) || existsSync(join(cleanDir, 'Library'))
+      if (!cleanHasLibrary) {
+        await mkdir(cleanDir, { recursive: true })
+        const entries = await readdir(legacyDir)
+        for (const name of entries) {
+          const src = join(legacyDir, name)
+          const dst = join(cleanDir, name)
+          if (existsSync(dst)) continue
+          try {
+            await rename(src, dst)
+          } catch {
+            await cp(src, dst, { recursive: true })
+            await rm(src, { recursive: true, force: true })
+          }
+        }
+        const remaining = await readdir(legacyDir).catch(() => ['keep'])
+        if (remaining.length === 0) {
+          await rm(legacyDir, { recursive: true, force: true }).catch(() => {})
+        }
+        migrated = true
+      }
+    }
+
+    if (configuredDir === legacyDir && (!existsSync(legacyDir) || migrated)) {
+      this.config.standaloneLibraryPath = cleanDir
+      return true
+    }
+    return migrated
   }
 
   async load(): Promise<ReadingSpacePluginConfig> {
@@ -104,9 +543,13 @@ export class ReadingSpaceConfigManager {
       } catch {
         // Keep clean defaults on malformed JSON
       }
-    } else {
+    }
+
+    const migrated = await this.migrateLegacyStandaloneDirIfNeeded()
+    if (!existsSync(this.configFilePath) || migrated) {
       await this.persist()
     }
+
     this.activeStore = this.buildActiveStore()
     await this.activeStore.initialize()
     return this.getConfig()
@@ -115,8 +558,24 @@ export class ReadingSpaceConfigManager {
   async update(patch: {
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    theme?: RsThemeId
+    colorMode?: RsColorMode
     iconStyle?: IconStyle
+    buttonDisplayMode?: ButtonDisplayMode
+    navTabOrder?: SpaceId[]
+    hiddenNavTabs?: SpaceId[]
+    toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
+    defaultMindCardStyle?: MindCardStyle
+    colorLabels?: Partial<ColorLabelsConfig>
+    highlightPalette?: HighlightPaletteItem[]
     ttsRate?: number
+    tts?: Partial<TtsEngineConfig>
+    quickTemplates?: QuickQueryTemplate[]
+    quickExplainModelOverride?: DshModelRoute | null
+    quickTranslateModelOverride?: DshModelRoute | null
+    quickQueryModelOverride?: DshModelRoute | null
+    mindMapModelOverride?: DshModelRoute | null
+    aiPrompts?: Partial<AiPromptsConfig>
     integrations?: Partial<IntegrationsConfig>
   }): Promise<ReadingSpacePluginConfig> {
     this.applyPatchInMemory(patch as Partial<ReadingSpacePluginConfig>)
@@ -133,11 +592,141 @@ export class ReadingSpaceConfigManager {
     if (patch.defaultPresentation === 'workspace' || patch.defaultPresentation === 'companion') {
       this.config.defaultPresentation = patch.defaultPresentation
     }
+    if (patch.theme !== undefined && VALID_THEMES.has(patch.theme)) {
+      this.config.theme = patch.theme
+    }
+    if (patch.colorMode !== undefined && VALID_COLOR_MODES.has(patch.colorMode)) {
+      this.config.colorMode = patch.colorMode
+    }
     if (patch.iconStyle === 'lucide' || patch.iconStyle === 'emoji') {
       this.config.iconStyle = patch.iconStyle
     }
+    if (patch.buttonDisplayMode !== undefined && VALID_BUTTON_MODES.has(patch.buttonDisplayMode)) {
+      this.config.buttonDisplayMode = patch.buttonDisplayMode
+    }
+    if (patch.navTabOrder !== undefined) {
+      this.config.navTabOrder = normalizeNavTabOrder(patch.navTabOrder)
+    }
+    if (patch.hiddenNavTabs !== undefined) {
+      this.config.hiddenNavTabs = normalizeHiddenNavTabs(patch.hiddenNavTabs)
+    }
+    if (patch.toolbarHiddenItems !== undefined) {
+      this.config.toolbarHiddenItems = normalizeToolbarHiddenItems(patch.toolbarHiddenItems)
+    }
+    if (patch.defaultMindCardStyle !== undefined) {
+      this.config.defaultMindCardStyle = normalizeMindCardStyle(patch.defaultMindCardStyle)
+    }
+    if (patch.colorLabels && typeof patch.colorLabels === 'object') {
+      this.config.colorLabels = normalizeColorLabels(patch.colorLabels, this.config.colorLabels)
+      this.config.highlightPalette = normalizeHighlightPalette(
+        this.config.highlightPalette?.map((item) =>
+          item.id in this.config.colorLabels
+            ? { ...item, label: this.config.colorLabels[item.id as BuiltinHighlightColor] }
+            : item,
+        ),
+        this.config.colorLabels,
+      )
+    }
+    if (Array.isArray(patch.highlightPalette)) {
+      const normalizedPalette = normalizeHighlightPalette(patch.highlightPalette, this.config.colorLabels)
+      this.config.highlightPalette = normalizedPalette
+      const syncedLabels = { ...this.config.colorLabels }
+      for (const item of normalizedPalette) {
+        if (item.id in syncedLabels) {
+          syncedLabels[item.id as BuiltinHighlightColor] = item.label
+        }
+      }
+      this.config.colorLabels = syncedLabels
+    }
     if (typeof patch.ttsRate === 'number' && Number.isFinite(patch.ttsRate)) {
       this.config.ttsRate = Math.max(0.5, Math.min(2.5, patch.ttsRate))
+    }
+    if (patch.tts && typeof patch.tts === 'object') {
+      const cur = this.config.tts
+      const inc = patch.tts
+      this.config.tts = {
+        provider:
+          inc.provider === 'edge' || inc.provider === 'https' || inc.provider === 'browser'
+            ? inc.provider
+            : cur.provider,
+        edgeVoice: typeof inc.edgeVoice === 'string' && inc.edgeVoice.trim() ? inc.edgeVoice.trim() : cur.edgeVoice,
+        httpsPreset:
+          inc.httpsPreset && VALID_TTS_PRESETS.has(inc.httpsPreset)
+            ? inc.httpsPreset
+            : cur.httpsPreset || 'azure',
+        httpsEndpoint: typeof inc.httpsEndpoint === 'string' ? inc.httpsEndpoint.trim() : cur.httpsEndpoint,
+        httpsApiKey: typeof inc.httpsApiKey === 'string' ? inc.httpsApiKey.trim() : cur.httpsApiKey,
+        httpsModel: typeof inc.httpsModel === 'string' && inc.httpsModel.trim() ? inc.httpsModel.trim() : cur.httpsModel,
+        httpsVoice: typeof inc.httpsVoice === 'string' && inc.httpsVoice.trim() ? inc.httpsVoice.trim() : cur.httpsVoice,
+      }
+    }
+    if (Array.isArray(patch.quickTemplates) && patch.quickTemplates.length > 0) {
+      this.config.quickTemplates = patch.quickTemplates
+        .filter((t) => t && typeof t.id === 'string' && typeof t.label === 'string' && typeof t.prompt === 'string')
+        .map((t) => {
+          const rawShort = t.shortLabel?.trim() || t.label.trim().slice(0, 4)
+          const normalizedShort =
+            t.id === 'quick-translate' && rawShort === '翻译'
+              ? '快译'
+              : t.id === 'knowledge-link' && rawShort === '关联(Agent)'
+                ? '关联'
+                : rawShort
+          return {
+            id: t.id.trim(),
+            label: t.label.trim(),
+            shortLabel: normalizedShort,
+            icon: t.icon || 'sparkles',
+            engine: t.engine === 'dsh-agent' ? 'dsh-agent' : 'fast-llm',
+            builtin: Boolean(t.builtin),
+            enabled: t.enabled !== false,
+            modelOverride: normalizeModelRoute(t.modelOverride),
+            prompt: t.prompt,
+          }
+        })
+    }
+    // Losslessly migrate legacy top-level `quickExplainModelOverride` / `quickTranslateModelOverride`
+    // directly onto the `quick-explain` and `quick-translate` template rows (Master-Detail consolidation)!
+    if (patch.quickExplainModelOverride !== undefined) {
+      const route = normalizeModelRoute(patch.quickExplainModelOverride)
+      this.config.quickTemplates = this.config.quickTemplates.map((t) =>
+        t.id === 'quick-explain' ? { ...t, modelOverride: route } : t,
+      )
+      this.config.quickExplainModelOverride = null
+    }
+    if (patch.quickTranslateModelOverride !== undefined) {
+      const route = normalizeModelRoute(patch.quickTranslateModelOverride)
+      this.config.quickTemplates = this.config.quickTemplates.map((t) =>
+        t.id === 'quick-translate' ? { ...t, modelOverride: route } : t,
+      )
+      this.config.quickTranslateModelOverride = null
+    }
+    if (patch.quickQueryModelOverride !== undefined) {
+      this.config.quickQueryModelOverride = normalizeModelRoute(patch.quickQueryModelOverride)
+    }
+    if (patch.mindMapModelOverride !== undefined) {
+      this.config.mindMapModelOverride = normalizeModelRoute(patch.mindMapModelOverride)
+    }
+    if (patch.aiPrompts && typeof patch.aiPrompts === 'object') {
+      const inc = patch.aiPrompts as Partial<AiPromptsConfig>
+      const cur = this.config.aiPrompts
+      this.config.aiPrompts = {
+        mindMapAutoGenPrompt:
+          typeof inc.mindMapAutoGenPrompt === 'string' && inc.mindMapAutoGenPrompt.trim()
+            ? inc.mindMapAutoGenPrompt
+            : cur.mindMapAutoGenPrompt,
+        reviewQuizPrompt:
+          typeof inc.reviewQuizPrompt === 'string' && inc.reviewQuizPrompt.trim()
+            ? inc.reviewQuizPrompt
+            : cur.reviewQuizPrompt,
+        mindMapCollabPrompt:
+          typeof inc.mindMapCollabPrompt === 'string' && inc.mindMapCollabPrompt.trim()
+            ? inc.mindMapCollabPrompt
+            : cur.mindMapCollabPrompt,
+        quoteFollowUpPrefix:
+          typeof inc.quoteFollowUpPrefix === 'string'
+            ? inc.quoteFollowUpPrefix.slice(0, 80)
+            : cur.quoteFollowUpPrefix ?? '追问：',
+      }
     }
     if (patch.integrations && typeof patch.integrations === 'object') {
       const inc = patch.integrations
@@ -157,6 +746,24 @@ export class ReadingSpaceConfigManager {
           typeof inc.bridgeToken === 'string' && inc.bridgeToken.trim() !== ''
             ? inc.bridgeToken.trim()
             : cur.bridgeToken,
+        didaEnabled: typeof inc.didaEnabled === 'boolean' ? inc.didaEnabled : Boolean(cur.didaEnabled),
+        didaServer:
+          inc.didaServer === 'ticktick' || inc.didaServer === 'dida365'
+            ? inc.didaServer
+            : cur.didaServer || 'dida365',
+        didaAccessToken:
+          typeof inc.didaAccessToken === 'string' ? inc.didaAccessToken.trim() : cur.didaAccessToken || '',
+        didaProjectId:
+          typeof inc.didaProjectId === 'string' ? inc.didaProjectId.trim() : cur.didaProjectId || '',
+        didaAutoSync: typeof inc.didaAutoSync === 'boolean' ? inc.didaAutoSync : Boolean(cur.didaAutoSync),
+        didaSyncUpdates:
+          typeof inc.didaSyncUpdates === 'boolean'
+            ? inc.didaSyncUpdates
+            : cur.didaSyncUpdates !== undefined
+              ? Boolean(cur.didaSyncUpdates)
+              : true,
+        didaSyncDelete:
+          typeof inc.didaSyncDelete === 'boolean' ? inc.didaSyncDelete : Boolean(cur.didaSyncDelete),
       }
     }
   }

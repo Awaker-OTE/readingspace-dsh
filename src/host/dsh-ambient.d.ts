@@ -27,3 +27,10 @@ declare module '@deepseek-ai/dsh-tools' {
 declare module '@deepseek-ai/dsh-skill' {
   export const BUNDLED_SKILL_RANK: number
 }
+
+declare module '@deepseek-ai/dsh-llm' {
+  export function createUserMessage(input: {
+    content: Array<{ type: 'text'; text: string }>
+    source: Record<string, unknown>
+  }): unknown
+}

@@ -1,10 +1,13 @@
+import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const LIB_DIR = resolve(ROOT, 'lib')
+const ASSETS_DIR = resolve(ROOT, 'assets')
 
 /**
  * Platform modules shared by the DeepSeek Harness browser shell (`window.__ModuleLoader__`).
@@ -22,11 +25,24 @@ const DSH_CLIENT_PLATFORM_EXTERNALS = [
   '@deepseek-ai/dsh-client-ui-primitives',
 ]
 
+async function copyPdfJsAssets() {
+  await mkdir(ASSETS_DIR, { recursive: true })
+  const pdfMain = resolve(ROOT, 'node_modules/pdfjs-dist/build/pdf.min.mjs')
+  const pdfWorker = resolve(ROOT, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs')
+  if (existsSync(pdfMain)) {
+    await copyFile(pdfMain, resolve(ASSETS_DIR, 'pdf.min.mjs'))
+  }
+  if (existsSync(pdfWorker)) {
+    await copyFile(pdfWorker, resolve(ASSETS_DIR, 'pdf.worker.min.mjs'))
+  }
+}
+
 async function main() {
   await rm(LIB_DIR, { recursive: true, force: true })
   await mkdir(resolve(LIB_DIR, 'types', 'client'), { recursive: true })
+  await copyPdfJsAssets()
 
-  // 1. Build Node Host half -> `lib/index.js` (ESM)
+  // 1. Build Node Host half -> `lib/index.js` (ESM with `createRequire` shim for CJS deps like `ws`)
   await build({
     entryPoints: [resolve(ROOT, 'src/index.ts')],
     outfile: resolve(LIB_DIR, 'index.js'),
@@ -35,8 +51,39 @@ async function main() {
     platform: 'node',
     target: 'node20',
     sourcemap: false,
-    external: ['@deepseek-ai/*'],
+    banner: {
+      js: 'import { createRequire as __rsCreateRequire } from "node:module"; const require = __rsCreateRequire(import.meta.url);',
+    },
+    external: ['@deepseek-ai/*', 'bufferutil', 'utf-8-validate', 'canvas', '@napi-rs/canvas'],
   })
+
+  // Smoke-verify pure ESM import of `lib/index.js` in an isolated `--input-type=module` process
+  // (catches any missing dynamic `require("events")` / CJS interop error before packaging!)
+  const builtEntryHref = pathToFileURL(resolve(LIB_DIR, 'index.js')).href
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+        import { registerHooks } from 'node:module';
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            if (specifier.startsWith('@deepseek-ai/')) {
+              return {
+                url: 'data:text/javascript,export const BUNDLED_SKILL_RANK = 50; export const defineTool = (x) => x; export default {};',
+                shortCircuit: true,
+              };
+            }
+            return nextResolve(specifier, context);
+          }
+        });
+        const mod = await import(${JSON.stringify(builtEntryHref)});
+        if (typeof mod.apply !== 'function') throw new Error('Missing apply export');
+      `,
+    ],
+    { stdio: 'inherit' },
+  )
 
   // 2. Build Browser Client half -> CJS wrapped in `window.__ModuleLoader__.load({ id, factory })`
   const clientResult = await build({
@@ -79,7 +126,7 @@ async function main() {
     utf8Encoding(),
   )
 
-  console.log('[dsh-readingspace] Built lib/index.js and lib/client.js successfully.')
+  console.log('[dsh-readingspace] Built lib/index.js, lib/client.js, and copied pdf.js assets successfully.')
 }
 
 function utf8Encoding() {

@@ -120,6 +120,7 @@ async function main() {
   for (const p of profiles) {
     await syncProfile(p, tgzPath)
   }
+  console.log('[install] Installation complete. Restart or reload DeepSeek Harness to apply changes.')
 }
 
 main().catch((err) => {

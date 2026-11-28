@@ -72,7 +72,7 @@ export const SEED_ARCHIVES: Array<{
 ## 核心协同范式
 
 - **按需内联引用**：在对话中通过 \`@\` 直接点选某张摘录卡或某棵思维导图，保持上下文精准无噪音。
-- **速记板缓冲（Synapse Staging）**：先从多篇文献收集关键论据并调整顺序，再一次性组装投入深度推演，把发问的主动权始终留在读者手中。
+- **速记板缓冲**：先从多篇文献收集关键论据并调整顺序，再一次性组装投入深度推演，把发问的主动权始终留在读者手中。
 - **结构化回流**：对话中提炼出的洞察与思维导图，可以一键写回书架与卡片盒，形成越读越厚的个人知识复利。
 `,
   },
@@ -104,7 +104,7 @@ export const SEED_HIGHLIGHTS = [
     color: 'green' as const,
     tags: ['卡片写作', '知识内化'],
     linkedMindMapIds: ['mind-seed-reading-loop'],
-    comment: '这正是 Synapse 速记板设计的初衷：先收集拼装，再交锋推演。',
+    comment: '这正是速记板设计的初衷：先收集拼装，再交锋推演。',
   },
   {
     id: 'hl-seed-3',
@@ -137,7 +137,7 @@ export const SEED_HIGHLIGHTS = [
 export const SEED_MINDMAP: MindMapDoc = {
   id: 'mind-seed-reading-loop',
   title: 'ReadingSpace 深度阅读闭环体系',
-  description: '将藏书阅读、三态卡片批注、速记板思考与脑图可视化串联在同一张知识画布中',
+  description: '将藏书阅读、摘录卡片批注、速记板思考与脑图可视化串联在同一张知识画布中',
   linkedArchiveId: 'arc-smart-reading',
   createdAt: Date.now() - 7200_000,
   updatedAt: Date.now() - 1800_000,
@@ -148,7 +148,7 @@ export const SEED_MINDMAP: MindMapDoc = {
     children: [
       {
         id: 'node-capture',
-        text: '1. 藏与读：三态精准捕捉',
+        text: '1. 藏与读：多维精准捕捉',
         color: '#f59e0b',
         linkedHighlightId: 'hl-seed-1',
         linkedArchiveId: 'arc-smart-reading',
@@ -174,7 +174,7 @@ export const SEED_MINDMAP: MindMapDoc = {
         children: [
           {
             id: 'node-think-1',
-            text: 'Synapse 速记板多卡片排序组装',
+            text: '速记板多卡片排序组装',
             linkedHighlightId: 'hl-seed-2',
             children: [],
           },
@@ -208,7 +208,7 @@ export const SEED_QUICKNOTES: QuickNotePayload[] = [
     completed: false,
     linkedArchiveId: 'arc-smart-reading',
     title: '整理《深度阅读的方法论》第 2 章摘录卡并让 AI 生成反方论据测试',
-    content: '把第 2 章的 2 张卡片拖进 Synapse 速记板，结合个人阅读体验写一篇 800 字书评。',
+    content: '把第 2 章的 2 张卡片拖进速记板，结合个人阅读体验写一篇 800 字书评。',
     tags: ['阅读计划', '待办'],
   },
 ]

@@ -1,6 +1,12 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { rsApi } from './api.ts'
+import {
+  DshAssistantTurnClipButton,
+  GlobalChatCompanionHost,
+  resolveChatSnapshotFromCordis,
+} from './chat-integration/DshChatIntegration.tsx'
+import { RsIcon } from './icons.tsx'
 import { ReadingSpaceWorkbench } from './ReadingSpaceWorkbench.tsx'
 import { ReadingSpaceUiStore } from './state.ts'
 import { ReadingSpaceToolCard } from './ToolCards.tsx'
@@ -30,7 +36,6 @@ interface ClientCordisContext {
   }
 }
 
-/** Monochrome stroke icon matching DSH left-sidebar `sidebar.panellist` style. */
 function ReadingSpaceNavIcon({ size = 18 }: { size?: number }) {
   const s = typeof size === 'number' ? size : 18
   return (
@@ -50,22 +55,21 @@ function ReadingSpaceNavIcon({ size = 18 }: { size?: number }) {
   )
 }
 
-/** Vibrant badge icon matching DSH right-sidebar Start Guide (`🧭 开始`) cards. */
 function ReadingSpaceGuideIcon({ size = 18 }: { size?: number }) {
   const s = typeof size === 'number' ? size : 18
   return (
     <svg width={s} height={s} viewBox="0 0 64 64" fill="none">
-      <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#rs-guide-g)" />
-      <defs>
-        <linearGradient id="rs-guide-g" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#3B82F6" />
-          <stop offset="55%" stopColor="#6366F1" />
-          <stop offset="100%" stopColor="#8B5CF6" />
-        </linearGradient>
-      </defs>
-      <path d="M18 21.5C18 19.567 19.567 18 21.5 18H30C31.657 18 33 19.343 33 21V45C33 43.343 31.657 42 30 42H21.5C19.567 42 18 40.433 18 38.5V21.5Z" fill="white" fillOpacity="0.95" />
-      <path d="M46 21.5C46 19.567 44.433 18 42.5 18H34C32.343 18 31 19.343 31 21V45C31 43.343 32.343 42 34 42H42.5C44.433 42 46 40.433 46 38.5V21.5Z" fill="white" fillOpacity="0.78" />
-      <path d="M47 13L48.6 17.4L53 19L48.6 20.6L47 25L45.4 20.6L41 19L45.4 17.4L47 13Z" fill="#FDE047" />
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="#1E1C22" />
+      <path
+        d="M18 21.5C18 19.567 19.567 18 21.5 18H30C31.657 18 33 19.343 33 21V45C33 43.343 31.657 42 30 42H21.5C19.567 42 18 40.433 18 38.5V21.5Z"
+        fill="#FAF9F6"
+      />
+      <path
+        d="M46 21.5C46 19.567 44.433 18 42.5 18H34C32.343 18 31 19.343 31 21V45C31 43.343 32.343 42 34 42H42.5C44.433 42 46 40.433 46 38.5V21.5Z"
+        fill="#FAF9F6"
+        fillOpacity="0.72"
+      />
+      <circle cx="46" cy="18" r="4" fill="#52B788" />
     </svg>
   )
 }
@@ -193,110 +197,134 @@ function insertIntoConversationDraft(
   }
 }
 
+function isElementTrulyVisibleInViewport(el: HTMLElement | null): boolean {
+  if (!el || typeof window === 'undefined' || typeof document === 'undefined') return false
+  const rect = el.getBoundingClientRect()
+  if (rect.width < 48 || rect.height < 48) return false
+  if (rect.right <= 12 || rect.left >= window.innerWidth - 12) return false
+  if (rect.bottom <= 12 || rect.top >= window.innerHeight - 12) return false
+  let cur: HTMLElement | null = el
+  while (cur && cur !== document.body) {
+    const st = window.getComputedStyle(cur)
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) {
+      return false
+    }
+    cur = cur.parentElement
+  }
+  return true
+}
+
+function findVisibleWorkbenchElement(surface?: 'main-page' | 'right-sidebar'): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  const selector = surface
+    ? `[data-rs-workbench="true"][data-rs-surface="${surface}"]`
+    : '[data-rs-workbench="true"]'
+  const nodes = document.querySelectorAll<HTMLElement>(selector)
+  for (const node of nodes) {
+    if (isElementTrulyVisibleInViewport(node)) return node
+  }
+  return null
+}
+
 function HeaderToggleCapsule({
   uiStore,
   sessionId,
   onOpenPreferred,
+  onToggleSynapseQuick,
   onCaptureSession,
 }: {
   uiStore: ReadingSpaceUiStore
   sessionId?: string
   onOpenPreferred: () => void
+  onToggleSynapseQuick: () => void
   onCaptureSession: (id: string | undefined) => void
 }) {
-  const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
-  if (sessionId) onCaptureSession(sessionId)
+  const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  useEffect(() => {
+    if (sessionId) onCaptureSession(sessionId)
+  }, [sessionId, onCaptureSession])
+
+  const synapseActive = state.miniPanels.synapse.open && !state.miniPanels.synapse.collapsed
 
   return (
-    <button
-      type="button"
-      onClick={onOpenPreferred}
-      title="打开 ReadingSpace 阅读空间"
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 28,
-        padding: '0 10px',
-        borderRadius: 999,
-        border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
-        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
-        color: 'inherit',
-        fontSize: 12,
-        fontWeight: 600,
-        cursor: 'pointer',
-      }}
-    >
-      <ReadingSpaceNavIcon size={14} />
-      <span>ReadingSpace</span>
-      {state.totalHighlightsBadge > 0 && (
-        <span
-          style={{
-            padding: '0 5px',
-            borderRadius: 999,
-            fontSize: 10,
-            background: 'rgba(99, 102, 241, 0.22)',
-            color: '#818cf8',
-          }}
-        >
-          {state.totalHighlightsBadge}
-        </span>
-      )}
-    </button>
-  )
-}
+    <div data-rs-session-header="true" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <button
+        type="button"
+        onClick={onToggleSynapseQuick}
+        title="速记板：若右侧伴读侧栏已打开则切至侧栏速记板，否则在对话窗口弹出/收起速记板浮窗"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          height: 28,
+          padding: '0 10px',
+          borderRadius: 999,
+          border: synapseActive
+            ? '1px solid rgba(59, 130, 246, 0.45)'
+            : '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
+          background: synapseActive
+            ? 'rgba(59, 130, 246, 0.12)'
+            : 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
+          color: 'inherit',
+          fontSize: 12,
+          fontWeight: 600,
+          cursor: 'pointer',
+        }}
+      >
+        <RsIcon name="synapse" mode={state.iconStyle} size={13} />
+        <span>速记板</span>
+        {state.synapseStagingBadge > 0 && (
+          <span
+            style={{
+              padding: '0 5px',
+              borderRadius: 999,
+              fontSize: 10,
+              fontVariantNumeric: 'tabular-nums',
+              background: 'rgba(59, 130, 246, 0.18)',
+              opacity: 0.92,
+            }}
+          >
+            {state.synapseStagingBadge}
+          </span>
+        )}
+      </button>
 
-function OverlayShellHost({
-  uiStore,
-  getActiveSessionId,
-  ctx,
-}: {
-  uiStore: ReadingSpaceUiStore
-  getActiveSessionId: () => string | undefined
-  ctx: ClientCordisContext
-}) {
-  const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
-  if (!state.open) return null
-  const isFull = state.presentation === 'workspace'
-
-  return (
-    <div
-      style={
-        isFull
-          ? {
-              position: 'fixed',
-              inset: '12px 14px 12px 14px',
-              zIndex: 9600,
-              borderRadius: 14,
-              overflow: 'hidden',
-              border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.3))',
-              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.48)',
-              display: 'flex',
-              flexDirection: 'column',
-            }
-          : {
-              position: 'fixed',
-              top: 46,
-              right: 10,
-              bottom: 10,
-              width: 'min(450px, 90vw)',
-              zIndex: 9500,
-              borderRadius: 12,
-              overflow: 'hidden',
-              border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.28))',
-              boxShadow: '0 16px 42px rgba(0, 0, 0, 0.36)',
-              display: 'flex',
-              flexDirection: 'column',
-            }
-      }
-    >
-      <ReadingSpaceWorkbench
-        uiStore={uiStore}
-        surface="overlay"
-        onInsertReference={(item, plainDraftMode) =>
-          insertIntoConversationDraft(ctx, getActiveSessionId(), item, uiStore, plainDraftMode)
-        }
-      />
+      <button
+        type="button"
+        onClick={onOpenPreferred}
+        title="打开 ReadingSpace 阅读空间"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          height: 28,
+          padding: '0 10px',
+          borderRadius: 999,
+          border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
+          background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
+          color: 'inherit',
+          fontSize: 12,
+          fontWeight: 600,
+          cursor: 'pointer',
+        }}
+      >
+        <ReadingSpaceNavIcon size={14} />
+        <span>ReadingSpace</span>
+        {state.totalHighlightsBadge > 0 && (
+          <span
+            style={{
+              padding: '0 5px',
+              borderRadius: 999,
+              fontSize: 10,
+              fontVariantNumeric: 'tabular-nums',
+              background: 'rgba(128, 128, 145, 0.14)',
+              opacity: 0.85,
+            }}
+          >
+            {state.totalHighlightsBadge}
+          </span>
+        )}
+      </button>
     </div>
   )
 }
@@ -308,51 +336,152 @@ export function apply(ctx: ClientCordisContext): void {
 
   rsApi
     .overview()
-    .then(({ overview, config }) => {
+    .then(({ overview, config, ttsVoices, dshModels }) => {
       uiStore.setBadges(overview.totalHighlights, overview.totalSynapseItems)
       uiStore.setIconStyle(config.iconStyle)
+      uiStore.setButtonDisplayMode(config.buttonDisplayMode)
+      uiStore.setColorLabels(config.colorLabels)
+      if (config.theme) uiStore.setTheme(config.theme)
+      if (config.colorMode) uiStore.setColorMode(config.colorMode)
+      uiStore.syncRuntimeConfig(config.tts, config.ttsRate, config.quickTemplates, ttsVoices, {
+        dshModels: dshModels.models,
+        dshDefaultRoute: dshModels.defaultRoute,
+        quickExplainModelOverride: config.quickExplainModelOverride ?? null,
+        quickTranslateModelOverride: config.quickTranslateModelOverride ?? null,
+        quickQueryModelOverride: config.quickQueryModelOverride ?? null,
+        mindMapModelOverride: config.mindMapModelOverride ?? null,
+        aiPrompts: config.aiPrompts,
+        didaEnabled: Boolean(config.integrations?.didaEnabled),
+        didaAutoSync: Boolean(config.integrations?.didaAutoSync),
+        didaSyncUpdates: config.integrations?.didaSyncUpdates !== false,
+        didaSyncDelete: Boolean(config.integrations?.didaSyncDelete),
+        navTabOrder: config.navTabOrder,
+        hiddenNavTabs: config.hiddenNavTabs,
+        toolbarHiddenItems: config.toolbarHiddenItems,
+        defaultMindCardStyle: config.defaultMindCardStyle,
+      })
       defaultModePref = config.defaultPresentation
     })
     .catch(() => {
       /* ignore cold-boot timing */
     })
 
+  // Background 25s Reading Todo Due-Checker (100% local & generic for all users)
+  ctx.effect(() => {
+    let cancelled = false
+    const checkDueTodos = async () => {
+      if (cancelled) return
+      try {
+        const { quickNotes } = await rsApi.listQuickNotes()
+        const now = Date.now()
+        const dueHit = quickNotes.find(
+          (qn) =>
+            qn.kind === 'todo' &&
+            !qn.completed &&
+            typeof qn.dueAt === 'number' &&
+            qn.dueAt <= now &&
+            (!qn.remindedAt || qn.remindedAt < qn.dueAt),
+        )
+        if (dueHit && !cancelled) {
+          await rsApi.upsertQuickNote({
+            clientNoteId: dueHit.clientNoteId,
+            kind: 'todo',
+            completed: false,
+            linkedArchiveId: dueHit.linkedArchiveId,
+            linkedHighlightId: dueHit.linkedHighlightId,
+            dueAt: dueHit.dueAt,
+            remindedAt: now,
+            recurrence: dueHit.recurrence,
+            priority: dueHit.priority,
+            externalTaskId: dueHit.externalTaskId,
+            externalTaskUrl: dueHit.externalTaskUrl,
+            title: dueHit.title,
+            content: dueHit.content,
+            tags: dueHit.tags,
+          })
+          uiStore.setDueReminderTodo(dueHit)
+          try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(`阅读待办提醒：${dueHit.title}`, {
+                body: dueHit.content.slice(0, 100),
+              })
+            }
+          } catch {
+            /* ignore OS notification restrictions */
+          }
+        }
+      } catch {
+        /* ignore background polling errors */
+      }
+    }
+    const bootTimer = setTimeout(() => void checkDueTodos(), 4500)
+    const interval = setInterval(() => void checkDueTodos(), 25000)
+    return () => {
+      cancelled = true
+      clearTimeout(bootTimer)
+      clearInterval(interval)
+    }
+  }, 'dsh-readingspace: due todo reminder checker')
+
   /** Programmatically open the native Full-Screen Main Panel (`sidebar.panellist` -> `main`). */
   const openNativeMainWorkspace = (): boolean => {
     try {
       const layout = ctx.get('layout') as { selectPanel?: (id: string | null) => void } | undefined
       if (typeof layout?.selectPanel === 'function') {
-        uiStore.close()
         layout.selectPanel(RS_PANEL_ID)
         return true
       }
     } catch {
       /* ignore */
     }
-    uiStore.openSpace(uiStore.getSnapshot().activeSpace, 'workspace')
     return false
   }
 
-  /** Programmatically exit Main Panel back to the active chat and open the Right Companion Sidebar! */
-  const switchToNativeCompanionSidebar = (): void => {
+  /** Exit Full-Screen Main Panel back to the active DeepSeek Chat view (Zero extra sidebar/popup!). */
+  const exitMainPanelBackToChat = (): void => {
     try {
       const layout = ctx.get('layout') as { selectPanel?: (id: string | null) => void } | undefined
       layout?.selectPanel?.(null)
     } catch {
       /* ignore */
     }
+  }
+
+  /** Programmatically exit Main Panel and open the Right Companion Sidebar (`sidebarRight`). */
+  const switchToNativeCompanionSidebar = (): void => {
+    exitMainPanelBackToChat()
     try {
       const sr = ctx.get('sidebarRight') as { openTab?: (kind: string) => void } | undefined
       if (typeof sr?.openTab === 'function') {
-        uiStore.close()
         sr.openTab(RS_TAB_KIND)
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Register bidirectional jump-back handler (`dsh://session/<sessionId>#turn=<n>`)
+  uiStore.registerJumpToDshSessionHandler((targetSessionId) => {
+    exitMainPanelBackToChat()
+    try {
+      const sessions = ctx.get('sessions') as
+        | { select?: (id: string) => void; open?: (id: string) => void }
+        | undefined
+      if (typeof sessions?.select === 'function') {
+        sessions.select(targetSessionId)
+        activeSessionId = targetSessionId
+        return
+      }
+      if (typeof sessions?.open === 'function') {
+        sessions.open(targetSessionId)
+        activeSessionId = targetSessionId
         return
       }
     } catch {
       /* ignore */
     }
-    uiStore.openSpace(uiStore.getSnapshot().activeSpace, 'companion')
-  }
+    uiStore.showToast(`已切回对话视图（目标会话：${targetSessionId.slice(0, 8)}）`)
+  })
 
   // ── 1. Left Main Navigation Bar (`sidebar.panellist` + `main` Full-screen Workspace!) ──
   ctx.effect(
@@ -368,6 +497,7 @@ export function apply(ctx: ClientCordisContext): void {
               uiStore={uiStore}
               surface="main-page"
               onSwitchToCompanionSidebar={switchToNativeCompanionSidebar}
+              onExitMainToChat={exitMainPanelBackToChat}
               onInsertReference={(item, plainDraftMode) =>
                 insertIntoConversationDraft(ctx, activeSessionId, item, uiStore, plainDraftMode)
               }
@@ -396,7 +526,7 @@ export function apply(ctx: ClientCordisContext): void {
     'dsh-readingspace: left sidebar panellist item',
   )
 
-  // ── 2. Native Right Sidebar Start Guide (`🧭 开始`) & Companion Tab (`sidebarRightTabs`) ──
+  // ── 2. Native Right Sidebar Start Guide & Companion Tab (`sidebarRightTabs`) ──
   ctx.effect(() => {
     const sub = ctx.inject(['sidebarRightTabs'], (sctx) => {
       const disposers: Array<() => void> = []
@@ -418,7 +548,7 @@ export function apply(ctx: ClientCordisContext): void {
                 id: RS_PANEL_ID,
                 order: 24,
                 title: () => 'ReadingSpace 阅读空间',
-                description: () => '「藏·读·思·查·记·写·图·听」伴读侧栏与 Synapse 速记板',
+                description: () => '「藏·读·思·查·记·写·图·朗」多格式阅读、XMind 导图与 AI 速查',
                 icon: ReadingSpaceGuideIcon,
               },
             ],
@@ -467,13 +597,21 @@ export function apply(ctx: ClientCordisContext): void {
       } catch (err) {
         console.error('[dsh-readingspace] sidebarRightTabs registration error:', err)
         for (const d of disposers) {
-          try { d() } catch { /* ignore */ }
+          try {
+            d()
+          } catch {
+            /* ignore */
+          }
         }
         return
       }
       return () => {
         for (const d of disposers) {
-          try { d() } catch { /* ignore */ }
+          try {
+            d()
+          } catch {
+            /* ignore */
+          }
         }
       }
     })
@@ -507,6 +645,26 @@ export function apply(ctx: ClientCordisContext): void {
                   openNativeMainWorkspace()
                 }
               }}
+              onToggleSynapseQuick={() => {
+                if (typeof document !== 'undefined') {
+                  const rightSidebarEl = findVisibleWorkbenchElement('right-sidebar')
+                  if (rightSidebarEl) {
+                    uiStore.setActiveSpace('synapse')
+                    return
+                  }
+                  const mainPageEl = findVisibleWorkbenchElement('main-page')
+                  if (mainPageEl) {
+                    uiStore.revealSynapseSmart()
+                    return
+                  }
+                }
+                const snap = uiStore.getSnapshot()
+                if (snap.miniPanels.synapse.open && !snap.miniPanels.synapse.collapsed) {
+                  uiStore.closeMiniPanel('synapse')
+                } else {
+                  uiStore.openMiniPanel('synapse', true)
+                }
+              }}
               onCaptureSession={(id) => {
                 if (id) activeSessionId = id
               }}
@@ -517,18 +675,62 @@ export function apply(ctx: ClientCordisContext): void {
     'dsh-readingspace: session header toggle',
   )
 
-  // ── 4. Fallback Overlay Portal & Optional `dsh-better-sidebar` Compatibility ──
+  // ── 4. Assistant Turn Footer Clipper & Audio Button (`conversation.chat.assistant-actions`) ──
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.chat.assistant-actions', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.chat.assistant-actions',
+            id: 'dsh-readingspace:turn-clipper',
+            order: 18,
+            registrant: RS_PANEL_ID,
+            inject: (sessionId: unknown) => ({
+              sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+            }),
+          },
+          (props: { sessionId?: string; messageId?: string; owner?: { messageId?: string } }) => {
+            const sid = props.sessionId || activeSessionId
+            const mid = props.messageId || props.owner?.messageId
+            return (
+              <DshAssistantTurnClipButton
+                uiStore={uiStore}
+                sessionId={sid}
+                messageId={mid}
+                getSnapshot={() => resolveChatSnapshotFromCordis(ctx, sid)}
+                onOpenReaderWorkspace={() => {
+                  uiStore.setActiveSpace('archive')
+                  openNativeMainWorkspace()
+                }}
+              />
+            )
+          },
+        ),
+      ),
+    'dsh-readingspace: assistant turn clipper & audio action',
+  )
+
+  // ── 5. Global Chat Companion Host (Chat Selection Toolbar + CSS.highlights + Standalone Mini-Dock) ──
+  // NOTE: `OverlayShellHost` has been permanently removed so dual-window overlaps can NEVER happen!
   ctx.effect(() => {
     if (typeof document === 'undefined') return () => {}
     const hostEl = document.createElement('div')
-    hostEl.id = 'dsh-readingspace-shell-root'
+    hostEl.id = 'dsh-readingspace-companion-root'
     document.body.appendChild(hostEl)
     const root: Root = createRoot(hostEl)
     root.render(
-      <OverlayShellHost
+      <GlobalChatCompanionHost
         uiStore={uiStore}
         getActiveSessionId={() => activeSessionId}
-        ctx={ctx}
+        isWorkbenchMountedOnScreen={() => Boolean(findVisibleWorkbenchElement())}
+        getChatSnapshot={(sid) => resolveChatSnapshotFromCordis(ctx, sid)}
+        onPromoteToFullWorkspace={(sp) => {
+          uiStore.setActiveSpace(sp)
+          openNativeMainWorkspace()
+        }}
+        onInsertReference={(item, plain) =>
+          insertIntoConversationDraft(ctx, activeSessionId, item, uiStore, plain)
+        }
       />,
     )
     return () => {
@@ -539,8 +741,9 @@ export function apply(ctx: ClientCordisContext): void {
       }
       hostEl.remove()
     }
-  }, 'dsh-readingspace: fallback overlay portal')
+  }, 'dsh-readingspace: global chat companion host')
 
+  // Optional `dsh-better-sidebar` compatibility
   ctx.inject(['betterSidebar'], (bctx) => {
     const betterSidebar = bctx.get('betterSidebar') as
       | {
@@ -562,7 +765,7 @@ export function apply(ctx: ClientCordisContext): void {
         betterSidebar.registerTab({
           id: RS_TAB_KIND,
           title: () => 'ReadingSpace',
-          description: () => '「藏·读·思·查·记·写·图·听」伴读侧栏与 Synapse 速记板',
+          description: () => '「藏·读·思·查·记·写·图·听」多格式阅读与快查伴读侧栏',
           icon: (size = 16) => <ReadingSpaceNavIcon size={size} />,
           order: 45,
           single: true,
@@ -592,7 +795,7 @@ export function apply(ctx: ClientCordisContext): void {
     )
   })
 
-  // ── 5. `@` Inline Knowledge Reference Source (`ctx.inputTriggers`) ──
+  // ── 6. `@` Inline Knowledge Reference Source (`ctx.inputTriggers`) ──
   ctx.inject(['inputTriggers'], (tctx) => {
     const inputTriggers = tctx.get('inputTriggers') as
       | { registerSource(source: Record<string, unknown>): () => void }
@@ -707,7 +910,7 @@ export function apply(ctx: ClientCordisContext): void {
     tctx.effect(() => inputTriggers.registerSource(source), 'dsh-readingspace: @ reference source')
   })
 
-  // ── 6. Tool Call Views (`tool.call.toolview`) ──
+  // ── 7. Tool Call Views (`tool.call.toolview`) ──
   const toolNames = [
     'rs_overview',
     'rs_list_library',
@@ -733,12 +936,10 @@ export function apply(ctx: ClientCordisContext): void {
                 block={props.block}
                 uiStore={uiStore}
                 onOpenReader={(target) => {
-                  uiStore.navigateToReader(target)
-                  switchToNativeCompanionSidebar()
+                  uiStore.openReaderInMiniPanel(target)
                 }}
                 onOpenMindMap={(id) => {
-                  uiStore.navigateToMindMap(id)
-                  openNativeMainWorkspace()
+                  uiStore.revealMindMapSmart(id)
                 }}
               />
             ),

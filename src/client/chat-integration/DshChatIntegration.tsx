@@ -1,0 +1,1442 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import type { AnnotationStyle, HighlightAnchorMeta, HighlightColor, OptimizedHighlight } from '../../core/types.ts'
+import { rsApi } from '../api.ts'
+import { FloatingMiniDock } from '../FloatingMiniDock.tsx'
+import { RsIcon } from '../icons.tsx'
+import { SelectionToolbar, type RectLike } from '../reader/SelectionToolbar.tsx'
+import {
+  hexToRgba,
+  resolveColorToken,
+  resolveStyleLabel,
+} from '../spaces/shared-styles.ts'
+import type { ReadingSpaceUiStore } from '../state.ts'
+import { ensureRsThemeStyles, useResolvedColorScheme } from '../theme.tsx'
+
+import { extractTurnsFromChatSnapshot, type ExtractedChatTurn } from './chat-snapshot-parser.ts'
+
+export { extractTurnsFromChatSnapshot, type ExtractedChatTurn }
+
+const CHAT_COLOR_HEX: Record<string, { bg: string; line: string }> = {
+  yellow: { bg: 'rgba(234, 179, 8, 0.24)', line: '#D97706' },
+  green: { bg: 'rgba(34, 197, 94, 0.21)', line: '#16A34A' },
+  purple: { bg: 'rgba(139, 92, 246, 0.21)', line: '#7C3AED' },
+  blue: { bg: 'rgba(59, 130, 246, 0.21)', line: '#2563EB' },
+  red: { bg: 'rgba(239, 68, 68, 0.19)', line: '#DC2626' },
+}
+
+interface PaintedChatEntry {
+  hl: OptimizedHighlight
+  ranges: Range[]
+  style: AnnotationStyle
+  bg: string
+  line: string
+}
+
+let activeChatPaintedRanges: PaintedChatEntry[] = []
+const chatPaintListeners = new Set<() => void>()
+
+function notifyChatPaintChanged(): void {
+  for (const fn of chatPaintListeners) {
+    try {
+      fn()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function resolveChatColorTokens(rawColor: string | undefined): { bg: string; line: string } {
+  const c = String(rawColor || 'yellow').toLowerCase()
+  if (CHAT_COLOR_HEX[c]) return CHAT_COLOR_HEX[c]
+  const m = c.match(/^c-(#[0-9a-f]{6})$/)
+  if (m) {
+    return { bg: hexToRgba(m[1], 0.22), line: m[1] }
+  }
+  return CHAT_COLOR_HEX.yellow
+}
+
+function buildNormalizedStreamMap(textNodes: Text[]): {
+  norm: string
+  map: Array<{ node: Text; offset: number }>
+} {
+  let norm = ''
+  const map: Array<{ node: Text; offset: number }> = []
+  let prevWasSpace = false
+  for (const tn of textNodes) {
+    const val = tn.nodeValue || ''
+    for (let i = 0; i < val.length; i++) {
+      const ch = val[i]
+      if (/\s/.test(ch)) {
+        if (!prevWasSpace && norm.length > 0) {
+          norm += ' '
+          map.push({ node: tn, offset: i })
+          prevWasSpace = true
+        }
+      } else {
+        norm += ch
+        map.push({ node: tn, offset: i })
+        prevWasSpace = false
+      }
+    }
+  }
+  return { norm, map }
+}
+
+function sliceCrossNodeRanges(
+  textNodes: Text[],
+  startNode: Text,
+  startOffset: number,
+  endNode: Text,
+  endOffsetInclusive: number,
+): Range[] {
+  const out: Range[] = []
+  const sIdx = textNodes.indexOf(startNode)
+  const eIdx = textNodes.indexOf(endNode)
+  if (sIdx < 0 || eIdx < 0 || sIdx > eIdx) return out
+
+  for (let i = sIdx; i <= eIdx; i++) {
+    const tn = textNodes[i]
+    const len = (tn.nodeValue || '').length
+    if (len === 0) continue
+    const rStart = i === sIdx ? startOffset : 0
+    const rEnd = i === eIdx ? Math.min(len, endOffsetInclusive + 1) : len
+    if (rEnd <= rStart) continue
+    try {
+      const r = document.createRange()
+      r.setStart(tn, rStart)
+      r.setEnd(tn, rEnd)
+      out.push(r)
+    } catch {
+      /* ignore detached range */
+    }
+  }
+  return out
+}
+
+function buildWavyPath(x1: number, x2: number, y: number): string {
+  const step = 4.2
+  const amp = 1.65
+  let d = `M ${x1.toFixed(1)} ${y.toFixed(1)}`
+  let curX = x1
+  let dir = 1
+  while (curX < x2 - 0.5) {
+    const nextX = Math.min(x2, curX + step)
+    const midX = (curX + nextX) / 2
+    const ctrlY = y + dir * amp * 1.65
+    d += ` Q ${midX.toFixed(1)} ${ctrlY.toFixed(1)} ${nextX.toFixed(1)} ${y.toFixed(1)}`
+    curX = nextX
+    dir = -dir
+  }
+  return d
+}
+
+export function resolveChatSnapshotFromCordis(
+  ctx: { get: (name: string) => unknown },
+  sessionId?: string,
+): unknown {
+  if (!sessionId) return null
+  try {
+    const sessions = ctx.get('sessions') as { scope?: (id: string) => { get?: (k: string) => unknown } } | undefined
+    const sScope = sessions?.scope?.(sessionId)
+    const chatState =
+      (sScope?.get?.('chat') as { state?: { getSnapshot?: () => unknown }; getSnapshot?: () => unknown } | undefined) ??
+      ((ctx.get('conversation') as { chat?: { for?: (s: unknown) => { state?: { getSnapshot?: () => unknown } } } })
+        ?.chat?.for?.(sScope))
+    return chatState?.state?.getSnapshot?.() ?? (chatState as { getSnapshot?: () => unknown })?.getSnapshot?.() ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Cross-TextNode Chat Highlight Engine:
+ * Matches selections even when spanning `<code>`, `<strong>`, `<em>`, `<a>`, or list items,
+ * and feeds a non-invasive fixed SVG geometry overlay for crisp highlights, underlines, and wavy lines!
+ */
+export function paintDshSessionCustomHighlights(highlights: OptimizedHighlight[]): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  // Clean up any legacy CSS.highlights entries so there is zero double-painting
+  const cssObj = (window as unknown as { CSS?: { highlights?: Map<string, unknown> } }).CSS
+  if (cssObj?.highlights) {
+    for (const k of Array.from(cssObj.highlights.keys())) {
+      if (k.startsWith('rs-chat-')) cssObj.highlights.delete(k)
+    }
+  }
+
+  const active = highlights.filter((h) => !h.deleted && h.content.trim().length >= 2)
+  const paintedList: PaintedChatEntry[] = []
+
+  if (active.length > 0) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement
+        if (!p) return NodeFilter.FILTER_REJECT
+        if (
+          p.closest(
+            '.rs-root, [data-rs-ignore-anchor="true"], script, style, textarea, input, nav, header, aside',
+          )
+        ) {
+          return NodeFilter.FILTER_REJECT
+        }
+        if (!p.closest('main, [class*="chat"], [class*="message"], [class*="markdown"], article')) {
+          return NodeFilter.FILTER_REJECT
+        }
+        return NodeFilter.FILTER_ACCEPT
+      },
+    })
+
+    const textNodes: Text[] = []
+    let cur = walker.nextNode()
+    while (cur) {
+      if ((cur.nodeValue || '').length > 0) textNodes.push(cur as Text)
+      cur = walker.nextNode()
+    }
+
+    if (textNodes.length > 0) {
+      const { norm, map } = buildNormalizedStreamMap(textNodes)
+      for (const hl of active) {
+        const normTarget = hl.content.replace(/\s+/g, ' ').trim()
+        if (normTarget.length < 2) continue
+        const hitIdx = norm.indexOf(normTarget)
+        if (hitIdx < 0) continue
+        const startAnchor = map[hitIdx]
+        const endAnchor = map[hitIdx + normTarget.length - 1]
+        if (!startAnchor || !endAnchor) continue
+
+        const subRanges = sliceCrossNodeRanges(
+          textNodes,
+          startAnchor.node,
+          startAnchor.offset,
+          endAnchor.node,
+          endAnchor.offset,
+        )
+        if (subRanges.length === 0) continue
+
+        const styleKey: AnnotationStyle =
+          hl.style === 'underline' || hl.style === 'wavy' ? hl.style : 'highlight'
+        const tok = resolveChatColorTokens(hl.color)
+        paintedList.push({
+          hl,
+          ranges: subRanges,
+          style: styleKey,
+          bg: tok.bg,
+          line: tok.line,
+        })
+      }
+    }
+  }
+
+  activeChatPaintedRanges = paintedList
+  notifyChatPaintChanged()
+}
+
+function ChatHighlightSvgOverlay({ hidden }: { hidden: boolean }) {
+  const [, setTick] = useState(0)
+
+  useEffect(() => {
+    let rafId = 0
+    const schedule = () => {
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        setTick((t) => (t + 1) % 1000000)
+      })
+    }
+    chatPaintListeners.add(schedule)
+    window.addEventListener('resize', schedule, { passive: true })
+    document.addEventListener('scroll', schedule, { capture: true, passive: true })
+    return () => {
+      chatPaintListeners.delete(schedule)
+      window.removeEventListener('resize', schedule)
+      document.removeEventListener('scroll', schedule, true)
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [])
+
+  if (hidden || activeChatPaintedRanges.length === 0 || typeof window === 'undefined') return null
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+
+  const shapes: Array<{
+    key: string
+    style: AnnotationStyle
+    bg: string
+    line: string
+    left: number
+    top: number
+    width: number
+    height: number
+  }> = []
+
+  for (const entry of activeChatPaintedRanges) {
+    const rawRects: DOMRect[] = []
+    for (const r of entry.ranges) {
+      try {
+        for (const cr of Array.from(r.getClientRects())) {
+          if (cr.width >= 1 && cr.height >= 4 && cr.bottom > 42 && cr.top < vh - 8 && cr.right > 0 && cr.left < vw) {
+            rawRects.push(cr)
+          }
+        }
+      } catch {
+        /* ignore detached */
+      }
+    }
+    // Merge adjacent inline fragments on the same visual line (`<code>` + text) so underlines & wavy paths stay continuous!
+    rawRects.sort((a, b) => (Math.abs(a.top - b.top) > 5 ? a.top - b.top : a.left - b.left))
+    const merged: Array<{ left: number; top: number; right: number; bottom: number }> = []
+    for (const cr of rawRects) {
+      const prev = merged[merged.length - 1]
+      if (prev && Math.abs(cr.top - prev.top) <= 6 && cr.left <= prev.right + 6) {
+        prev.left = Math.min(prev.left, cr.left)
+        prev.top = Math.min(prev.top, cr.top)
+        prev.right = Math.max(prev.right, cr.right)
+        prev.bottom = Math.max(prev.bottom, cr.bottom)
+      } else {
+        merged.push({ left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom })
+      }
+    }
+    merged.forEach((m, idx) => {
+      shapes.push({
+        key: `${entry.hl.id}:${idx}`,
+        style: entry.style,
+        bg: entry.bg,
+        line: entry.line,
+        left: m.left,
+        top: m.top,
+        width: Math.max(2, m.right - m.left),
+        height: Math.max(6, m.bottom - m.top),
+      })
+    })
+  }
+
+  if (shapes.length === 0) return null
+
+  return (
+    <svg
+      data-rs-ignore-anchor="true"
+      aria-hidden="true"
+      width={vw}
+      height={vh}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        width: '100vw',
+        height: '100vh',
+        pointerEvents: 'none',
+        zIndex: 40,
+      }}
+    >
+      {shapes.map((s) => {
+        if (s.style === 'highlight') {
+          return (
+            <rect
+              key={s.key}
+              x={s.left - 1}
+              y={s.top}
+              width={s.width + 2}
+              height={s.height}
+              rx={3}
+              fill={s.bg}
+            />
+          )
+        }
+        if (s.style === 'underline') {
+          const y = s.top + s.height - 1
+          return (
+            <line
+              key={s.key}
+              x1={s.left}
+              y1={y}
+              x2={s.left + s.width}
+              y2={y}
+              stroke={s.line}
+              strokeWidth={1.9}
+              strokeLinecap="round"
+            />
+          )
+        }
+        const y = s.top + s.height - 0.5
+        return (
+          <path
+            key={s.key}
+            d={buildWavyPath(s.left, s.left + s.width, y)}
+            fill="none"
+            stroke={s.line}
+            strokeWidth={1.65}
+            strokeLinecap="round"
+          />
+        )
+      })}
+    </svg>
+  )
+}
+
+/**
+ * Assistant Turn Action Button injected into `conversation.chat.assistant-actions`.
+ * Uses a `.rs-root` themed Portal popover so light/dark contrast & `ui.iconStyle` (`Lucide` vs `Emoji`)
+ * match the main ReadingSpace workbench 100%, and strips injected UI nodes when extracting turn text!
+ */
+export function DshAssistantTurnClipButton({
+  uiStore,
+  sessionId,
+  messageId,
+  getSnapshot,
+  onOpenReaderWorkspace,
+}: {
+  uiStore: ReadingSpaceUiStore
+  sessionId?: string
+  messageId?: string
+  getSnapshot: () => unknown
+  onOpenReaderWorkspace: () => void
+}) {
+  ensureRsThemeStyles()
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const resolvedScheme = useResolvedColorScheme(ui.colorMode)
+
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 })
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    if (!menuOpen || !wrapRef.current || typeof window === 'undefined') return
+    const btnRect = wrapRef.current.getBoundingClientRect()
+    const popW = popoverRef.current?.offsetWidth || 148
+    const popH = popoverRef.current?.offsetHeight || 208
+    const left = Math.max(10, Math.min(window.innerWidth - popW - 10, Math.round(btnRect.left)))
+    const top =
+      btnRect.top - popH - 8 >= 10
+        ? Math.round(btnRect.top - popH - 8)
+        : Math.round(btnRect.bottom + 8)
+    setMenuPos({ left, top })
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (!menuOpen || typeof document === 'undefined') return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (wrapRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return
+      }
+      setMenuOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
+
+  const resolveCurrentTurn = (): ExtractedChatTurn | null => {
+    const turns = extractTurnsFromChatSnapshot(getSnapshot())
+    if (turns.length === 0) return null
+    if (messageId) {
+      const hit = turns.find((t) => t.finalMessageId === messageId)
+      if (hit) return hit
+    }
+    return turns[turns.length - 1]
+  }
+
+  /**
+   * Clean DOM fallback extractor: clones message container and strips all buttons, toolbars,
+   * metadata footers, and `[data-rs-ignore-anchor]` elements so menu text NEVER leaks into archive title!
+   */
+  const fallbackExtractDomTurnText = (): string => {
+    if (!wrapRef.current) return ''
+    const article =
+      wrapRef.current.closest('[data-message-id], article, [class*="turn"], [class*="message"]') ??
+      wrapRef.current.parentElement?.parentElement
+    if (!article) return ''
+    const clone = article.cloneNode(true) as HTMLElement
+    clone
+      .querySelectorAll(
+        '.rs-root, [data-rs-ignore-anchor="true"], button, nav, footer, svg, script, style',
+      )
+      .forEach((el) => el.remove())
+    return (clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim()
+  }
+
+  const handleClipTurn = async (includeQuestion: boolean) => {
+    const domFallback = fallbackExtractDomTurnText()
+    setMenuOpen(false)
+    const turn = resolveCurrentTurn()
+    const bodyMd = turn
+      ? includeQuestion && turn.userText
+        ? `## 提问\n\n${turn.userText}\n\n---\n\n## DeepSeek 回答\n\n${turn.assistantText}`
+        : turn.assistantText
+      : domFallback
+
+    if (!bodyMd.trim()) {
+      uiStore.showToast('未提取到本轮回答文本')
+      return
+    }
+
+    const firstMeaningfulLine =
+      (turn?.userText || bodyMd)
+        .split('\n')
+        .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
+        .find((l) => l.length >= 2) || 'DeepSeek 对话精选'
+    const rawTitle = firstMeaningfulLine.slice(0, 32)
+    const turnTag = turn?.turnNumber ?? 1
+    const sourceUrl = sessionId ? `dsh://session/${sessionId}#turn=${turnTag}` : undefined
+
+    const { archive } = await rsApi.createArchive({
+      title: `对话剪藏 · ${rawTitle}`,
+      author: 'DeepSeek Conversation',
+      itemType: 'article',
+      sourceUrl,
+      content: bodyMd,
+      tags: ['DSH对话剪藏'],
+    })
+    uiStore.bumpRefresh()
+    uiStore.showToast(`已剪藏入库：《${archive.title}》`)
+  }
+
+  const handlePushTurnToSynapse = async () => {
+    const domFallback = fallbackExtractDomTurnText()
+    setMenuOpen(false)
+    const turn = resolveCurrentTurn()
+    const text = (turn?.assistantText || domFallback).trim()
+    if (!text) return
+    await rsApi.upsertSynapse({
+      title: `对话摘录 · ${(turn?.userText || text).slice(0, 18)}`,
+      content: text.slice(0, 1200),
+      sourceTitle: 'DeepSeek 对话',
+      selected: true,
+    })
+    uiStore.bumpRefresh()
+    uiStore.revealSynapseSmart()
+    uiStore.showToast('已加入速记板')
+  }
+
+  const handleSpeakTurn = () => {
+    const domFallback = fallbackExtractDomTurnText()
+    setMenuOpen(false)
+    const turn = resolveCurrentTurn()
+    const text = (turn?.assistantText || domFallback).trim()
+    if (!text) {
+      uiStore.showToast('本轮暂无可朗读文本')
+      return
+    }
+    uiStore.playTrackNow({
+      id: `dsh-turn:${sessionId || 'cur'}:${messageId || Date.now()}`,
+      title: `对话朗读 · ${(turn?.userText || text).slice(0, 18)}`,
+      sourceTitle: 'DeepSeek 对话',
+      text,
+    })
+  }
+
+  const handleAutoGenerateTurnMindMap = async () => {
+    const domFallback = fallbackExtractDomTurnText()
+    setMenuOpen(false)
+    const turn = resolveCurrentTurn()
+    const bodyText = (
+      turn
+        ? turn.userText
+          ? `提问：${turn.userText}\n\n回答：\n${turn.assistantText}`
+          : turn.assistantText
+        : domFallback
+    ).trim()
+    if (!bodyText) {
+      uiStore.showToast('本轮暂无可提炼脑图的文本')
+      return
+    }
+    const shortTitle =
+      (turn?.userText || bodyText)
+        .split('\n')
+        .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
+        .find((l) => l.length >= 2)
+        ?.slice(0, 22) || '对话脉络导图'
+    uiStore.showToast('正在从本轮对话自动生成思维导图…')
+    try {
+      const res = await rsApi.autoGenerateMindMap({
+        sourceText: bodyText,
+        scopeLabel: '本轮对话',
+        title: `对话导图 · ${shortTitle}`,
+        modelOverride: ui.mindMapModelOverride ?? null,
+      })
+      uiStore.bumpRefresh()
+      uiStore.revealMindMapSmart(res.mindMap.id)
+      uiStore.showToast(`已生成对话脑图：《${res.mindMap.title}》`)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      data-rs-ignore-anchor="true"
+      style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+    >
+      <button
+        type="button"
+        onClick={() => setMenuOpen((v) => !v)}
+        title="存入 ReadingSpace 阅读空间 / 朗读本轮回答"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 3,
+          height: 26,
+          padding: '0 6px',
+          borderRadius: 6,
+          border: 'none',
+          background: menuOpen ? 'rgba(128,128,145,0.16)' : 'transparent',
+          color: 'inherit',
+          opacity: menuOpen ? 1 : 0.75,
+          cursor: 'pointer',
+          fontSize: 11.5,
+        }}
+      >
+        <RsIcon name="reader" mode={ui.iconStyle} size={14} />
+      </button>
+
+      {menuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="rs-root"
+            data-rs-theme={ui.theme}
+            data-rs-scheme={resolvedScheme}
+            data-rs-ignore-anchor="true"
+            style={{
+              position: 'fixed',
+              left: menuPos.left,
+              top: menuPos.top,
+              minWidth: 142,
+              padding: 5,
+              borderRadius: 'var(--rs-radius-card, 10px)',
+              background: 'var(--rs-surface, #FFFFFF)',
+              color: 'var(--rs-ink-1, #1C1917)',
+              border: '1px solid var(--rs-border-strong)',
+              boxShadow: 'var(--rs-shadow-pop, 0 14px 36px rgba(0,0,0,0.22))',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              zIndex: 10350,
+              fontSize: 12.5,
+            }}
+          >
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={() => void handleClipTurn(true)}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="inbox" mode={ui.iconStyle} size={13.5} />
+              <span>剪藏问答</span>
+            </button>
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={() => void handleClipTurn(false)}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="fileText" mode={ui.iconStyle} size={13.5} />
+              <span>仅存回答</span>
+            </button>
+            {sessionId && (
+              <button
+                type="button"
+                className="rs-nav-item"
+                onClick={() => {
+                  setMenuOpen(false)
+                  uiStore.openMultiTurnClipDrawer(sessionId)
+                }}
+                style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+              >
+                <RsIcon name="archive" mode={ui.iconStyle} size={13.5} />
+                <span>多轮精选…</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={() => void handleAutoGenerateTurnMindMap()}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="sparkles" mode={ui.iconStyle} size={13.5} />
+              <span>生成脑图</span>
+            </button>
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={() => void handlePushTurnToSynapse()}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="synapse" mode={ui.iconStyle} size={13.5} />
+              <span>入速记板</span>
+            </button>
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={handleSpeakTurn}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="audio" mode={ui.iconStyle} size={13.5} />
+              <span>朗读回答</span>
+            </button>
+            <div style={{ height: 1, background: 'var(--rs-border)', margin: '3px 4px' }} />
+            <button
+              type="button"
+              className="rs-nav-item"
+              onClick={() => {
+                setMenuOpen(false)
+                onOpenReaderWorkspace()
+              }}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsIcon name="arrowUpRight" mode={ui.iconStyle} size={13.5} />
+              <span>打开书架</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </div>
+  )
+}
+
+/**
+ * Multi-Turn Selective Conversation Clipper Drawer (`MultiTurnClipModal`).
+ */
+function MultiTurnClipModal({
+  uiStore,
+  sessionId,
+  getSnapshot,
+  onOpenReader,
+}: {
+  uiStore: ReadingSpaceUiStore
+  sessionId: string
+  getSnapshot: (sid: string) => unknown
+  onOpenReader: (archiveId: string) => void
+}) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const turns = extractTurnsFromChatSnapshot(getSnapshot(sessionId))
+  const [selectedTurns, setSelectedTurns] = useState<number[]>(() => turns.map((t) => t.turnNumber))
+  const [includeReasoning, setIncludeReasoning] = useState(false)
+  const [includeTools, setIncludeTools] = useState(false)
+  const [customTitle, setCustomTitle] = useState(
+    () => `对话精选 · ${(turns[0]?.userText || 'DeepSeek 深度研讨').slice(0, 22)}`,
+  )
+  const [saving, setSaving] = useState(false)
+
+  const toggleTurn = (num: number) => {
+    setSelectedTurns((prev) =>
+      prev.includes(num) ? prev.filter((n) => n !== num) : [...prev, num].sort((a, b) => a - b),
+    )
+  }
+
+  const handleSaveBundle = async () => {
+    const chosen = turns.filter((t) => selectedTurns.includes(t.turnNumber))
+    if (chosen.length === 0) return
+    setSaving(true)
+    try {
+      const sections = chosen.map((t) => {
+        const parts = [`## 第 ${t.turnNumber} 轮 · 提问\n\n${t.userText || '（无）'}`]
+        if (includeReasoning && t.reasoningText) {
+          parts.push(`> **深度思考摘要**\n> ${t.reasoningText.replace(/\n/g, '\n> ')}`)
+        }
+        if (includeTools && t.toolSummaryText) {
+          parts.push(`> **工具调用摘要**\n> ${t.toolSummaryText.replace(/\n/g, '\n> ')}`)
+        }
+        parts.push(`### 回答\n\n${t.assistantText || '（无）'}`)
+        return parts.join('\n\n')
+      })
+
+      const { archive } = await rsApi.createArchive({
+        title: customTitle.trim() || 'DeepSeek 多轮对话精选',
+        author: 'DeepSeek Session',
+        itemType: 'book',
+        sourceUrl: `dsh://session/${sessionId}#turn=${chosen[0].turnNumber}`,
+        content: sections.join('\n\n---\n\n'),
+        tags: ['DSH多轮精选'],
+      })
+      uiStore.closeMultiTurnClipDrawer()
+      uiStore.bumpRefresh()
+      uiStore.showToast(`已打包 ${chosen.length} 轮对话入库：《${archive.title}》`)
+      onOpenReader(archive.id)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSpeakSelectedTurns = () => {
+    const chosen = turns.filter((t) => selectedTurns.includes(t.turnNumber))
+    if (chosen.length === 0) return
+    const combinedText = chosen
+      .map((t) => `第 ${t.turnNumber} 轮提问：${t.userText}。回答：${t.assistantText}`)
+      .join('。\n\n')
+    uiStore.closeMultiTurnClipDrawer()
+    uiStore.playTrackNow({
+      id: `dsh-multi:${sessionId}:${Date.now()}`,
+      title: `${customTitle.trim() || '多轮对话'} (${chosen.length} 轮)`,
+      sourceTitle: 'DeepSeek 多轮会话',
+      text: combinedText,
+    })
+  }
+
+  return (
+    <div
+      data-rs-ignore-anchor="true"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 10300,
+        background: 'rgba(0,0,0,0.44)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 20,
+      }}
+      onClick={() => uiStore.closeMultiTurnClipDrawer()}
+    >
+      <div
+        className="rs-card"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: 'min(580px, 94vw)',
+          maxHeight: '82vh',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          boxShadow: 'var(--rs-shadow-pop)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ fontWeight: 650, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <RsIcon name="archive" mode={ui.iconStyle} size={15.5} />
+            <span>多轮对话精选打包入库</span>
+          </div>
+          <button
+            type="button"
+            className="rs-btn rs-btn-ghost"
+            onClick={() => uiStore.closeMultiTurnClipDrawer()}
+            style={{ padding: '4px 7px' }}
+          >
+            <RsIcon name="close" mode={ui.iconStyle} size={14} />
+          </button>
+        </div>
+
+        <input
+          type="text"
+          className="rs-input"
+          value={customTitle}
+          onChange={(e) => setCustomTitle(e.target.value)}
+          placeholder="输入归档文献标题..."
+        />
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--rs-ink-2)', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={includeReasoning}
+              onChange={(e) => setIncludeReasoning(e.target.checked)}
+              style={{ accentColor: 'var(--rs-accent)' }}
+            />
+            <span>附带深度思考（Reasoning）</span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--rs-ink-2)', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={includeTools}
+              onChange={(e) => setIncludeTools(e.target.checked)}
+              style={{ accentColor: 'var(--rs-accent)' }}
+            />
+            <span>附带工具调用摘要（Tool Summary）</span>
+          </label>
+        </div>
+
+        <div
+          className="rs-scroll"
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+            maxHeight: 340,
+          }}
+        >
+          {turns.map((t) => {
+            const checked = selectedTurns.includes(t.turnNumber)
+            return (
+              <label
+                key={t.turnNumber}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 9,
+                  padding: '9px 11px',
+                  borderRadius: 8,
+                  border: checked ? '1px solid var(--rs-accent)' : '1px solid var(--rs-border)',
+                  background: checked ? 'var(--rs-accent-soft)' : 'var(--rs-surface-subtle)',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleTurn(t.turnNumber)}
+                  style={{ marginTop: 3, accentColor: 'var(--rs-accent)' }}
+                />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)', marginBottom: 3 }}>
+                    第 {t.turnNumber} 轮：{t.userText.slice(0, 64) || '（无提问）'}
+                  </div>
+                  <div
+                    style={{
+                      color: 'var(--rs-ink-2)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {t.assistantText.slice(0, 96)}
+                  </div>
+                </div>
+              </label>
+            )
+          })}
+          {turns.length === 0 && (
+            <div style={{ color: 'var(--rs-ink-3)', fontSize: 12.5, padding: 14 }}>
+              当前会话暂无可打包的多轮消息记录。
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
+            disabled={selectedTurns.length === 0}
+            onClick={handleSpeakSelectedTurns}
+          >
+            <RsIcon name="audio" mode={ui.iconStyle} size={12.5} />
+            <span>朗读所选 ({selectedTurns.length} 轮)</span>
+          </button>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              onClick={() => uiStore.closeMultiTurnClipDrawer()}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              disabled={saving || selectedTurns.length === 0}
+              onClick={() => void handleSaveBundle()}
+            >
+              {saving ? '正在打包…' : `合并保存并精读 (${selectedTurns.length} 轮)`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Global Companion Floating Host mounted once on `document.body`:
+ * - Paints Three-State `CSS.highlights` on the active DSH chat session
+ * - Supports clicking existing chat highlights to edit/recolor/restyle/comment/delete in-place!
+ * - Shows `SelectionToolbar` in DSH Chat with automatic collision avoidance against DSH's native bar!
+ * - Renders `FloatingMiniDock` & out-of-flow Toast when ReadingSpace Workbench is not mounted on screen!
+ */
+export function GlobalChatCompanionHost({
+  uiStore,
+  getActiveSessionId,
+  isWorkbenchMountedOnScreen,
+  getChatSnapshot,
+  onPromoteToFullWorkspace,
+  onInsertReference,
+}: {
+  uiStore: ReadingSpaceUiStore
+  getActiveSessionId: () => string | undefined
+  isWorkbenchMountedOnScreen: () => boolean
+  getChatSnapshot: (sessionId: string) => unknown
+  onPromoteToFullWorkspace: (space: 'reader' | 'mind' | 'synapse' | 'audio' | 'home') => void
+  onInsertReference: (item: { id: string; label: string; serializedBlock: string }, plain?: boolean) => void
+}) {
+  ensureRsThemeStyles()
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const resolvedScheme = useResolvedColorScheme(ui.colorMode)
+
+  const [chatSelection, setChatSelection] = useState<{
+    mode: 'create' | 'edit'
+    rect: RectLike
+    selectedText: string
+    context: string
+    sessionId: string
+    meta: HighlightAnchorMeta
+    existingHighlight?: OptimizedHighlight
+  } | null>(null)
+
+  const [, setLayoutVisibilityTick] = useState(0)
+
+  const refreshChatHighlights = useCallback(async () => {
+    const sid = getActiveSessionId()
+    if (!sid) return
+    try {
+      const res = await rsApi.listHighlights({ filePath: `dsh-session://${sid}`, limit: 120 })
+      paintDshSessionCustomHighlights(res.highlights)
+    } catch {
+      /* ignore */
+    }
+  }, [getActiveSessionId])
+
+  useEffect(() => {
+    void refreshChatHighlights()
+  }, [refreshChatHighlights, ui.refreshTick])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const bump = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        setLayoutVisibilityTick((t) => (t + 1) % 100000)
+        void refreshChatHighlights()
+      }, 60)
+    }
+    const mo = new MutationObserver(bump)
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class', 'hidden', 'data-state'],
+    })
+    window.addEventListener('resize', bump)
+    return () => {
+      if (timer) clearTimeout(timer)
+      mo.disconnect()
+      window.removeEventListener('resize', bump)
+    }
+  }, [refreshChatHighlights])
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const onMouseUp = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null
+      if (!target || target.closest('.rs-root, [data-rs-ignore-anchor="true"], textarea, input, [contenteditable="true"]')) {
+        return
+      }
+      const clickX = ev.clientX
+      const clickY = ev.clientY
+
+      setTimeout(() => {
+        const sel = window.getSelection()
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          // Check if user clicked an existing painted chat highlight inside DSH Chat!
+          const inChatClick = target.closest('main, [class*="chat"], [class*="message"], [class*="markdown"], article')
+          if (inChatClick && activeChatPaintedRanges.length > 0) {
+            for (const entry of activeChatPaintedRanges) {
+              const rects = entry.ranges.flatMap((r) => Array.from(r.getClientRects()))
+              const hitRect = rects.find(
+                (r) =>
+                  clickX >= r.left - 3 &&
+                  clickX <= r.right + 3 &&
+                  clickY >= r.top - 3 &&
+                  clickY <= r.bottom + 4,
+              )
+              if (hitRect) {
+                const sid = getActiveSessionId() || 'current'
+                setChatSelection({
+                  mode: 'edit',
+                  rect: hitRect,
+                  selectedText: entry.hl.content,
+                  context: entry.hl.content,
+                  sessionId: sid,
+                  meta: entry.hl.meta ?? { type: 'dsh-chat', exact: entry.hl.content, sessionId: sid },
+                  existingHighlight: entry.hl,
+                })
+                return
+              }
+            }
+          }
+          setChatSelection(null)
+          return
+        }
+        const range = sel.getRangeAt(0)
+        const anc = range.commonAncestorContainer
+        const ancEl = anc.nodeType === Node.TEXT_NODE ? anc.parentElement : (anc as HTMLElement)
+        if (!ancEl || ancEl.closest('.rs-root, [data-rs-ignore-anchor="true"], textarea, input, [contenteditable="true"]')) {
+          return
+        }
+        const inChatArea = ancEl.closest('main, [class*="chat"], [class*="message"], [class*="markdown"], article')
+        if (!inChatArea) return
+
+        const text = range.toString().trim()
+        if (text.length < 2) {
+          setChatSelection(null)
+          return
+        }
+        const sid = getActiveSessionId() || 'current'
+        const blockContext = (ancEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 360)
+        const meta: HighlightAnchorMeta = {
+          type: 'dsh-chat',
+          exact: text,
+          sessionId: sid,
+        }
+        setChatSelection({
+          mode: 'create',
+          rect: range.getBoundingClientRect(),
+          selectedText: text,
+          context: blockContext,
+          sessionId: sid,
+          meta,
+        })
+        uiStore.notifySelectionChangedForPinnedQuery({
+          selectedText: text,
+          context: blockContext,
+          bookTitle: 'DeepSeek 对话',
+          filePath: `dsh-session://${sid}`,
+          sourceUrl: `dsh://session/${sid}`,
+          sourceKind: 'dsh',
+          meta,
+        })
+      }, 24)
+    }
+
+    document.addEventListener('mouseup', onMouseUp)
+    return () => document.removeEventListener('mouseup', onMouseUp)
+  }, [getActiveSessionId, uiStore])
+
+  const reloadOverviewNoop = async () => {
+    uiStore.bumpRefresh()
+  }
+
+  const workbenchMounted = isWorkbenchMountedOnScreen()
+
+  if (typeof document === 'undefined') return null
+
+  return createPortal(
+    <div
+      className="rs-root"
+      data-rs-theme={ui.theme}
+      data-rs-scheme={resolvedScheme}
+      style={{ background: 'transparent' }}
+    >
+      {/* Crisp Cross-Node SVG Highlight / Underline / Wavy Overlay for DSH Chat */}
+      <ChatHighlightSvgOverlay hidden={workbenchMounted} />
+
+      {/* Floating Selection Toolbar for DSH Chat Bubbles — Create & Edit Modes + Dodges Native Selection Bar! */}
+      {chatSelection && (
+        <SelectionToolbar
+          uiStore={uiStore}
+          mode={chatSelection.mode}
+          existingHighlight={chatSelection.existingHighlight}
+          preferPlacement="below"
+          avoidNativeSelectionBar
+          anchorRect={chatSelection.rect}
+          selectedText={chatSelection.selectedText}
+          onClose={() => setChatSelection(null)}
+          onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
+            const token = resolveColorToken(color)
+            await rsApi.upsertHighlight({
+              filePath: `dsh-session://${chatSelection.sessionId}`,
+              sourceTitle: 'DeepSeek 对话摘录',
+              sourceUrl: `dsh://session/${chatSelection.sessionId}`,
+              sourceKind: 'dsh',
+              cardTitle: chatSelection.selectedText.slice(0, 28),
+              content: chatSelection.selectedText,
+              color,
+              style,
+              meta: chatSelection.meta,
+              tags: ['DSH对话', token.label],
+            })
+            window.getSelection()?.removeAllRanges()
+            setChatSelection(null)
+            uiStore.bumpRefresh()
+            await refreshChatHighlights()
+            uiStore.showToast(`已在对话中标记${resolveStyleLabel(style)}并存入卡片库`)
+          }}
+          onUpdateHighlight={async (hl, patch) => {
+            if (patch.comment) {
+              await rsApi.addComment(hl.id, patch.comment, 'manual')
+            }
+            if (patch.color || patch.style) {
+              await rsApi.upsertHighlight({
+                id: hl.id,
+                filePath: hl.filePath,
+                sourceTitle: hl.sourceTitle,
+                sourceUrl: hl.sourceUrl,
+                sourceKind: hl.sourceKind,
+                cardTitle: hl.cardTitle,
+                content: hl.content,
+                color: patch.color ?? hl.color,
+                style: patch.style ?? hl.style,
+                meta: hl.meta,
+                tags: hl.tags,
+              })
+            }
+            setChatSelection(null)
+            uiStore.bumpRefresh()
+            await refreshChatHighlights()
+            uiStore.showToast('已更新对话标注')
+          }}
+          onDeleteHighlight={async (hl) => {
+            await rsApi.deleteHighlight(hl.id)
+            setChatSelection(null)
+            uiStore.bumpRefresh()
+            await refreshChatHighlights()
+            uiStore.showToast('已移除对话标注')
+          }}
+          onQuickQuery={(preset) => {
+            uiStore.openQuickQuery({
+              selectedText: chatSelection.selectedText,
+              context: chatSelection.context,
+              bookTitle: 'DeepSeek 对话',
+              filePath: `dsh-session://${chatSelection.sessionId}`,
+              sourceUrl: `dsh://session/${chatSelection.sessionId}`,
+              sourceKind: 'dsh',
+              meta: chatSelection.meta,
+              templateId: preset?.templateId,
+              preferredEngine: preset?.engine,
+            })
+            setChatSelection(null)
+          }}
+          onAttachMindMap={async () => {
+            const created = await rsApi.upsertHighlight({
+              filePath: `dsh-session://${chatSelection.sessionId}`,
+              sourceTitle: 'DeepSeek 对话摘录',
+              sourceUrl: `dsh://session/${chatSelection.sessionId}`,
+              sourceKind: 'dsh',
+              cardTitle: chatSelection.selectedText.slice(0, 28),
+              content: chatSelection.selectedText,
+              color: 'yellow',
+              style: 'highlight',
+              meta: chatSelection.meta,
+            })
+            const attached = await rsApi.attachHighlightToMindMap(created.highlight.id)
+            window.getSelection()?.removeAllRanges()
+            setChatSelection(null)
+            uiStore.bumpRefresh()
+            uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+            uiStore.showToast(
+              attached.alreadyAttached
+                ? `该对话摘录已在脑图中`
+                : `已加入脑图《${attached.mindMap.title}》`,
+            )
+          }}
+          onAddToSynapse={async (text) => {
+            await rsApi.upsertSynapse({
+              title: `对话摘录 · ${text.slice(0, 18)}`,
+              content: `“${text}”`,
+              sourceTitle: 'DeepSeek 对话',
+              selected: true,
+            })
+            window.getSelection()?.removeAllRanges()
+            setChatSelection(null)
+            uiStore.bumpRefresh()
+            uiStore.revealSynapseSmart()
+            uiStore.showToast('已加入速记板')
+          }}
+          onSpeakText={(text) => {
+            uiStore.playTrackNow({
+              id: `chat-sel:${Date.now()}`,
+              title: `对话选段 · ${text.slice(0, 16)}`,
+              sourceTitle: 'DeepSeek 对话',
+              text,
+            })
+            setChatSelection(null)
+          }}
+          onInsertReference={(text) => {
+            const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
+            const suffix = rawPrefix ? `\n\n${rawPrefix}` : '\n\n'
+            onInsertReference(
+              {
+                id: `chat-quote:${Date.now()}`,
+                label: `追问引用 · ${text.slice(0, 12)}`,
+                serializedBlock: `> ${text.replace(/\n/g, '\n> ')}${suffix}`,
+              },
+              true,
+            )
+            setChatSelection(null)
+          }}
+        />
+      )}
+
+      {/* Top-Row Collapsible Mini-Dock when chatting in DSH without ReadingSpace Workbench open */}
+      {!workbenchMounted && (
+        <FloatingMiniDock
+          uiStore={uiStore}
+          insideWorkbench={false}
+          onReloadOverview={reloadOverviewNoop}
+          onPromoteToFullWorkspace={(sp) => onPromoteToFullWorkspace(sp as 'reader' | 'mind' | 'synapse' | 'audio' | 'home')}
+          onInsertToComposer={onInsertReference}
+        />
+      )}
+
+      {/* Out-of-flow Bottom-Right Floating Toast when acting inside DSH Chat */}
+      {!workbenchMounted && ui.toastMessage && (
+        <div
+          className="rs-toast-floating"
+          data-rs-ignore-anchor="true"
+          onClick={() => uiStore.dismissToast()}
+          style={{
+            position: 'fixed',
+            right: 20,
+            bottom: 22,
+            zIndex: 10500,
+            maxWidth: 'min(420px, calc(100vw - 36px))',
+            padding: '9px 14px',
+            borderRadius: 'var(--rs-radius-card, 10px)',
+            background: 'var(--rs-surface)',
+            border: '1px solid var(--rs-border-strong)',
+            boxShadow: 'var(--rs-shadow-pop)',
+            color: 'var(--rs-ink-1)',
+            fontSize: 12.5,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            cursor: 'pointer',
+          }}
+        >
+          <span style={{ color: 'var(--rs-accent)', display: 'inline-flex', flexShrink: 0 }}>
+            <RsIcon name="check" mode={ui.iconStyle} size={14} />
+          </span>
+          <span style={{ lineHeight: 1.45 }}>{ui.toastMessage}</span>
+        </div>
+      )}
+
+      {/* Interactive Reading Todo Due-Reminder Toast (Works across Chat, Companion & Fullscreen!) */}
+      {ui.dueReminderTodo && (
+        <div
+          data-rs-ignore-anchor="true"
+          style={{
+            position: 'fixed',
+            right: 20,
+            bottom: 68,
+            zIndex: 10600,
+            width: 'min(360px, calc(100vw - 36px))',
+            padding: '13px 15px',
+            borderRadius: 'var(--rs-radius-card, 12px)',
+            background: 'var(--rs-surface)',
+            border: '1.5px solid var(--rs-accent)',
+            boxShadow: 'var(--rs-shadow-pop, 0 18px 42px rgba(0,0,0,0.24))',
+            color: 'var(--rs-ink-1)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 9,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 650, fontSize: 13 }}>
+              <span style={{ color: 'var(--rs-accent)', display: 'inline-flex' }}>
+                <RsIcon name="bell" mode={ui.iconStyle} size={14} />
+              </span>
+              <span>阅读待办提醒</span>
+            </div>
+            <button
+              type="button"
+              className="rs-btn rs-btn-ghost"
+              onClick={() => uiStore.setDueReminderTodo(null)}
+              style={{ padding: '2px 5px' }}
+            >
+              <RsIcon name="close" mode={ui.iconStyle} size={12} />
+            </button>
+          </div>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>{ui.dueReminderTodo.title}</div>
+          {ui.dueReminderTodo.content && ui.dueReminderTodo.content !== ui.dueReminderTodo.title && (
+            <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
+              {ui.dueReminderTodo.content.slice(0, 110)}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              style={{ padding: '5px 10px', fontSize: 11.5 }}
+              onClick={async () => {
+                const target = ui.dueReminderTodo
+                uiStore.setDueReminderTodo(null)
+                if (!target) return
+                await rsApi.toggleTodo(target.clientNoteId)
+                uiStore.bumpRefresh()
+                uiStore.showToast('已完成阅读待办')
+              }}
+            >
+              <RsIcon name="check" mode={ui.iconStyle} size={11.5} />
+              <span>完成</span>
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              style={{ padding: '5px 9px', fontSize: 11.5 }}
+              onClick={async () => {
+                const target = ui.dueReminderTodo
+                uiStore.setDueReminderTodo(null)
+                if (!target) return
+                const snoozeUntil = Date.now() + 15 * 60 * 1000
+                await rsApi.upsertQuickNote({
+                  clientNoteId: target.clientNoteId,
+                  kind: 'todo',
+                  completed: false,
+                  linkedArchiveId: target.linkedArchiveId,
+                  linkedHighlightId: target.linkedHighlightId,
+                  dueAt: snoozeUntil,
+                  remindedAt: null,
+                  recurrence: target.recurrence,
+                  priority: target.priority,
+                  externalTaskId: target.externalTaskId,
+                  externalTaskUrl: target.externalTaskUrl,
+                  title: target.title,
+                  content: target.content,
+                  tags: target.tags,
+                })
+                uiStore.bumpRefresh()
+                uiStore.showToast('已延后 15 分钟提醒')
+              }}
+            >
+              <RsIcon name="clock" mode={ui.iconStyle} size={11.5} />
+              <span>延后 15 分钟</span>
+            </button>
+            {ui.dueReminderTodo.linkedArchiveId && (
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                style={{ padding: '5px 9px', fontSize: 11.5 }}
+                onClick={() => {
+                  const arcId = ui.dueReminderTodo?.linkedArchiveId
+                  uiStore.setDueReminderTodo(null)
+                  if (arcId) {
+                    uiStore.navigateToReader(arcId)
+                    onPromoteToFullWorkspace('reader')
+                  }
+                }}
+              >
+                <RsIcon name="reader" mode={ui.iconStyle} size={11.5} />
+                <span>去阅读</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Turn Conversation Clipper Modal */}
+      {ui.multiTurnClipSessionId && (
+        <MultiTurnClipModal
+          uiStore={uiStore}
+          sessionId={ui.multiTurnClipSessionId}
+          getSnapshot={getChatSnapshot}
+          onOpenReader={(archiveId) => {
+            uiStore.navigateToReader(archiveId)
+            onPromoteToFullWorkspace('reader')
+          }}
+        />
+      )}
+    </div>,
+    document.body,
+  )
+}

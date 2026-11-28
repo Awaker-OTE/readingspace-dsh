@@ -1,27 +1,90 @@
-import { useState, useSyncExternalStore } from 'react'
-import type { GlobalSearchResult, ReadingSpaceOverview } from '../../core/types.ts'
-import { rsApi } from '../api.ts'
-import { SpaceIcon } from '../icons.tsx'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import type {
+  ArchiveItem,
+  GlobalSearchResult,
+  ReadingActivityDay,
+  ReadingSpaceOverview,
+  TtsProviderKind,
+} from '../../core/types.ts'
+import { CLIENT_DEFAULT_AI_PROMPTS, CLIENT_DEFAULT_TTS_CONFIG, CLIENT_DEFAULT_TTS_VOICES, rsApi } from '../api.ts'
+import { SpaceIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
-import {
-  annotationQuoteStyle,
-  COLOR_TOKENS,
-  STYLE_LABELS,
-  uiCard,
-  uiGhostBtn,
-  uiInput,
-  uiPillBtn,
-  uiPrimaryBtn,
-} from './shared-styles.ts'
+import { BookCoverThumb } from '../theme.tsx'
+import { annotationQuoteStyle, COLOR_TOKENS, resolveColorToken, resolveStyleLabel } from './shared-styles.ts'
+import { HomeFocusAndGoalsRow } from './VocabDeckAndHomeWidgets.tsx'
 
 export interface SpaceCommonProps {
   overview: ReadingSpaceOverview | null
   uiStore: ReadingSpaceUiStore
   onReloadOverview: () => Promise<void>
-  onInsertToComposer: (item: { id: string; label: string; serializedBlock: string }, plainDraftMode?: boolean) => void
+  onInsertToComposer: (
+    item: { id: string; label: string; serializedBlock: string },
+    plainDraftMode?: boolean,
+  ) => void
+}
+
+function buildHeatmapWeeks(activityDays: ReadingActivityDay[], weekCount = 14) {
+  const byDate = new Map<string, ReadingActivityDay>()
+  for (const d of activityDays) byDate.set(d.date, d)
+
+  const totalDays = weekCount * 7
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+
+  const dayOfWeek = (today.getDay() + 6) % 7
+  const endCursor = new Date(today)
+  endCursor.setDate(today.getDate() + (6 - dayOfWeek))
+
+  const weeks: Array<
+    Array<{
+      date: string
+      level: 0 | 1 | 2 | 3 | 4
+      minutes: number
+      highlights: number
+      notes: number
+      isFuture: boolean
+    }>
+  > = []
+
+  for (let w = weekCount - 1; w >= 0; w--) {
+    const col: (typeof weeks)[number] = []
+    for (let r = 0; r < 7; r++) {
+      const offset = w * 7 + (6 - r)
+      const cellDate = new Date(endCursor)
+      cellDate.setDate(endCursor.getDate() - offset)
+      const iso = [
+        cellDate.getFullYear(),
+        String(cellDate.getMonth() + 1).padStart(2, '0'),
+        String(cellDate.getDate()).padStart(2, '0'),
+      ].join('-')
+      const isFuture = cellDate.getTime() > today.getTime()
+      const rec = byDate.get(iso)
+      const minutes = rec?.readingMinutes ?? 0
+      const highlights = rec?.highlightsCreated ?? 0
+      const notes = rec?.notesCreated ?? 0
+      const score = minutes + highlights * 6 + notes * 5
+      const level: 0 | 1 | 2 | 3 | 4 = isFuture
+        ? 0
+        : score === 0
+          ? 0
+          : score < 15
+            ? 1
+            : score < 32
+              ? 2
+              : score < 55
+                ? 3
+                : 4
+      col.push({ date: iso, level, minutes, highlights, notes, isFuture })
+    }
+    if (col.length === 7 && weeks.length * 7 < totalDays) {
+      weeks.push(col)
+    }
+  }
+  return weeks
 }
 
 export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToComposer }: SpaceCommonProps) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [quickText, setQuickText] = useState('')
   const [isTodo, setIsTodo] = useState(false)
 
@@ -34,256 +97,414 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       tags: [isTodo ? '待办' : '闪念'],
     })
     setQuickText('')
-    uiStore.showToast(isTodo ? '已添加阅读待办' : '已捕捉思跃闪念')
+    uiStore.showToast(isTodo ? '已添加阅读待办' : '已存入闪念速记')
     await onReloadOverview()
   }
 
-  const statCards = [
-    { label: '藏书与文献', value: overview?.totalArchives ?? 0, sub: `在读 ${overview?.readingArchives ?? 0} · 已完 ${overview?.finishedArchives ?? 0}`, space: 'archive' as const, accent: '#6366f1' },
-    { label: '三态摘录卡片', value: overview?.totalHighlights ?? 0, sub: `高亮 ${overview?.byStyle.highlight ?? 0} · 下划线 ${overview?.byStyle.underline ?? 0} · 波浪 ${overview?.byStyle.wavy ?? 0}`, space: 'highlights' as const, accent: '#eab308' },
-    { label: '思跃闪念·待办', value: overview?.totalQuickNotes ?? 0, sub: `待完成任务 ${overview?.pendingTodos ?? 0} · 速记板 ${overview?.totalSynapseItems ?? 0}`, space: 'synapse' as const, accent: '#10b981' },
-    { label: '脑图与活跃天数', value: `${overview?.totalMindMaps ?? 0} / ${overview?.streakDays ?? 0}天`, sub: '点击进入脑图可视化画布', space: 'mind' as const, accent: '#8b5cf6' },
+  const statCards: Array<{
+    label: string
+    value: string | number
+    sub: string
+    space: 'archive' | 'highlights' | 'synapse' | 'mind'
+    icon: RsIconName
+  }> = [
+    {
+      label: '藏书与文献',
+      value: overview?.totalArchives ?? 0,
+      sub: `在读 ${overview?.readingArchives ?? 0} · 已读 ${overview?.finishedArchives ?? 0}`,
+      space: 'archive',
+      icon: 'archive',
+    },
+    {
+      label: '摘录卡片',
+      value: overview?.totalHighlights ?? 0,
+      sub: `高亮 ${overview?.byStyle?.highlight ?? 0} · 下划 ${overview?.byStyle?.underline ?? 0} · 波浪 ${overview?.byStyle?.wavy ?? 0}`,
+      space: 'highlights',
+      icon: 'highlights',
+    },
+    {
+      label: '闪念待办',
+      value: overview?.totalQuickNotes ?? 0,
+      sub: `待办 ${overview?.pendingTodos ?? 0} · 速记板 ${overview?.totalSynapseItems ?? 0}`,
+      space: 'synapse',
+      icon: 'synapse',
+    },
+    {
+      label: '思维导图',
+      value: `${overview?.totalMindMaps ?? 0} / ${overview?.streakDays ?? 0}d`,
+      sub: '知识结构化图谱与活跃天数',
+      space: 'mind',
+      icon: 'mind',
+    },
   ]
 
   const review = overview?.reviewHighlight
+  const heatmapWeeks = useMemo(
+    () => buildHeatmapWeeks(overview?.activityDays ?? [], 15),
+    [overview?.activityDays],
+  )
+  const quizInstruction =
+    ui.aiPrompts?.reviewQuizPrompt?.trim() || CLIENT_DEFAULT_AI_PROMPTS.reviewQuizPrompt
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Welcome Banner */}
-      <div
-        style={{
-          ...uiCard,
-          background: 'linear-gradient(120deg, rgba(79,70,229,0.14), rgba(139,92,246,0.08))',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 4 }}>
-            {overview?.libraryName || 'ReadingSpace 个人空间'}
-          </div>
-          <div style={{ fontSize: 12, opacity: 0.78 }}>
-            「藏 － 读 － 思 － 查 － 记 － 写 － 图 － 听」 · 心无旁骛的智能阅读与知识创造工作台
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" onClick={() => uiStore.setActiveSpace('archive')} style={uiPrimaryBtn}>
-            + 导入文章 / 新建书稿
-          </button>
-          <button type="button" onClick={() => uiStore.setActiveSpace('data')} style={uiGhostBtn}>
-            <SpaceIcon uiStore={uiStore} name="search" size={14} />
-            <span>全域检索</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 4 KPI Widgets */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: 12 }}>
         {statCards.map((c) => (
           <div
             key={c.label}
+            className="rs-card rs-card-interactive"
             onClick={() => uiStore.setActiveSpace(c.space)}
-            style={{
-              ...uiCard,
-              cursor: 'pointer',
-              borderTop: `3px solid ${c.accent}`,
-            }}
+            style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}
           >
-            <div style={{ fontSize: 12, opacity: 0.72, marginBottom: 4 }}>{c.label}</div>
-            <div style={{ fontSize: 24, fontWeight: 700, marginBottom: 4 }}>{c.value}</div>
-            <div style={{ fontSize: 11, opacity: 0.65 }}>{c.sub}</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, color: 'var(--rs-ink-2)', fontWeight: 500 }}>{c.label}</span>
+              <span style={{ color: 'var(--rs-ink-3)', display: 'inline-flex' }}>
+                <SpaceIcon uiStore={uiStore} name={c.icon} size={14} />
+              </span>
+            </div>
+            <div
+              className="rs-num"
+              style={{
+                fontSize: 26,
+                fontWeight: 650,
+                lineHeight: 1.15,
+                color: 'var(--rs-ink-1)',
+              }}
+            >
+              {c.value}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{c.sub}</div>
           </div>
         ))}
       </div>
 
-      {/* Two-column Dashboard Body */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 14 }}>
-        {/* Left: Continue Reading + Quick Capture */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={uiCard}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <SpaceIcon uiStore={uiStore} name="reader" size={15} />
-                <span>最近在读 · 一键续读</span>
+      <HomeFocusAndGoalsRow
+        overview={overview}
+        uiStore={uiStore}
+        onReloadOverview={onReloadOverview}
+      />
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 600, fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <span style={{ color: 'var(--rs-ink-2)', display: 'inline-flex' }}>
+                  <SpaceIcon uiStore={uiStore} name="reader" size={14.5} />
+                </span>
+                <span>最近在读</span>
               </span>
-              <span
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
                 onClick={() => uiStore.setActiveSpace('archive')}
-                style={{ fontSize: 12, color: '#818cf8', cursor: 'pointer' }}
+                style={{ padding: '4px 8px', fontSize: 12 }}
               >
-                全部藏书 →
-              </span>
+                <span>全部藏书</span>
+                <SpaceIcon uiStore={uiStore} name="arrowUpRight" size={12.5} />
+              </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {(overview?.recentArchives ?? []).slice(0, 3).map((arc) => (
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {(overview?.recentArchives ?? []).slice(0, 3).map((arc, idx) => (
                 <div
                   key={arc.id}
                   onClick={() => uiStore.navigateToReader(arc.id)}
                   style={{
                     padding: '10px 12px',
-                    borderRadius: 10,
-                    background: 'var(--dsw-alias-bg-base, rgba(0,0,0,0.1))',
+                    borderRadius: 'var(--rs-radius-ctrl)',
+                    border: '1px solid var(--rs-border)',
+                    background: 'var(--rs-surface-subtle)',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 12,
+                    gap: 13,
+                    transition: 'border-color 140ms ease, background-color 140ms ease',
                   }}
                 >
-                  <div
-                    style={{
-                      width: 36,
-                      height: 46,
-                      borderRadius: 6,
-                      background: arc.coverColor,
-                      color: '#fff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 700,
-                      fontSize: 13,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {arc.title.slice(0, 1)}
-                  </div>
+                  <BookCoverThumb title={arc.title} archive={arc} seedIndex={idx} size="sm" />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <div
+                      className="rs-display"
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 13.5,
+                        marginBottom: 7,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        color: 'var(--rs-ink-1)',
+                      }}
+                    >
                       {arc.title}
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <div style={{ flex: 1, height: 5, borderRadius: 99, background: 'rgba(128,128,145,0.2)', overflow: 'hidden' }}>
-                        <div style={{ width: `${arc.progress}%`, height: '100%', background: '#6366f1' }} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div
+                        style={{
+                          flex: 1,
+                          height: 3,
+                          borderRadius: 99,
+                          background: 'var(--rs-border-strong)',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${arc.progress}%`,
+                            height: '100%',
+                            background: 'var(--rs-accent)',
+                            borderRadius: 99,
+                          }}
+                        />
                       </div>
-                      <span style={{ fontSize: 11, opacity: 0.7 }}>{arc.progress}%</span>
+                      <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+                        {arc.progress}%
+                      </span>
                     </div>
                   </div>
                 </div>
               ))}
+              {(overview?.recentArchives ?? []).length === 0 && (
+                <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', padding: '12px 0' }}>
+                  书架暂空，点击右上角「导入文章 / 新建」开启第一篇深度阅读。
+                </div>
+              )}
             </div>
-          </div>
+          </section>
 
-          <div style={uiCard}>
-            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <SpaceIcon uiStore={uiStore} name="synapse" size={15} />
-              <span>思跃速记（低摩擦捕捉灵感与待办）</span>
-            </div>
-            <textarea
-              rows={2}
-              value={quickText}
-              onChange={(e) => setQuickText(e.target.value)}
-              placeholder="此刻读到了什么值得追问的想法？直接记下..."
-              style={{ ...uiInput, width: '100%', resize: 'vertical', marginBottom: 8 }}
-            />
+          <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-                <input type="checkbox" checked={isTodo} onChange={(e) => setIsTodo(e.target.checked)} />
-                <span>设为可执行阅读待办</span>
-              </label>
-              <button type="button" onClick={() => void handleQuickCapture()} style={uiPrimaryBtn}>
-                存入空间
-              </button>
+              <span style={{ fontWeight: 600, fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <span style={{ color: 'var(--rs-ink-2)', display: 'inline-flex' }}>
+                  <SpaceIcon uiStore={uiStore} name="synapse" size={14.5} />
+                </span>
+                <span>闪念速记</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>⌘ + Enter 速存</span>
             </div>
-          </div>
+
+            <div className="rs-composer">
+              <textarea
+                rows={3}
+                className="rs-composer-textarea"
+                value={quickText}
+                onChange={(e) => setQuickText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleQuickCapture()
+                  }
+                }}
+                placeholder="记录一闪而过的阅读思考、质疑或待查问题..."
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginTop: 8,
+                  paddingTop: 8,
+                  borderTop: '1px solid var(--rs-border)',
+                }}
+              >
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={isTodo ? 'true' : 'false'}
+                  onClick={() => setIsTodo((v) => !v)}
+                >
+                  <SpaceIcon uiStore={uiStore} name="check" size={11.5} />
+                  <span>{isTodo ? '阅读待办' : '设为待办'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-primary"
+                  disabled={!quickText.trim()}
+                  onClick={() => void handleQuickCapture()}
+                >
+                  存入空间
+                </button>
+              </div>
+            </div>
+          </section>
         </div>
 
-        {/* Right: Daily Spaced Review + Reading Activity Heatmap */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={uiCard}>
-            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <SpaceIcon uiStore={uiStore} name="dice" size={15} />
-              <span>每日漫步 · 卡片重温</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 600, fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <span style={{ color: 'var(--rs-ink-2)', display: 'inline-flex' }}>
+                  <SpaceIcon uiStore={uiStore} name="dice" size={14.5} />
+                </span>
+                <span>每日漫步 · 卡片重温</span>
+              </span>
+              {review && (
+                <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+                  {resolveStyleLabel(review.style)}
+                </span>
+              )}
             </div>
+
             {review ? (
-              <div>
-                <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 6 }}>
-                  出自《{review.sourceTitle || review.filePath}》 · {STYLE_LABELS[review.style ?? 'highlight']}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--rs-ink-3)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  出自《{String(review.sourceTitle || review.filePath || '未命名文献').split('/').pop()}》
                 </div>
-                <div style={{ lineHeight: 1.65, fontSize: 13, marginBottom: 10 }}>
+
+                <div
+                  className="rs-reading"
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 'var(--rs-radius-ctrl)',
+                    background: 'var(--rs-surface-subtle)',
+                    borderLeft: `2px solid ${resolveColorToken(review.color).hex}`,
+                    lineHeight: 1.75,
+                    fontSize: 13.5,
+                    color: 'var(--rs-ink-1)',
+                  }}
+                >
                   <span style={annotationQuoteStyle(review.style, review.color)}>“{review.content}”</span>
                 </div>
+
                 {review.comments?.[0] && (
-                  <div style={{ fontSize: 12, opacity: 0.82, padding: '6px 10px', borderRadius: 7, background: 'rgba(128,128,145,0.1)', marginBottom: 10 }}>
-                    ✎ {review.comments[0].content}
+                  <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.55, paddingLeft: 2 }}>
+                    批注：{review.comments[0].content}
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 2 }}>
                   <button
                     type="button"
+                    className="rs-btn rs-btn-pill"
                     onClick={() => uiStore.navigateToReader(review.archiveId || review.filePath, review.content)}
-                    style={uiPillBtn}
                   >
                     定位原文阅读
                   </button>
                   <button
                     type="button"
+                    className="rs-btn rs-btn-pill"
                     onClick={() =>
                       onInsertToComposer({
                         id: `hl:${review.id}`,
                         label: `复习卡 · ${(review.cardTitle || review.content).slice(0, 14)}`,
-                        serializedBlock: `<readingspace-card title="${review.cardTitle || ''}" source="${review.sourceTitle || review.filePath}">\n“${review.content}”\n</readingspace-card>\n请围绕这张旧摘录卡片向我提出 2 个苏格拉底式思考问题，检验我是否真正内化。`,
+                        serializedBlock: `<readingspace-card title="${review.cardTitle || ''}" source="${review.sourceTitle || review.filePath}">\n“${review.content}”\n</readingspace-card>\n${quizInstruction}`,
                       })
                     }
-                    style={uiPillBtn}
                   >
-                    ✦ 让 AI 考考我
+                    让 AI 考考我
                   </button>
                 </div>
               </div>
             ) : (
-              <div style={{ fontSize: 12, opacity: 0.65 }}>去阅读器里划下第一条重点卡片吧！</div>
+              <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', padding: '14px 0' }}>
+                在阅读器中划下第一条句子后，这里将每日随机唤醒旧知。
+              </div>
             )}
-          </div>
+          </section>
 
-          <div style={uiCard}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span style={{ fontWeight: 700, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <SpaceIcon uiStore={uiStore} name="flame" size={15} />
-                <span>阅读与思考热力轨迹</span>
+          <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 600, fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <span style={{ color: 'var(--rs-ink-2)', display: 'inline-flex' }}>
+                  <SpaceIcon uiStore={uiStore} name="flame" size={14.5} />
+                </span>
+                <span>阅读与思考律动</span>
               </span>
-              <span style={{ fontSize: 11, opacity: 0.65 }}>最近 14 天</span>
+              <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                过去 15 周 · 活跃 {overview?.streakDays ?? 0} 天
+              </span>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
-              {(overview?.activityDays ?? []).slice(-14).map((d) => {
-                const intensity =
-                  d.readingMinutes === 0
-                    ? 'rgba(128,128,145,0.12)'
-                    : d.readingMinutes < 20
-                      ? 'rgba(99,102,241,0.32)'
-                      : d.readingMinutes < 40
-                        ? 'rgba(99,102,241,0.62)'
-                        : '#6366f1'
-                return (
-                  <div
-                    key={d.date}
-                    title={`${d.date}：阅读 ${d.readingMinutes} 分钟 · 新增卡片 ${d.highlightsCreated}`}
+
+            <div
+              style={{
+                display: 'flex',
+                gap: 4,
+                justifyContent: 'space-between',
+                overflowX: 'auto',
+                paddingBottom: 2,
+              }}
+            >
+              {heatmapWeeks.map((week, wIdx) => (
+                <div key={wIdx} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {week.map((cell) => (
+                    <div
+                      key={cell.date}
+                      title={
+                        cell.isFuture
+                          ? cell.date
+                          : `${cell.date} · 阅读 ${cell.minutes} 分钟 · 摘录 ${cell.highlights} 条 · 速记 ${cell.notes} 条`
+                      }
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: 3,
+                        background: `var(--rs-heat-${cell.level})`,
+                        opacity: cell.isFuture ? 0.28 : 1,
+                        transition: 'background-color 150ms ease',
+                      }}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: 11,
+                color: 'var(--rs-ink-3)',
+              }}
+            >
+              <span>综合统计阅读时长、摘录卡片与闪念速记</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span>少</span>
+                {([0, 1, 2, 3, 4] as const).map((lv) => (
+                  <span
+                    key={lv}
                     style={{
-                      height: 28,
-                      borderRadius: 6,
-                      background: intensity,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: 10,
-                      opacity: 0.92,
+                      width: 9,
+                      height: 9,
+                      borderRadius: 2,
+                      background: `var(--rs-heat-${lv})`,
                     }}
-                  >
-                    {d.date.slice(8)}
-                  </div>
-                )
-              })}
+                  />
+                ))}
+                <span>多</span>
+              </div>
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </div>
   )
 }
 
-export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
-  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot)
+export function AudioSpaceView({ overview, uiStore, onReloadOverview }: SpaceCommonProps) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [allArchives, setAllArchives] = useState<ArchiveItem[]>([])
+  const [loadingArcId, setLoadingArcId] = useState<string | null>(null)
+
+  useEffect(() => {
+    void rsApi.listArchives().then((r) => setAllArchives(r.archives)).catch(() => {})
+  }, [ui.refreshTick])
+
   const current = ui.audioQueue[ui.currentTrackIndex]
+  const sentences = current?.sentences ?? []
+  const ttsCfg = ui.ttsConfig ?? CLIENT_DEFAULT_TTS_CONFIG
+  const voiceList =
+    Array.isArray(ui.ttsVoices) && ui.ttsVoices.length > 0
+      ? ui.ttsVoices
+      : CLIENT_DEFAULT_TTS_VOICES
 
   const handleListenAllHighlights = () => {
     const list = overview?.recentHighlights ?? []
@@ -293,119 +514,492 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
     }
     const combined = list
       .map((h, i) => `第 ${i + 1} 张卡片，${h.cardTitle || ''}。${h.content}。${h.comments?.[0]?.content || ''}`)
-      .join('\n')
+      .join('。 ')
     uiStore.playTrackNow({
       id: 'highlights-digest',
-      title: `精选摘录卡片合集连播 (${list.length} 张)`,
+      title: `近期摘录卡片连播 (${list.length} 张)`,
       sourceTitle: overview?.libraryName,
       text: combined,
     })
   }
 
+  const activeLyricRef = useCallback((el: HTMLDivElement | null) => {
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [])
+
+  const handlePlayArchive = async (arc: ArchiveItem) => {
+    setLoadingArcId(arc.id)
+    try {
+      const doc = await rsApi.readDocument(arc.id, { includeBinaryText: true })
+      // EPUB chapter-by-chapter playlist auto-advance!
+      if (arc.itemType === 'epub' && doc.epubSummary && doc.epubSummary.chapters.length > 1) {
+        const ch0 = await rsApi.readDocument(arc.id, { chapterIndex: 0, includeBinaryText: true })
+        uiStore.playTrackNow({
+          id: `arc:${arc.id}:ch:0`,
+          title: `${doc.title} · ${doc.epubSummary.chapters[0]?.title || '第 1 章'}`,
+          archiveId: arc.id,
+          text: ch0.content || doc.content,
+        })
+        // Enqueue subsequent chapters asynchronously so Prev/Next Chapter works seamlessly
+        void (async () => {
+          const maxCh = Math.min(doc.epubSummary!.chapters.length, 24)
+          for (let ci = 1; ci < maxCh; ci++) {
+            try {
+              const chDoc = await rsApi.readDocument(arc.id, { chapterIndex: ci, includeBinaryText: true })
+              if (chDoc.content.trim().length > 20) {
+                uiStore.enqueueTrack({
+                  id: `arc:${arc.id}:ch:${ci}`,
+                  title: `${doc.title} · ${doc.epubSummary!.chapters[ci]?.title || `第 ${ci + 1} 章`}`,
+                  archiveId: arc.id,
+                  text: chDoc.content,
+                })
+              }
+            } catch {
+              /* ignore empty chapter */
+            }
+          }
+        })()
+        return
+      }
+
+      if (!doc.content.trim()) {
+        uiStore.showToast('该文献未提取到可朗读的文本层（可能为纯扫描图像 PDF）')
+        return
+      }
+      uiStore.playTrackNow({
+        id: `arc:${arc.id}`,
+        title: doc.title,
+        archiveId: arc.id,
+        text: doc.content,
+      })
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingArcId(null)
+    }
+  }
+
+  const handleSwitchProvider = async (provider: TtsProviderKind) => {
+    if (provider === 'https' && !ttsCfg.httpsEndpoint.trim()) {
+      uiStore.setActiveSpace('settings')
+      uiStore.showToast('请先在设置面板填写 AI 语音 API 配置（支持 OpenAI / 阿里云百炼 / 硅基流动预设）')
+      return
+    }
+    const res = await rsApi.updateConfig({ tts: { provider } })
+    uiStore.syncRuntimeConfig(res.config.tts, res.config.ttsRate, res.config.quickTemplates)
+    await onReloadOverview()
+    uiStore.showToast(
+      provider === 'edge'
+        ? '已切换为 Edge TTS 语音'
+        : provider === 'https'
+          ? '已切换为 AI 语音 API'
+          : '已切换为系统本地离线语音',
+    )
+  }
+
+  const handleSelectEdgeVoice = async (edgeVoice: string) => {
+    const res = await rsApi.updateConfig({ tts: { edgeVoice } })
+    uiStore.syncRuntimeConfig(res.config.tts, res.config.ttsRate, res.config.quickTemplates)
+  }
+
+  const shelfList = allArchives.length > 0 ? allArchives : (overview?.recentArchives ?? [])
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={uiCard}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Neural Studio Player Deck */}
+      <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
               <SpaceIcon uiStore={uiStore} name="audio" size={16} />
-              <span>智能音频与听书中心（Smart Audio）</span>
+              <span>音频朗读</span>
             </div>
-            <div style={{ fontSize: 12, opacity: 0.72 }}>本机语音流式合成与多倍速队列播放，切换其他空间或对话时后台持续播报</div>
+            <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 3 }}>
+              支持全书点播（PDF / EPUB 分章连播 / Markdown）、对话回答朗读与摘录连播，内置 Edge TTS 语音、微软 Azure 官方语音与多云 AI 语音 API
+            </div>
           </div>
-          <button type="button" onClick={handleListenAllHighlights} style={uiPrimaryBtn}>
-            <SpaceIcon uiStore={uiStore} name="play" size={13} />
-            <span>一键连播近期精选摘录卡</span>
-          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="rs-segmented">
+              {(
+                [
+                  ['edge', 'Edge TTS 语音'],
+                  ['https', 'AI 语音 API'],
+                  ['browser', '系统本地语音'],
+                ] as Array<[TtsProviderKind, string]>
+              ).map(([p, label]) => (
+                <button
+                  key={p}
+                  type="button"
+                  className="rs-segmented-item"
+                  data-active={ttsCfg.provider === p ? 'true' : 'false'}
+                  onClick={() => void handleSwitchProvider(p)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {ttsCfg.provider === 'edge' && (
+              <>
+                <select
+                  className="rs-input"
+                  value={ttsCfg.edgeVoice}
+                  onChange={(e) => void handleSelectEdgeVoice(e.target.value)}
+                  style={{ fontSize: 12, padding: '5px 9px' }}
+                >
+                  {voiceList.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+                {ui.edgeCompanion?.activated ? (
+                  <span
+                    title="已连接本机 Microsoft Edge 浏览器 Edge TTS 语音服务"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 11.5,
+                      padding: '4px 10px',
+                      borderRadius: 99,
+                      background: 'var(--rs-accent-soft)',
+                      color: 'var(--rs-accent)',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span className="rs-status-dot" data-tone="online" />
+                    <span>Edge TTS 在线</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    onClick={() => void uiStore.openEdgeCompanionInBrowser()}
+                    title="打开本机 Microsoft Edge 浏览器语音服务页，连接晓晓 / 云希等 Edge TTS 语音"
+                  >
+                    <SpaceIcon uiStore={uiStore} name="arrowUpRight" size={11.5} />
+                    <span>连接 Edge TTS 语音</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {ttsCfg.provider === 'https' && (
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                onClick={() => uiStore.setActiveSpace('settings')}
+                title="前往设置面板调整 AI 语音模型与发音人"
+              >
+                <span>{ttsCfg.httpsModel || 'AI TTS'} · {ttsCfg.httpsVoice || 'default'}</span>
+              </button>
+            )}
+
+            <button type="button" className="rs-btn rs-btn-primary" onClick={handleListenAllHighlights}>
+              <SpaceIcon uiStore={uiStore} name="play" size={12.5} />
+              <span>连播摘录卡片</span>
+            </button>
+          </div>
         </div>
 
+        {/* Transport & Progress Bar */}
         <div
           style={{
-            padding: '14px 16px',
-            borderRadius: 10,
-            background: 'linear-gradient(135deg, rgba(79,70,229,0.16), rgba(14,165,233,0.10))',
+            padding: '16px 18px',
+            borderRadius: 'var(--rs-radius-ctrl)',
+            background: 'var(--rs-surface-subtle)',
+            border: '1px solid var(--rs-border)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
+            flexDirection: 'column',
             gap: 12,
           }}
         >
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
-              {current ? current.title : '暂未播放曲目（可从下方书架点播或在阅读器划词朗读）'}
-            </div>
-            <div style={{ fontSize: 12, opacity: 0.72, marginTop: 2 }}>
-              {current ? `状态：${ui.isPlaying ? '正在朗读中...' : '已暂停'} · 第 ${ui.currentSentenceIndex + 1} 句` : '就绪'}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button type="button" onClick={uiStore.togglePlayPause} disabled={!current} style={uiPrimaryBtn}>
-              <SpaceIcon uiStore={uiStore} name={ui.isPlaying ? 'pause' : 'play'} size={13} />
-              <span>{ui.isPlaying ? '暂停' : '播放'}</span>
-            </button>
-            {([0.75, 1.0, 1.25, 1.5, 2.0] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => uiStore.setSpeechRate(r)}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
+              <div
                 style={{
-                  ...uiPillBtn,
-                  background: ui.speechRate === r ? 'rgba(99,102,241,0.28)' : 'transparent',
+                  width: 44,
+                  height: 44,
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  background: 'var(--rs-primary-bg)',
+                  color: 'var(--rs-primary-fg)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
                 }}
               >
-                {r}x
+                <SpaceIcon uiStore={uiStore} name="audio" size={19} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div className="rs-display" style={{ fontWeight: 600, fontSize: 14.5, color: 'var(--rs-ink-1)' }}>
+                  {current ? current.title : '暂未播放曲目'}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 3 }}>
+                  {current
+                    ? `${ui.isLoadingAudio ? '正在合成神经网络音频…' : ui.isPlaying ? '正在播报' : '已暂停'} · 第 ${ui.currentSentenceIndex + 1} / ${Math.max(1, sentences.length)} 句${
+                        ui.audioQueue.length > 1 ? ` · 队列 ${ui.currentTrackIndex + 1}/${ui.audioQueue.length}` : ''
+                      }${ui.ttsFallbackActive ? ' · 本地降级' : ''}`
+                    : '从下方书架选择任意 PDF / EPUB / Markdown 文献或对话剪藏一键开听'}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              {ui.audioQueue.length > 1 && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  disabled={ui.currentTrackIndex <= 0}
+                  onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex - 1)}
+                  title="上一章 / 上一曲"
+                >
+                  上一章
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-secondary"
+                disabled={!current}
+                onClick={() => uiStore.stepSentence(-1)}
+                title="上一句"
+                style={{ padding: '6px 9px' }}
+              >
+                <SpaceIcon uiStore={uiStore} name="skipBack" size={13} />
               </button>
-            ))}
-            {ui.audioQueue.length > 0 && (
-              <button type="button" onClick={uiStore.clearAudioQueue} style={uiGhostBtn}>
-                清空队列
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-primary"
+                onClick={uiStore.togglePlayPause}
+                disabled={!current}
+                style={{ padding: '7px 15px' }}
+              >
+                <SpaceIcon uiStore={uiStore} name={ui.isPlaying ? 'pause' : 'play'} size={13} />
+                <span>{ui.isPlaying ? '暂停' : '播放'}</span>
               </button>
-            )}
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-secondary"
+                disabled={!current}
+                onClick={() => uiStore.stepSentence(1)}
+                title="下一句"
+                style={{ padding: '6px 9px' }}
+              >
+                <SpaceIcon uiStore={uiStore} name="skipForward" size={13} />
+              </button>
+
+              {ui.audioQueue.length > 1 && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  disabled={ui.currentTrackIndex + 1 >= ui.audioQueue.length}
+                  onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex + 1)}
+                  title="下一章 / 下一曲"
+                >
+                  下一章
+                </button>
+              )}
+
+              <div className="rs-segmented">
+                {([0.75, 1.0, 1.25, 1.5, 2.0, 2.5] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className="rs-segmented-item rs-num"
+                    data-active={ui.speechRate === r ? 'true' : 'false'}
+                    onClick={() => uiStore.setSpeechRate(r)}
+                    style={{ padding: '4px 7px', fontSize: 11.5 }}
+                  >
+                    {r}x
+                  </button>
+                ))}
+              </div>
+
+              {ui.audioQueue.length > 0 && (
+                <button type="button" className="rs-btn rs-btn-ghost" onClick={uiStore.clearAudioQueue}>
+                  清空队列
+                </button>
+              )}
+            </div>
           </div>
+
+          {current && sentences.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+                #{ui.currentSentenceIndex + 1}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, sentences.length - 1)}
+                value={ui.currentSentenceIndex}
+                onChange={(e) => uiStore.seekToSentence(Number(e.target.value))}
+                style={{ flex: 1, accentColor: 'var(--rs-accent)' }}
+              />
+              <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+                共 {sentences.length} 句
+              </span>
+            </div>
+          )}
+
+          {/* Active Playlist Queue Strip */}
+          {ui.audioQueue.length > 1 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 4 }}>
+              <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>待播队列：</span>
+              {ui.audioQueue.slice(0, 10).map((trk, qIdx) => (
+                <button
+                  key={trk.id}
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={qIdx === ui.currentTrackIndex ? 'true' : 'false'}
+                  onClick={() => uiStore.selectQueueIndex(qIdx)}
+                  style={{ fontSize: 11, padding: '2px 8px', maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  {qIdx + 1}. {trk.title}
+                </button>
+              ))}
+              {ui.audioQueue.length > 10 && (
+                <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>…共 {ui.audioQueue.length} 章/曲</span>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* Live Click-to-Seek & Auto-Scrolling Lyric Transcript */}
+        {current && sentences.length > 0 && (
+          <div
+            className="rs-scroll"
+            style={{
+              maxHeight: 220,
+              overflowY: 'auto',
+              padding: '10px 12px',
+              borderRadius: 'var(--rs-radius-ctrl)',
+              border: '1px solid var(--rs-border)',
+              background: 'var(--rs-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            {sentences.map((sent, idx) => {
+              const active = idx === ui.currentSentenceIndex
+              return (
+                <div
+                  key={idx}
+                  ref={active ? activeLyricRef : undefined}
+                  onClick={() => uiStore.seekToSentence(idx)}
+                  className="rs-reading"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    cursor: 'pointer',
+                    fontSize: 13,
+                    lineHeight: 1.65,
+                    background: active ? 'var(--rs-accent-soft)' : 'transparent',
+                    borderLeft: active ? '3px solid var(--rs-accent)' : '3px solid transparent',
+                    fontWeight: active ? 600 : 400,
+                    color: active ? 'var(--rs-ink-1)' : 'var(--rs-ink-2)',
+                    transition: 'background-color 120ms ease',
+                  }}
+                >
+                  {sent}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Quick Start from Shelf */}
-      <div style={uiCard}>
-        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <SpaceIcon uiStore={uiStore} name="archive" size={15} />
-          <span>从书架点播全文朗读</span>
+      {/* Multi-Format Bookshelf Full-Book Playlist with Real Covers */}
+      <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+          <SpaceIcon uiStore={uiStore} name="archive" size={14.5} />
+          <span>从书架点播全文（支持 PDF / EPUB / Markdown / 对话剪藏）</span>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {(overview?.recentArchives ?? []).map((arc) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {shelfList.map((arc, idx) => (
             <div
               key={arc.id}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'rgba(128,128,145,0.06)',
+                gap: 12,
+                padding: '9px 12px',
+                borderRadius: 'var(--rs-radius-ctrl)',
+                border: '1px solid var(--rs-border)',
+                background: 'var(--rs-surface-subtle)',
               }}
             >
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{arc.title}</div>
-                <div style={{ fontSize: 11, opacity: 0.65 }}>{arc.summary}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+                <BookCoverThumb title={arc.title} archive={arc} seedIndex={idx} size="sm" />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background: 'var(--rs-accent-soft)',
+                        color: 'var(--rs-accent)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {String(arc.itemType || 'markdown').toUpperCase()}
+                    </span>
+                    <span className="rs-display" style={{ fontWeight: 600, fontSize: 13.5 }}>
+                      {arc.title}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: 'var(--rs-ink-3)',
+                      marginTop: 2,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {arc.summary}
+                  </div>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void rsApi.readDocument(arc.id).then((doc) => {
-                    uiStore.playTrackNow({
-                      id: `arc:${arc.id}`,
-                      title: doc.title,
-                      text: doc.content,
+
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-primary"
+                  disabled={loadingArcId === arc.id}
+                  onClick={() => void handlePlayArchive(arc)}
+                >
+                  <SpaceIcon uiStore={uiStore} name="play" size={12} />
+                  <span>{loadingArcId === arc.id ? '提取中…' : '立即朗读'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-secondary"
+                  onClick={() => {
+                    void rsApi.readDocument(arc.id, { includeBinaryText: true }).then((doc) => {
+                      uiStore.enqueueTrack({
+                        id: `arc:${arc.id}`,
+                        title: doc.title,
+                        archiveId: arc.id,
+                        text: doc.content,
+                      })
                     })
-                  })
-                }}
-                style={uiPillBtn}
-              >
-                <SpaceIcon uiStore={uiStore} name="play" size={12} />
-                <span>立即听书</span>
-              </button>
+                  }}
+                >
+                  + 队列
+                </button>
+              </div>
             </div>
           ))}
         </div>
@@ -415,6 +1009,7 @@ export function AudioSpaceView({ overview, uiStore }: SpaceCommonProps) {
 }
 
 export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<GlobalSearchResult | null>(null)
   const [searching, setSearching] = useState(false)
@@ -443,108 +1038,120 @@ export function DataSpaceView({ overview, uiStore }: SpaceCommonProps) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={uiCard}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
               <SpaceIcon uiStore={uiStore} name="data" size={16} />
-              <span>数据中心与全域检索引擎（Super & Data Space）</span>
+              <span>全域检索与数据备份</span>
             </div>
-            <div style={{ fontSize: 12, opacity: 0.72 }}>一次检索同时穿透书架全文、三态摘录卡片、思跃闪念与思维导图节点</div>
+            <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
+              一次搜索同时穿透藏书正文、摘录卡片、闪念速记与思维导图节点
+            </div>
           </div>
-          <button type="button" onClick={() => void handleDownloadBackup()} style={uiGhostBtn}>
-            <SpaceIcon uiStore={uiStore} name="download" size={14} />
+          <button type="button" className="rs-btn rs-btn-secondary" onClick={() => void handleDownloadBackup()}>
+            <SpaceIcon uiStore={uiStore} name="download" size={13.5} />
             <span>导出全库 JSON 备份</span>
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <input
             type="text"
+            className="rs-input"
             value={query}
             onChange={(e) => void handleSearch(e.target.value)}
-            placeholder="输入关键词跨全空间检索（例如：速记板、认知幻觉、复利）..."
-            style={{ ...uiInput, flex: 1 }}
+            placeholder="输入关键词跨空间检索（书名、摘录、速记或脑图）..."
+            style={{ flex: '1 1 200px', minWidth: 0 }}
           />
-          <button type="button" onClick={() => void handleSearch(query)} style={uiPrimaryBtn}>
+          <button type="button" className="rs-btn rs-btn-primary" onClick={() => void handleSearch(query)}>
             {searching ? '检索中...' : '全域搜索'}
           </button>
         </div>
       </div>
 
-      {/* Style Distribution */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
         {(
           [
-            ['highlight', '高亮卡片 (核心命题)', overview?.byStyle.highlight ?? 0, COLOR_TOKENS.yellow.hex],
-            ['underline', '下划线卡片 (关键论据)', overview?.byStyle.underline ?? 0, COLOR_TOKENS.green.hex],
-            ['wavy', '波浪线卡片 (存疑思辨)', overview?.byStyle.wavy ?? 0, COLOR_TOKENS.purple.hex],
+            ['highlight', `高亮卡片 · ${resolveColorToken('yellow', ui.colorLabels).label}`, overview?.byStyle.highlight ?? 0, COLOR_TOKENS.yellow.hex],
+            ['underline', `下划线卡片 · ${resolveColorToken('green', ui.colorLabels).label}`, overview?.byStyle.underline ?? 0, COLOR_TOKENS.green.hex],
+            ['wavy', `波浪线卡片 · ${resolveColorToken('purple', ui.colorLabels).label}`, overview?.byStyle.wavy ?? 0, COLOR_TOKENS.purple.hex],
           ] as const
-        ).map(([k, label, count, hex]) => (
-          <div key={k} style={{ ...uiCard, borderLeft: `4px solid ${hex}` }}>
-            <div style={{ fontSize: 12, opacity: 0.75 }}>{label}</div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{count}</div>
+        ).map(([k, label, count, dotColor]) => (
+          <div key={k} className="rs-card" style={{ padding: '13px 16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--rs-ink-2)' }}>
+              <span style={{ width: 7, height: 7, borderRadius: '50%', background: dotColor }} />
+              <span>{label}</span>
+            </div>
+            <div className="rs-num" style={{ fontSize: 24, fontWeight: 650, marginTop: 6 }}>
+              {count}
+            </div>
           </div>
         ))}
       </div>
 
       {results && (
-        <div style={uiCard}>
-          <div style={{ fontWeight: 700, marginBottom: 10 }}>
-            检索结果（藏书 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 脑图节点 {results.mindMaps.length}）
+        <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--rs-ink-2)' }}>
+            检索命中：藏书 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 脑图节点 {results.mindMaps.length}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {results.archives.map((a) => (
               <div
                 key={a.id}
                 onClick={() => uiStore.navigateToReader(a.id)}
-                style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(99,102,241,0.08)', cursor: 'pointer' }}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  border: '1px solid var(--rs-border)',
+                  background: 'var(--rs-surface-subtle)',
+                  cursor: 'pointer',
+                }}
               >
-                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <SpaceIcon uiStore={uiStore} name="archive" size={14} />
-                  <span>藏书：《{a.title}》</span>
-                </span>{' '}
-                — <span style={{ fontSize: 12, opacity: 0.8 }}>{a.summary}</span>
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <SpaceIcon uiStore={uiStore} name="archive" size={13.5} />
+                  <span>《{a.title}》</span>
+                </span>
+                {a.summary && <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}> — {a.summary}</span>}
               </div>
             ))}
             {results.highlights.map((h) => (
               <div
                 key={h.id}
                 onClick={() => uiStore.navigateToReader(h.archiveId || h.filePath, h.content)}
-                style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(234,179,8,0.08)', cursor: 'pointer' }}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  border: '1px solid var(--rs-border)',
+                  background: 'var(--rs-surface-subtle)',
+                  cursor: 'pointer',
+                }}
               >
-                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <SpaceIcon uiStore={uiStore} name="highlights" size={14} />
-                  <span>卡片 ({h.cardTitle || h.sourceTitle})：</span>
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
+                  <SpaceIcon uiStore={uiStore} name="highlights" size={13.5} />
+                  <span>{h.cardTitle || h.sourceTitle || '摘录卡'}：</span>
                 </span>
-                “{h.content}”
+                <span className="rs-reading">“{h.content}”</span>
               </div>
             ))}
             {results.mindMaps.map((m) => (
               <div
                 key={`${m.docId}:${m.nodeId}`}
-                onClick={() => uiStore.navigateToMindMap(m.docId)}
-                style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(139,92,246,0.1)', cursor: 'pointer' }}
+                onClick={() => uiStore.navigateToMindMap(m.docId, m.nodeId)}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  border: '1px solid var(--rs-border)',
+                  background: 'var(--rs-surface-subtle)',
+                  cursor: 'pointer',
+                }}
               >
-                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <SpaceIcon uiStore={uiStore} name="mind" size={14} />
-                  <span>脑图《{m.docTitle}》节点：</span>
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
+                  <SpaceIcon uiStore={uiStore} name="mind" size={13.5} />
+                  <span>脑图《{m.docTitle}》：</span>
                 </span>
-                {m.nodeText}
-              </div>
-            ))}
-            {results.quickNotes.map((q) => (
-              <div
-                key={q.clientNoteId}
-                onClick={() => uiStore.setActiveSpace('synapse')}
-                style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', cursor: 'pointer' }}
-              >
-                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <SpaceIcon uiStore={uiStore} name="synapse" size={14} />
-                  <span>{q.kind === 'todo' ? '待办' : '闪念'}：{q.title}</span>
-                </span>{' '}
-                — {q.content}
+                <span>{m.nodeText}</span>
               </div>
             ))}
           </div>
