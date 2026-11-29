@@ -1,86 +1,68 @@
-# ReadingSpace for DeepSeek Harness (`dsh-readingspace`)
+# ReadingSpace for DeepSeek Harness
 
-简体中文 | [English](./README.en.md)
+在 DSH 中阅读 PDF、EPUB、Markdown 和网页，留下能跳回原文的批注。也可以直接在对话回答下方查藏书、整理摘录和设置阅读提醒。
 
-一个原生生长在 **DeepSeek Harness (`dsh`)** 中的独立个人阅读、思辨与知识创造空间——将 **「藏 － 读 － 思 － 查 － 记 － 写 － 图 － 听」** 完整闭环凝聚为一款开箱即用的插件（`v0.4.0`）。
+[下载安装](#安装) · [快速上手](#快速上手) · [图文手册](assets/user-guide/guide.zh-CN.md) · [English](README.en.md)
 
----
+![在 DSH 回答末尾打开 ReadingSpace 的全部功能](assets/user-guide/images/chat-catalog-overview.png)
 
-## 核心特性
+## 安装
 
-1. **默认 100% 独立纯净（Standalone First）**
-   - 自带专属独立空间库（默认 `~/.dsh/readingspace`），开箱即用：默认不扫描外部软件、不开启后台端口、无需额外配置 API Key。
-2. **多格式沉浸阅读与三态标注体系（Markdown / EPUB / PDF）**
-   - 内置 Markdown、EPUB（支持章节目录导航）与 PDF（基于 `pdf.js`）阅读引擎，并支持网页文章 URL 一键抓取入库。
-   - **三态标注卡片**：用 **高亮**（核心命题）、**下划线**（关键论据）、**波浪线**（存疑与发问）区分阅读意图，支持多色标签与卡片/脑图双向跳回原文位置。
-3. **双形态切换与 DSH 原生深度集成**
-   - **全屏沉浸主工作台**：左侧经典 ReadingSpace Dock，统一承载藏书、沉浸阅读、三态卡片盒、思跃闪念/待办、Synapse 速记板、交互式思维导图画布、音频朗读与阅读热力统计。
-   - **轻量伴读侧栏 & 悬浮迷你 Dock**：紧凑停靠在 DeepSeek 会话侧边，支持对话中 `@` 内联引用卡片/脑图，以及直连 DSH 原生 LLM 服务的 **快速查询浮窗**（SSE 流式输出，零额外 Key 配置）。
-4. **原生 Agent 工具集与伴读技能**
-   - 自动注册 7 个 `rs_*` 工具（`rs_overview`、`rs_list_library`、`rs_import_url`、`rs_read_document`、`rs_search_knowledge`、`rs_save_card_or_note`、`rs_upsert_mindmap`）及内置 `readingspace-companion` Skill，兼容 `desktop`、`web`、`headless`、`sdk`、`acp` 多种 Profile。
-5. **按需开启的外部生态连接器（默认关闭）**
-   - **Obsidian 库互联**：支持方式 A（直接挂载共用库）与方式 B（保持独立库 + 单向/双向同步）；所有清理操作严格限定于 DSH 独立库内，绝不误删外部真实 Obsidian Vault。
-   - **本地接收 Bridge**：按需开启后可接收 ReadingSpace Web 浏览器扩展与 MarginNote 4 推送。
-   - **语音朗读与可选 TTS**：开箱支持神经语音与浏览器朗读复盘，亦可在设置中按需配置外部 TTS 服务。
+从 [GitHub Releases](https://github.com/Awaker-OTE/readingspace-dsh/releases) 找到 `v0.4.0`，使用附件 `dsh-readingspace-0.4.0.tgz`。包内含阅读器、对话面板和图文手册。
 
----
-
-## 在 DSH 查操作
-
-在启用了 ReadingSpace 工具的 DSH 会话中，直接问「ReadingSpace 怎么导入本地 PDF？」。DSH 会查安装包内的手册，给出操作步骤与图文预览。[操作手册](assets/user-guide/guide.zh-CN.md)
-
-## 环境要求
-
-- **Node.js** `>= 20`
-- **pnpm**（推荐）
-- **DeepSeek Harness (`dsh`)** `>= 0.2.0-rc.1 < 0.3.0`
-
----
-
-## 本地开发与安装
+- DSH Desktop →「插件」→「添加插件」→ 粘贴 Release 附件的下载地址 → 确认安装并启用 ReadingSpace。
+- DSH Web → 在 Web 使用的 profile 安装。默认 profile 为 `web`，自定义环境请替换为实际 profile 名。
 
 ```bash
-# 1. 安装依赖
-pnpm install
+dsh plugin --profile web add https://github.com/Awaker-OTE/readingspace-dsh/releases/download/v0.4.0/dsh-readingspace-0.4.0.tgz
+```
 
-# 2. 类型检查、单元测试与构建（生成 lib/ 并拷贝 pdf.js 运行时资源）
+刷新界面，或按宿主提示重启。进入「插件」核对 `dsh-readingspace` 已启用，再从左侧打开 ReadingSpace。插件的宿主范围见 [包清单](package.json)，本次安装验收使用 DSH `0.2.2-rc.5`。
+
+使用社区插件市场 `dshmarket` 时，可在条目上线后搜索 ReadingSpace，从市场核对版本和安装来源。
+
+## 快速上手
+
+1. 在已配置模型的 DSH 对话中发送 `RS`。
+2. 在回答末尾打开「全部功能」→「导入 PDF」→ 选本地文件或本轮 PDF 附件。
+3. 核对书名和标签 →「导入到 ReadingSpace」→「在阅读器中打开」。
+
+输入 `/rs` 可以选用操作清单或预设提示词。遇到操作问题，可直接问「ReadingSpace 怎么导入本地 PDF？」查看安装版本的步骤和配图。
+
+## 可以做什么
+
+| 任务 | 操作 |
+| --- | --- |
+| 收录与阅读 | 导入文件或网页，查看阅读进度和章节。用高亮、下划线、波浪线区分观点、证据与疑问。 |
+| 在对话里处理资料 | 查阅藏书、定位 PDF 页码、勾选最近摘录，或剪藏本条回答。PDF 导入和阅读提醒可在提交前核对。 |
+| 整理与复习 | 把摘录送到速记板或闪卡，生成思维导图，创建阅读待办，或朗读原文。 |
+| 带着资料对话 | 在伴读侧栏保留阅读上下文，用 `@` 引用文献、摘录或导图节点，也可以切到全屏工作台。 |
+| 管理资料 | 全域检索、导出全库备份。按需连接微信读书或配置 Obsidian、滴答清单、浏览器扩展与 MarginNote。 |
+
+![在 DSH 对话旁使用 ReadingSpace 伴读侧栏](assets/user-guide/images/companion.png)
+
+资料默认存放在本机独立库 `~/.dsh/readingspace`。「设置与连接 → AI 模型与提示词 → DSH 对话集成」可分别控制对话简写、`/rs`、回答内面板和模型工具。AI 操作使用 DSH 已配置的模型，外部同步按所选服务授权。
+
+## 帮助与反馈
+
+- [图文操作手册](assets/user-guide/guide.zh-CN.md) 涵盖阅读器、对话操作、同步、备份与设置。
+- [GitHub Issues](https://github.com/Awaker-OTE/readingspace-dsh/issues) 可提交问题。请附插件版本、DSH 运行端、复现步骤和实际结果，有报错时附脱敏截图。
+
+## 开发
+
+使用 pnpm 和支持 `--experimental-strip-types` 的 Node.js 运行以下命令。
+
+```bash
+pnpm install
 pnpm run typecheck
 pnpm test
 pnpm run build
-
-# 3. 打包并安装到本地 DSH Profiles（desktop & web）
-pnpm run install:dsh
 ```
 
-执行 `pnpm run install:dsh` 完成后，重启或刷新 DeepSeek Harness 即可加载最新版本。
+完成构建后，可以用 `pnpm run install:dsh` 将本地构建安装到 Desktop 和 Web profile，或用 `node scripts/install-local.mjs desktop` 指定单个 profile。卸载使用 `node scripts/install-local.mjs --uninstall`。
 
-指定单个 Profile 安装或卸载：
+源码分别位于 [资料库与测试](src/core/)、[DSH 宿主服务](src/host/)和[工作台与阅读器](src/client/)。插件提供 9 个 `rs_*` 工具，其中 `rs_help` 查询随包手册，`rs_prepare_action` 为当前回答准备交互表单。完整定义见 [工具注册](src/host/tools.ts)。
 
-```bash
-# 仅安装到 desktop Profile
-node scripts/install-local.mjs desktop
+## 许可
 
-# 从本地 Profiles 卸载
-node scripts/install-local.mjs --uninstall
-```
-
----
-
-## 目录结构
-
-```text
-├── src/
-│   ├── core/          # 数据模型、独立空间存储引擎、EPUB 解析、示例数据与单元测试
-│   ├── host/          # Cordis 宿主入口、RPC/SSE/静态流路由、DSH 原生查询、TTS、rs_* 工具
-│   └── client/        # 工作台界面、Markdown/EPUB/PDF 阅读器、思维导图画布与聊天集成
-├── assets/            # 内置伴读 Skill 文档与插件图标（pdf.js 运行时资源在构建阶段自动拷贝）
-├── locale/            # 中英双语资源（en.json、zh.json）
-├── scripts/           # 构建脚本（esbuild）与本地 DSH Profile 安装脚本
-└── cordis.patch.yml   # DSH Cordis Bundle 补丁清单
-```
-
----
-
-## 许可协议（Source-Available）
-
-本项目采用 [ReadingSpace Source-Available License](./LICENSE)（源码公开可用协议）发布 © 2026 AwakerOTE：允许个人阅读、学习与非商业学术研究免费下载安装及安全审阅；未经书面许可，严禁任何商业用途、换皮改版与二次打包分发。
+[ReadingSpace Source-Available License](LICENSE) · © 2026 AwakerOTE
