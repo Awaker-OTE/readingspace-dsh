@@ -11,6 +11,7 @@ import {
 } from './chat-integration/DshChatIntegration.tsx'
 import { RsBtnLabel, RsIcon } from './icons.tsx'
 import { DEFAULT_TODO_REMINDER, TodoReminderFields } from './spaces/HighlightAndSynapseViews.tsx'
+import { VisualChartSpaceView, VisualReplyCard } from './spaces/VisualChartsView.tsx'
 import { ReadingSpaceWorkbench } from './ReadingSpaceWorkbench.tsx'
 import { ReadingSpaceUiStore } from './state.ts'
 import { ReadingSpaceToolCard } from './ToolCards.tsx'
@@ -25,6 +26,8 @@ export const inject = ['slots']
 
 const RS_PANEL_ID = 'dsh-readingspace'
 const RS_TAB_KIND = 'readingspace'
+const RS_VISUAL_TAB_ID = 'dsh-readingspace:visual-charts'
+const RS_VISUAL_TAB_KIND = 'readingspace-visual-charts'
 const RS_SOURCE_NAME = 'readingspace'
 const RS_REF_CACHE_KEY = 'dsh-readingspace:ref-payloads:v2'
 
@@ -71,6 +74,28 @@ function ReadingSpaceGuideIcon({ size = 18 }: { size?: number }) {
         d="M21.5 17.5H34.0C39.4 17.5 42.8 20.6 42.8 25.9C42.8 29.8 40.5 32.6 36.9 33.7L43.2 46.5H37.0L31.5 34.5H27.1V46.5H21.5V17.5ZM27.1 22.3V29.5H33.4C35.8 29.5 37.2 28.2 37.2 25.9C37.2 23.6 35.8 22.3 33.4 22.3H27.1Z"
         fill="#FAF9F6"
       />
+    </svg>
+  )
+}
+
+function VisualChartsGuideIcon({ size = 18 }: { size?: number }) {
+  const s = typeof size === 'number' ? size : 18
+  return (
+    <svg
+      width={s}
+      height={s}
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="M8 16V11" />
+      <path d="M12 16V8" />
+      <path d="M16 16V13" />
     </svg>
   )
 }
@@ -275,25 +300,42 @@ function HeaderToggleCapsule({
   ensureRsThemeStyles()
   const scheme = useResolvedColorScheme(state.colorMode)
   const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
-  const [hubOpen, setHubOpen] = useState(false)
   const [quickKind, setQuickKind] = useState<'note' | 'todo'>('note')
   const [quickInput, setQuickInput] = useState('')
   const [savingQuick, setSavingQuick] = useState(false)
+  const [chartCursor, setChartCursor] = useState(0)
   const hubWrapRef = useRef<HTMLDivElement | null>(null)
+
+  const hubOpen = state.quickHubOpen
+  const hubPinned = state.quickHubPinned
+  const hubTab = state.quickHubTab
+  const sid = sessionId || state.activeChatSessionId || undefined
+  const sessionCharts = sid && state.sessionVisualWidgets[sid] ? [...state.sessionVisualWidgets[sid]].reverse() : []
 
   useEffect(() => {
     if (sessionId) onCaptureSession(sessionId)
   }, [sessionId, onCaptureSession])
 
   useEffect(() => {
+    if (state.quickHubFocusChartId && sessionCharts.length > 0) {
+      const idx = sessionCharts.findIndex((c) => c.id === state.quickHubFocusChartId)
+      if (idx >= 0) setChartCursor(idx)
+      else setChartCursor(0)
+    } else if (chartCursor >= sessionCharts.length && sessionCharts.length > 0) {
+      setChartCursor(0)
+    }
+  }, [state.quickHubFocusChartId, sessionCharts.length])
+
+  useEffect(() => {
     if (!hubOpen || typeof document === 'undefined') return
     const onPointerDown = (e: MouseEvent) => {
+      if (hubPinned) return
       if (hubWrapRef.current && !hubWrapRef.current.contains(e.target as Node)) {
-        setHubOpen(false)
+        uiStore.setQuickHubOpen(false)
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setHubOpen(false)
+      if (e.key === 'Escape') uiStore.setQuickHubOpen(false)
     }
     document.addEventListener('mousedown', onPointerDown)
     window.addEventListener('keydown', onKey)
@@ -301,13 +343,14 @@ function HeaderToggleCapsule({
       document.removeEventListener('mousedown', onPointerDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [hubOpen])
+  }, [hubOpen, hubPinned, uiStore])
 
   const pom = state.pomodoro
   const pomMm = String(Math.floor(Math.max(0, pom.secondsLeft) / 60)).padStart(2, '0')
   const pomSs = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
   const synapseActive = state.miniPanels.synapse.open && !state.miniPanels.synapse.collapsed
-  const hubHighlighted = hubOpen || pom.running || synapseActive || state.isPlaying
+  const hubHighlighted = hubOpen || pom.running || synapseActive || state.isPlaying || sessionCharts.length > 0
+  const currentHubChart = sessionCharts[chartCursor] ?? sessionCharts[0]
 
   const handleQuickSave = async () => {
     if (!quickInput.trim() || savingQuick) return
@@ -337,9 +380,9 @@ function HeaderToggleCapsule({
       <div ref={hubWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
         <button
           type="button"
-          onClick={() => setHubOpen((v) => !v)}
+          onClick={() => uiStore.setQuickHubOpen(!hubOpen)}
           aria-label="RS 快捷台"
-          title="RS 快捷台：无需打开侧边栏，一键控制番茄时钟、速记板、极速记闪念/待办与朗读"
+          title="RS 快捷台：一键控制番茄时钟、可视化图表、速记板、闪念待办与朗读"
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -414,11 +457,158 @@ function HeaderToggleCapsule({
             role="region" aria-label="RS 快捷台面板"
             style={{
               position: 'absolute', top: 'calc(100% + 8px)', right: 0,
-              boxSizing: 'border-box', width: 'min(356px, calc(100vw - 24px))', maxHeight: 'calc(100dvh - 75px)', overflowY: 'auto',
+              boxSizing: 'border-box',
+              width: hubTab === 'charts' ? 'min(540px, calc(100vw - 24px))' : 'min(356px, calc(100vw - 24px))',
+              maxHeight: 'calc(100dvh - 75px)', overflowY: 'auto',
               padding: 12, borderRadius: 14, background: 'var(--rs-surface)', color: 'var(--rs-ink-1)',
               border: '1px solid var(--rs-border-strong)', boxShadow: 'var(--rs-shadow-pop)',
               display: 'flex', flexDirection: 'column', gap: 10, zIndex: 10300,
             }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <div className="rs-segmented" role="tablist" aria-label="快捷台视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'tools'}
+                  className="rs-segmented-item"
+                  data-active={hubTab === 'tools'}
+                  onClick={() => uiStore.setQuickHubTab('tools')}
+                >
+                  <RsBtnLabel
+                    mode={state.buttonDisplayMode}
+                    iconStyle={state.iconStyle}
+                    icon="synapse"
+                    label="快捷工具"
+                    size={11.5}
+                  />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'charts'}
+                  className="rs-segmented-item"
+                  data-active={hubTab === 'charts'}
+                  onClick={() => uiStore.setQuickHubTab('charts')}
+                >
+                  <RsBtnLabel
+                    mode={state.buttonDisplayMode}
+                    iconStyle={state.iconStyle}
+                    icon="charts"
+                    label={`可视化图表${sessionCharts.length > 0 ? ` (${sessionCharts.length})` : ''}`}
+                    size={11.5}
+                  />
+                </button>
+              </div>
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-pressed={hubPinned}
+                  aria-label={hubPinned ? '取消钉住快捷台' : '钉住快捷台'}
+                  title={hubPinned ? '已钉住：点击对话区不自动收起（再次点击可取消钉住）' : '钉住快捷台：边看图表边在底部输入框打字时不自动收起'}
+                  onClick={() => uiStore.setQuickHubPinned(!hubPinned)}
+                  style={{ padding: '3px 7px', fontSize: 11 }}
+                >
+                  <RsBtnLabel
+                    mode={state.buttonDisplayMode}
+                    iconStyle={state.iconStyle}
+                    icon="pin"
+                    label={hubPinned ? '已钉住' : '钉住'}
+                    size={11}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="收起快捷台"
+                  title="收起快捷台"
+                  onClick={() => uiStore.setQuickHubOpen(false)}
+                  style={{ padding: 4 }}
+                >
+                  <RsIcon name="close" mode={state.iconStyle} size={13} />
+                </button>
+              </div>
+            </div>
+
+            {hubTab === 'charts' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {sessionCharts.length > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      disabled={chartCursor <= 0}
+                      aria-label="上一张图表"
+                      title="查看更新的一张图表"
+                      onClick={() => setChartCursor((c) => Math.max(0, c - 1))}
+                    >
+                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronLeft" label="上一张" size={11.5} />
+                    </button>
+                    <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                      第 {chartCursor + 1} / {sessionCharts.length} 张
+                    </span>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      disabled={chartCursor >= sessionCharts.length - 1}
+                      aria-label="下一张图表"
+                      title="查看更早的一张图表"
+                      onClick={() => setChartCursor((c) => Math.min(sessionCharts.length - 1, c + 1))}
+                    >
+                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronRight" label="下一张" size={11.5} />
+                    </button>
+                  </div>
+                )}
+
+                {currentHubChart ? (
+                  <VisualReplyCard
+                    key={currentHubChart.id}
+                    uiStore={uiStore}
+                    widget={currentHubChart}
+                    surface="quick_hub"
+                  />
+                ) : (
+                  <div
+                    style={{
+                      padding: '18px 12px',
+                      borderRadius: 10,
+                      background: 'var(--rs-surface-subtle)',
+                      textAlign: 'center',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <RsIcon name="charts" mode={state.iconStyle} size={22} />
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视化图表</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                      在对话中触发可视化回复后，最新图表可在此处即时查看。
+                    </div>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-secondary"
+                      aria-label="打开可视化图表侧栏"
+                      title="打开右侧栏「可视化图表」Tab 查看收藏图表库与设置"
+                      onClick={() => {
+                        if (!hubPinned) uiStore.setQuickHubOpen(false)
+                        uiStore.openVisualChartsSidebar({ subTab: 'saved' })
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={state.buttonDisplayMode}
+                        iconStyle={state.iconStyle}
+                        icon="sidebar"
+                        label="打开图表库与设置"
+                        size={11.5}
+                      />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+            <>
             <div style={{ display: 'grid', gap: 7, padding: 8, borderRadius: 10, background: 'var(--rs-surface-subtle)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <div className="rs-segmented" role="group" aria-label="番茄时钟阶段">
@@ -450,7 +640,7 @@ function HeaderToggleCapsule({
                   aria-pressed={state.floatingPomodoroOpen} style={{ marginLeft: 'auto' }}
                   onClick={() => {
                     uiStore.setFloatingPomodoroOpen(!state.floatingPomodoroOpen)
-                    setHubOpen(false)
+                    uiStore.setQuickHubOpen(false)
                   }}>
                   <RsBtnLabel iconStyle={state.iconStyle} icon="pin"
                     label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'} />
@@ -548,7 +738,7 @@ function HeaderToggleCapsule({
                 aria-label="打开速记板"
                 title="在当前对话弹出/切换速记板"
                 onClick={() => {
-                  setHubOpen(false)
+                  uiStore.setQuickHubOpen(false)
                   onToggleSynapseQuick()
                 }}
                 style={{
@@ -607,6 +797,8 @@ function HeaderToggleCapsule({
                 </button>
               )}
             </div>
+            </>
+            )}
           </div>
         )}
       </div>
@@ -924,6 +1116,26 @@ export function apply(ctx: ClientCordisContext): void {
     uiStore.showToast(`已切回对话视图（目标会话：${targetSessionId.slice(0, 8)}）`)
   })
 
+  uiStore.registerOpenVisualChartsSidebarHandler((opts) => {
+    exitMainPanelBackToChat()
+    try {
+      const sr = ctx.get('sidebarRight') as
+        | { openTab?: (kind: string, options?: Record<string, unknown>) => void }
+        | undefined
+      if (typeof sr?.openTab === 'function') {
+        sr.openTab(
+          RS_VISUAL_TAB_KIND,
+          opts?.focusChartId ? { params: { focusChartId: opts.focusChartId } } : undefined,
+        )
+        return
+      }
+    } catch {
+      /* fallback to workspace if right sidebar controller unavailable */
+    }
+    uiStore.navigateToVisualCharts({ subTab: 'session', focusChartId: opts?.focusChartId })
+    openNativeMainWorkspace()
+  })
+
   // ── 1. Left Main Navigation Bar (`sidebar.panellist` + `main` Full-screen Workspace!) ──
   ctx.effect(
     () =>
@@ -989,7 +1201,7 @@ export function apply(ctx: ClientCordisContext): void {
                 id: RS_PANEL_ID,
                 order: 24,
                 title: () => 'ReadingSpace 阅读空间',
-                description: () => '「藏·读·思·查·记·写·图·朗」多格式阅读、XMind 导图与 AI 速查',
+                description: () => '「藏·读·思·查·记·写·图·听」多格式阅读、思维导图与 AI 速查',
                 icon: ReadingSpaceGuideIcon,
               },
             ],
@@ -1030,6 +1242,66 @@ export function apply(ctx: ClientCordisContext): void {
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <ReadingSpaceGuideIcon size={14} />
                   <span>ReadingSpace</span>
+                </span>
+              ),
+            ),
+          ),
+        )
+
+        // Independent Right-Sidebar Tab: `可视化图表` (Covers Visual Replies & Saved Chart Library)
+        push(
+          tabs.register({
+            id: RS_VISUAL_TAB_ID,
+            kind: RS_VISUAL_TAB_KIND,
+            title: () => '可视化图表',
+            keepMounted: true,
+            guide: [
+              {
+                id: RS_VISUAL_TAB_ID,
+                order: 25,
+                title: () => '可视化图表',
+                description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
+                icon: VisualChartsGuideIcon,
+              },
+            ],
+          }),
+        )
+
+        push(
+          sctx.slots.inject('sidebar.right.pane.tab', () =>
+            sctx.slots.register(
+              {
+                name: 'sidebar.right.pane.tab',
+                key: RS_VISUAL_TAB_ID,
+              },
+              () => (
+                <VisualChartSpaceView
+                  uiStore={uiStore}
+                  standaloneSidebarTab
+                  onOpenSettingsInWorkspace={() => {
+                    if (defaultModePref === 'companion') {
+                      switchToNativeCompanionSidebar()
+                    } else {
+                      openNativeMainWorkspace()
+                    }
+                  }}
+                />
+              ),
+            ),
+          ),
+        )
+
+        push(
+          sctx.slots.inject('sidebar.right.pane.tab.title', () =>
+            sctx.slots.register(
+              {
+                name: 'sidebar.right.pane.tab.title',
+                key: RS_VISUAL_TAB_ID,
+              },
+              () => (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <VisualChartsGuideIcon size={14} />
+                  <span>可视化图表</span>
                 </span>
               ),
             ),
@@ -1107,7 +1379,10 @@ export function apply(ctx: ClientCordisContext): void {
                 }
               }}
               onCaptureSession={(id) => {
-                if (id) activeSessionId = id
+                if (id) {
+                  activeSessionId = id
+                  uiStore.setActiveChatSessionId(id)
+                }
               }}
             />
           ),
@@ -1152,8 +1427,11 @@ export function apply(ctx: ClientCordisContext): void {
                 turnNumber={tnum}
                 getSnapshot={() => resolveChatSnapshotFromCordis(ctx, sid)}
                 onOpenReaderWorkspace={() => {
-                  uiStore.setActiveSpace('archive')
-                  openNativeMainWorkspace()
+                  if (defaultModePref === 'companion') {
+                    switchToNativeCompanionSidebar()
+                  } else {
+                    openNativeMainWorkspace()
+                  }
                 }}
               />
             )
@@ -1246,6 +1524,34 @@ export function apply(ctx: ClientCordisContext): void {
         }),
       'dsh-readingspace: better-sidebar tab',
     )
+
+    bctx.effect(
+      () =>
+        betterSidebar.registerTab({
+          id: RS_VISUAL_TAB_KIND,
+          title: () => '可视化图表',
+          description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
+          icon: (size = 16) => <VisualChartsGuideIcon size={size} />,
+          order: 46,
+          single: true,
+          component: ({ scope }) => {
+            if (scope?.sessionId) {
+              activeSessionId = scope.sessionId
+              uiStore.setActiveChatSessionId(scope.sessionId)
+            }
+            return (
+              <VisualChartSpaceView
+                uiStore={uiStore}
+                standaloneSidebarTab
+                onOpenSettingsInWorkspace={() => {
+                  openNativeMainWorkspace()
+                }}
+              />
+            )
+          },
+        }),
+      'dsh-readingspace: better-sidebar visual charts tab',
+    )
   })
 
   // ── 6. `@` Inline Knowledge Reference Source (`ctx.inputTriggers`) ──
@@ -1305,15 +1611,31 @@ export function apply(ctx: ClientCordisContext): void {
             const refId = `mind:${m.docId}:${m.nodeId}`
             saveRefPayload(
               refId,
-              `脑图 · ${m.nodeText.slice(0, 14)}`,
+              `导图 · ${m.nodeText.slice(0, 14)}`,
               `<readingspace-mindnode mindmap="${m.docTitle}">${m.nodeText}</readingspace-mindnode>`,
             )
             rows.push({
               name: m.nodeText,
-              description: `脑图《${m.docTitle}》节点`,
+              description: `思维导图《${m.docTitle}》节点`,
               icon: 'session',
               section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId, label: `脑图 · ${m.nodeText.slice(0, 14)}` }),
+              value: JSON.stringify({ refId, label: `导图 · ${m.nodeText.slice(0, 14)}` }),
+            })
+          }
+
+          for (const ch of (data.visualCharts ?? []).slice(0, 2)) {
+            const refId = `chart:${ch.id}`
+            saveRefPayload(
+              refId,
+              `图表 · ${ch.title.slice(0, 14)}`,
+              `<readingspace-chart id="${ch.id}" title="${ch.title}">${ch.summary || ch.title}</readingspace-chart>`,
+            )
+            rows.push({
+              name: ch.title,
+              description: `可视化图表${ch.summary ? ` · ${ch.summary.slice(0, 28)}` : ''}`,
+              icon: 'file',
+              section: 'ReadingSpace 知识空间',
+              value: JSON.stringify({ refId, label: `图表 · ${ch.title.slice(0, 14)}` }),
             })
           }
 
@@ -1344,6 +1666,8 @@ export function apply(ctx: ClientCordisContext): void {
           uiStore.navigateToReader(reference.ref.slice(4))
         } else if (reference.ref.startsWith('mind:')) {
           uiStore.navigateToMindMap(reference.ref.split(':')[1] || '')
+        } else if (reference.ref.startsWith('chart:')) {
+          uiStore.navigateToVisualCharts({ subTab: 'saved', focusChartId: reference.ref.slice(6) })
         } else {
           uiStore.openSpace('highlights')
         }
@@ -1368,6 +1692,7 @@ export function apply(ctx: ClientCordisContext): void {
     'rs_search_knowledge',
     'rs_save_card_or_note',
     'rs_upsert_mindmap',
+    'rs_show_widget',
   ]
   for (const toolName of toolNames) {
     ctx.effect(

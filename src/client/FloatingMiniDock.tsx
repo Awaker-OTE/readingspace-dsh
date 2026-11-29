@@ -244,7 +244,7 @@ function MiniMindBody({
       uiStore.selectMindMapInPlace(res.mindMap.id)
       await loadMaps()
       await onReloadOverview()
-      uiStore.showToast(`已自动生成脑图：《${res.mindMap.title}》`)
+      uiStore.showToast(`已自动生成导图：《${res.mindMap.title}》`)
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {

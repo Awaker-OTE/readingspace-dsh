@@ -65,6 +65,7 @@ export const DEFAULT_NAV_TAB_ORDER: SpaceId[] = [
   'highlights',
   'synapse',
   'mind',
+  'charts',
   'audio',
   'data',
   'settings',

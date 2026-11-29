@@ -437,7 +437,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
     }
     uiStore.revealSynapseSmart()
     await onReloadOverview()
-    uiStore.showToast(`已将 ${chosen.length} 张卡片加入速记板`)
+    uiStore.showToast(`已将 ${chosen.length} 张卡片加入速记`)
   }
 
   const handleBatchSendToChat = () => {
@@ -861,11 +861,11 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 type="button"
                 className="rs-btn rs-btn-pill"
                 disabled={selectedCardIds.length === 0 || busyAction}
-                aria-label="批量入速记板"
+                aria-label="批量加入速记"
                 title="将所选卡片批量加入速记板"
                 onClick={() => void handleBatchPushSynapse()}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="批量入速记板" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="批量加入速记" size={11.5} />
               </button>
               <button
                 type="button"
@@ -1362,8 +1362,8 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="加入速记板"
-                  title="加入速记板"
+                  aria-label="加入速记"
+                  title="加入速记"
                   onClick={() => {
                     void rsApi
                       .upsertSynapse({
@@ -1374,7 +1374,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                       })
                       .then(() => {
                         uiStore.revealSynapseSmart()
-                        uiStore.showToast('已加入速记板')
+                        uiStore.showToast('已加入速记')
                         void onReloadOverview()
                       })
                   }}
@@ -1383,7 +1383,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="synapse"
-                    label="速记板"
+                    label="加入速记"
                     size={11.5}
                   />
                 </button>
@@ -1397,8 +1397,8 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                       uiStore.revealMindMapSmart(mindMap.id, nodeId)
                       uiStore.showToast(
                         alreadyAttached
-                          ? `已在脑图《${mindMap.title}》中，已为你闪烁定位`
-                          : `已加入脑图《${mindMap.title}》`,
+                          ? `已在导图《${mindMap.title}》中，已为你闪烁定位`
+                          : `已加入导图《${mindMap.title}》`,
                       )
                     })
                   }}
@@ -1407,7 +1407,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="mind"
-                    label="脑图"
+                    label="导图"
                     size={11.5}
                   />
                 </button>
@@ -2448,7 +2448,7 @@ export function SynapsePromptBoard({
 
         {activeList.length === 0 && completedList.length === 0 && (
           <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', padding: '12px 4px' }}>
-            划选阅读器或对话中的任意语句点击「速记板」即可收集至此，支持拖拽调序、单条直填、置顶与合并。
+            划选阅读器或对话中的任意语句点击「速记」或「加入速记」即可收集至此，支持拖拽调序、单条直填、置顶与合并。
           </div>
         )}
 
@@ -3081,12 +3081,12 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="送入速记板"
-                      title="将此条闪念/待办送入速记板组装区"
+                      aria-label="加入速记"
+                      title="将此条闪念/待办加入速记板组装区"
                       onClick={() => {
                         void rsApi.sendQuickNoteToSynapse(qn.clientNoteId, false).then(() => {
                           uiStore.bumpRefresh()
-                          uiStore.showToast('已送入速记板，可在左侧或对话页组装发给 AI')
+                          uiStore.showToast('已加入速记，可在速记板或对话页组装发给 AI')
                           void onReloadOverview()
                         })
                       }}
@@ -3095,7 +3095,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="synapse"
-                        label="送入速记板"
+                        label="加入速记"
                         size={11.5}
                       />
                     </button>

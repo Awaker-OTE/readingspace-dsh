@@ -2,7 +2,6 @@ import type {
   ArchiveItem,
   MindMapDoc,
   QuickNotePayload,
-  ReadingActivityDay,
   SynapsePromptItem,
 } from './types.ts'
 
@@ -26,7 +25,7 @@ export const SEED_ARCHIVES: Array<{
       progress: 68,
       notePath: 'Library/Books/深度阅读的方法论：从划线收集到结构化创造.md',
       coverColor: 'linear-gradient(135deg, #4f46e5, #7c3aed)',
-      summary: '探讨为什么大多数人的收藏夹最终沦为数字坟墓，以及如何用卡片化批注、脑图重组与智能体追问完成真正的知识内化。',
+      summary: '探讨为什么大多数人的收藏夹最终沦为数字坟墓，以及如何用卡片化批注、导图重组与智能体追问完成真正的知识内化。',
       tags: ['阅读方法', '卡片笔记', '深度学习'],
     },
     markdownBody: `# 深度阅读的方法论：从划线收集到结构化创造
@@ -67,7 +66,7 @@ export const SEED_ARCHIVES: Array<{
 
 ## 从静态归档箱到活态外部记忆
 
-传统阅读工具将笔记锁死在静态页面中；而在原生智能体基座（Agent Harness）里，每一本书籍、每一张摘录卡片、每一棵脑图都是模型可实时检索、引用与回写的一等公民。
+传统阅读工具将笔记锁死在静态页面中；而在原生智能体基座（Agent Harness）里，每一本书籍、每一张摘录卡片、每一棵思维导图都是模型可实时检索、引用与回写的一等公民。
 
 ## 核心协同范式
 
@@ -125,7 +124,7 @@ export const SEED_HIGHLIGHTS = [
     filePath: SEED_ARCHIVES[1].meta.notePath,
     sourceTitle: SEED_ARCHIVES[1].meta.title,
     cardTitle: '活态外部记忆与知识复利',
-    content: '每一本书籍、每一张摘录卡片、每一棵脑图都是模型可实时检索、引用与回写的一等公民。',
+    content: '每一本书籍、每一张摘录卡片、每一棵思维导图都是模型可实时检索、引用与回写的一等公民。',
     style: 'highlight' as const,
     color: 'blue' as const,
     tags: ['智能体', '知识复利'],
@@ -137,7 +136,7 @@ export const SEED_HIGHLIGHTS = [
 export const SEED_MINDMAP: MindMapDoc = {
   id: 'mind-seed-reading-loop',
   title: 'ReadingSpace 深度阅读闭环体系',
-  description: '将藏书阅读、摘录卡片批注、速记板思考与脑图可视化串联在同一张知识画布中',
+  description: '将藏书阅读、摘录卡片批注、速记板思考与思维导图可视化串联在同一张知识画布中',
   linkedArchiveId: 'arc-smart-reading',
   createdAt: Date.now() - 7200_000,
   updatedAt: Date.now() - 1800_000,
@@ -230,21 +229,3 @@ export const SEED_SYNAPSE_STAGING: Array<Omit<SynapsePromptItem, 'createdAt' | '
     selected: true,
   },
 ]
-
-export function generateSeedActivityDays(): ReadingActivityDay[] {
-  const days: ReadingActivityDay[] = []
-  const now = new Date()
-  const pattern = [18, 35, 0, 42, 25, 50, 15, 30, 45, 20, 60, 12, 38, 28]
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 86400_000)
-    const dateStr = d.toISOString().slice(0, 10)
-    const mins = pattern[13 - i] ?? 20
-    days.push({
-      date: dateStr,
-      readingMinutes: mins,
-      highlightsCreated: mins > 0 ? Math.max(1, Math.round(mins / 18)) : 0,
-      notesCreated: mins >= 35 ? 1 : 0,
-    })
-  }
-  return days
-}

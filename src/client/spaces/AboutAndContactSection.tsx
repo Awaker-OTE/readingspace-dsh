@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { RsBtnLabel, RsIcon, SpaceIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.5.0'
 const OFFICIAL_SITE_URL = 'https://readingspace.pages.dev'
 const GITHUB_REPO_URL = 'https://github.com/Awaker-OTE/readingspace-dsh'
 const GITHUB_ISSUES_URL = 'https://github.com/Awaker-OTE/readingspace-dsh/issues'
@@ -39,7 +39,7 @@ const READINGSPACE_PLATFORMS: readonly PlatformItem[] = [
     name: 'DeepSeek Harness (DSH)',
     badge: '当前端',
     current: true,
-    desc: 'AI 对话伴读、独立本地书库（PDF / EPUB / MD / 网页剪藏）、智能摘录卡片、XMind 级脑图、Edge/云端语音与本地多端接收中枢',
+    desc: 'AI 对话伴读、可视化回复图表、独立藏书文献库（PDF / EPUB / MD / 网页剪藏）、智能摘录卡片、思维导图、Edge/云端语音与本地多端接收中枢',
     href: GITHUB_REPO_URL,
     linkLabel: 'GitHub 源码仓库',
   },
@@ -258,7 +258,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
           <strong style={{ color: 'var(--rs-ink-1)' }}>DeepSeek Harness (DSH)</strong>、
           <strong style={{ color: 'var(--rs-ink-1)' }}>Obsidian</strong>、
           <strong style={{ color: 'var(--rs-ink-1)' }}>Web 浏览器</strong> 与{' '}
-          <strong style={{ color: 'var(--rs-ink-1)' }}>MarginNote 4</strong> 四个平台。四端配合后，多格式精读、划词批注、网页剪藏、脑图推演、语音伴读与 AI 深度研讨可以自然汇入同一套知识工作流。
+          <strong style={{ color: 'var(--rs-ink-1)' }}>MarginNote 4</strong> 四个平台。四端配合后，多格式精读、划词批注、网页剪藏、导图推演、语音伴读与 AI 深度研讨可以自然汇入同一套知识工作流。
         </div>
 
         {/* 4-Platform Ecosystem Grid */}

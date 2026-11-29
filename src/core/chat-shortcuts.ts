@@ -5,32 +5,67 @@ export interface ChatPromptEntry {
   enabled: boolean
 }
 
+export type VisualReplyMode = 'off' | 'on_demand' | 'always'
+export type VisualReplyPlacement = 'turn_tail' | 'rs_panel' | 'sidebar_tab' | 'quick_hub'
+
 export interface ChatIntegrationSettings {
   aliasesEnabled: boolean
   slashCommandEnabled: boolean
   panelsEnabled: boolean
   toolsEnabled: boolean
+  visualReplyMode: VisualReplyMode
+  visualReplyPlacement: VisualReplyPlacement
+  visualAutoOpenSidebar: boolean
+  visualAutoOpenQuickHub: boolean
+  visualShowHistory: boolean
 }
 
-const DEFAULT_CHAT_INTEGRATION: ChatIntegrationSettings = {
+const VALID_VISUAL_MODES: readonly VisualReplyMode[] = ['off', 'on_demand', 'always']
+const VALID_VISUAL_PLACEMENTS: readonly VisualReplyPlacement[] = ['turn_tail', 'rs_panel', 'sidebar_tab', 'quick_hub']
+const BOOLEAN_INTEGRATION_KEYS = [
+  'aliasesEnabled',
+  'slashCommandEnabled',
+  'panelsEnabled',
+  'toolsEnabled',
+  'visualAutoOpenSidebar',
+  'visualAutoOpenQuickHub',
+  'visualShowHistory',
+] as const
+
+export const DEFAULT_CHAT_INTEGRATION: ChatIntegrationSettings = {
   aliasesEnabled: true,
   slashCommandEnabled: true,
   panelsEnabled: true,
   toolsEnabled: true,
+  visualReplyMode: 'on_demand',
+  visualReplyPlacement: 'turn_tail',
+  visualAutoOpenSidebar: true,
+  visualAutoOpenQuickHub: true,
+  visualShowHistory: true,
 }
 
 export function normalizeChatIntegration(value: unknown, current = DEFAULT_CHAT_INTEGRATION): ChatIntegrationSettings {
-  const settings = { ...current }
+  const settings: ChatIntegrationSettings = { ...DEFAULT_CHAT_INTEGRATION, ...current }
   if (!value || typeof value !== 'object') return settings
   const input = value as Record<string, unknown>
-  for (const key of Object.keys(DEFAULT_CHAT_INTEGRATION) as (keyof ChatIntegrationSettings)[]) {
+  for (const key of BOOLEAN_INTEGRATION_KEYS) {
     const enabled = input[key]
     if (typeof enabled === 'boolean') settings[key] = enabled
+  }
+  if (typeof input.visualReplyMode === 'string' && (VALID_VISUAL_MODES as readonly string[]).includes(input.visualReplyMode)) {
+    settings.visualReplyMode = input.visualReplyMode as VisualReplyMode
+  }
+  if (
+    typeof input.visualReplyPlacement === 'string' &&
+    (VALID_VISUAL_PLACEMENTS as readonly string[]).includes(input.visualReplyPlacement)
+  ) {
+    settings.visualReplyPlacement = input.visualReplyPlacement as VisualReplyPlacement
   }
   return settings
 }
 
 export function isReadingSpaceToolEnabled(name: string, settings: ChatIntegrationSettings): boolean {
+  if (name === 'rs_show_widget') return settings.visualReplyMode !== 'off'
   return settings.toolsEnabled && (name !== 'rs_prepare_action' || settings.panelsEnabled)
 }
 
@@ -63,7 +98,7 @@ export const DEFAULT_CHAT_PROMPTS: readonly ChatPromptEntry[] = [
   {
     id: 'recent-excerpts',
     title: '最近摘录',
-    text: '请打开 ReadingSpace 最近一批摘录的勾选面板，显示原句和出处，我来选哪些加入速记板。',
+    text: '请打开 ReadingSpace 最近一批摘录的勾选面板，显示原句和出处，我来选哪些加入速记。',
     enabled: true,
   },
   {
@@ -80,7 +115,7 @@ export const DEFAULT_CHAT_PROMPTS: readonly ChatPromptEntry[] = [
   },
   {
     id: 'search-library',
-    title: '查馆藏',
+    title: '查藏书文献',
     text: '请在 ReadingSpace 查找标题含「填入关键词」的文献，列出标题和阅读状态。',
     enabled: false,
   },

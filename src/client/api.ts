@@ -59,6 +59,8 @@ import type {
   ToolbarId,
   TtsCloudPresetId,
   TtsEngineConfig,
+  VisualChartDoc,
+  VisualChartKind,
   VocabMasteryLevel,
   WeReadAuthSessionInfo,
   WeReadImportPreview,
@@ -211,6 +213,7 @@ export const CLIENT_DEFAULT_NAV_TAB_ORDER: SpaceId[] = [
   'highlights',
   'synapse',
   'mind',
+  'charts',
   'audio',
   'data',
   'settings',
@@ -1122,6 +1125,9 @@ export const rsApi = {
   }) =>
     callReadingSpaceApi<{ day: ReadingActivityDay; overview: ReadingSpaceOverview }>('activity.record', delta),
 
+  clearActivity: (options?: { includePomodoroHistory?: boolean }) =>
+    callReadingSpaceApi<{ overview: ReadingSpaceOverview }>('activity.clear', options ?? {}),
+
   previewWeRead: (rawText: string, overrideTitle?: string, overrideAuthor?: string) =>
     callReadingSpaceApi<{ preview: WeReadImportPreview }>('archives.previewWeRead', {
       rawText,
@@ -1340,6 +1346,43 @@ export const rsApi = {
       { ids },
     ),
 
+  listVisualCharts: async () => {
+    const res = await callReadingSpaceApi<{ visualCharts?: VisualChartDoc[] }>('visualCharts.list')
+    return { visualCharts: Array.isArray(res.visualCharts) ? res.visualCharts : [] }
+  },
+
+  saveVisualChart: (params: {
+    id?: string
+    title: string
+    summary?: string
+    kind?: VisualChartKind
+    widgetCode: string
+    tags?: string[]
+    sessionId?: string
+    turn?: number
+    linkedArchiveId?: string
+  }) =>
+    callReadingSpaceApi<{
+      chart: VisualChartDoc
+      visualCharts: VisualChartDoc[]
+      overview: ReadingSpaceOverview
+    }>('visualCharts.save', params),
+
+  deleteVisualChart: (chartId: string) =>
+    callReadingSpaceApi<{
+      deleted: boolean
+      removedId: string
+      visualCharts: VisualChartDoc[]
+      overview: ReadingSpaceOverview
+    }>('visualCharts.delete', { chartId }),
+
+  batchDeleteVisualCharts: (ids: string[]) =>
+    callReadingSpaceApi<{
+      removedCount: number
+      visualCharts: VisualChartDoc[]
+      overview: ReadingSpaceOverview
+    }>('visualCharts.batchDelete', { ids }),
+
   globalSearch: (query: string, signal?: AbortSignal) =>
     callReadingSpaceApi<GlobalSearchResult>('search.global', { query }, signal),
 
@@ -1350,7 +1393,7 @@ export const rsApi = {
   downloadFullLibraryZip: async (): Promise<Blob> => {
     const res = await fetch(resolvePluginSubUrl('raw/backup-zip'), { method: 'GET' })
     if (!res.ok) {
-      let msg = `完整资料库打包下载失败 (HTTP ${res.status})`
+      let msg = `完整知识库打包下载失败 (HTTP ${res.status})`
       try {
         const errJson = (await res.json()) as { error?: { message?: string } }
         if (errJson?.error?.message) msg = errJson.error.message

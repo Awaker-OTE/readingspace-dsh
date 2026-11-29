@@ -417,7 +417,6 @@ export function DailyReadingGoalsWidget({
       } else {
         await rsApi.recordActivity({
           checkedIn: true,
-          readingMinutes: todayMinutes === 0 ? 5 : 0,
         })
         await onReloadOverview()
         uiStore.showToast('已完成今日阅读打卡，继续保持阅读律动')

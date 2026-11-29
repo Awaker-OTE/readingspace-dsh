@@ -489,12 +489,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="脑图"
+                  aria-label="导图"
                   title="幂等加入思维导图并打开导图浮窗"
                   onClick={() => void onAttachMindMap(existingHighlight)}
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="脑图" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={12} />
                 </button>
               )}
 
@@ -502,12 +502,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="速记板"
-                  title="加入速记板"
+                  aria-label="加入速记"
+                  title="加入速记"
                   onClick={() => void onAddToSynapse(effectiveText)}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记板" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11.5} />
                 </button>
               )}
 
@@ -585,8 +585,8 @@ export function SelectionToolbar({
             { key: 'dictionary', label: '词典' },
             { key: 'syntax', label: '句法' },
             ...(onClipSelection ? [{ key: 'clip', label: '剪藏' }] : []),
-            { key: 'mind', label: '脑图' },
-            { key: 'synapse', label: '速记板' },
+            { key: 'mind', label: '导图' },
+            { key: 'synapse', label: '速记' },
             { key: 'speak', label: '朗读' },
             { key: 'quote', label: '引用' },
             { key: 'copy', label: '复制' },

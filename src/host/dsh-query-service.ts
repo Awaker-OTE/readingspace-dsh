@@ -444,7 +444,7 @@ export class DshNativeQueryRuntime {
         sendEvent('tool_step', {
           tool: 'rs_search_knowledge',
           status: 'running',
-          summary: `正在检索 ReadingSpace 全库与「${selectedText.slice(0, 22)}」相关的历史摘录卡与脑图…`,
+          summary: `正在检索 ReadingSpace 全库与「${selectedText.slice(0, 22)}」相关的历史摘录卡与思维导图…`,
         })
         const keywords = selectedText
           .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -463,7 +463,7 @@ export class DshNativeQueryRuntime {
           )
         }
         for (const m of searchRes.mindMaps.slice(0, 4)) {
-          hitLines.push(`- [脑图《${m.docTitle}》节点]: ${m.nodeText}`)
+          hitLines.push(`- [思维导图《${m.docTitle}》节点]: ${m.nodeText}`)
         }
         for (const q of searchRes.quickNotes.slice(0, 3)) {
           hitLines.push(`- [闪念速记《${q.title}》]: ${q.content.slice(0, 120)}`)
@@ -471,7 +471,7 @@ export class DshNativeQueryRuntime {
         sendEvent('tool_step', {
           tool: 'rs_search_knowledge',
           status: 'done',
-          summary: `已检索全库，命中 ${searchRes.highlights.length} 张卡片、${searchRes.mindMaps.length} 个脑图节点`,
+          summary: `已检索全库，命中 ${searchRes.highlights.length} 张卡片、${searchRes.mindMaps.length} 个导图节点`,
         })
 
         if (payload.archiveId) {

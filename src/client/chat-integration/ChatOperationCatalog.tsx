@@ -82,6 +82,12 @@ export function openChatOperationLink(
     case 'multi-turn':
       uiStore.openMultiTurnClipDrawer(sessionId)
       return
+    case 'visual-sidebar':
+      uiStore.openVisualChartsSidebar({ subTab: 'session' })
+      return
+    case 'visual-charts':
+      uiStore.navigateToVisualCharts({ subTab: link.subTab })
+      break
     case 'settings':
       uiStore.navigateToSettings(link.tab, { focusSection: link.focus })
       break

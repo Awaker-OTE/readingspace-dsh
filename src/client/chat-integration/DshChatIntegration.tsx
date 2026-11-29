@@ -626,7 +626,7 @@ export function DshAssistantTurnClipButton({
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast('已加入速记板')
+    uiStore.showToast('已加入速记')
   }
 
   const handleSpeakTurn = () => {
@@ -658,7 +658,7 @@ export function DshAssistantTurnClipButton({
         : domFallback
     ).trim()
     if (!bodyText) {
-      uiStore.showToast('本轮暂无可提炼脑图的文本')
+      uiStore.showToast('本轮暂无可提炼导图的文本')
       return
     }
     const shortTitle =
@@ -678,7 +678,7 @@ export function DshAssistantTurnClipButton({
       uiStore.bumpRefresh()
       uiStore.revealMindMapSmart(res.mindMap.id)
       if (inline && uiStore.getSnapshot().activeSpace === 'mind') uiStore.openMiniPanel('mind')
-      uiStore.showToast(`已生成对话脑图：《${res.mindMap.title}》`)
+      uiStore.showToast(`已生成对话导图：《${res.mindMap.title}》`)
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     }
@@ -695,7 +695,7 @@ export function DshAssistantTurnClipButton({
     }
     const branches = parseReplyToMindMapBranches(replyText)
     if (branches.length === 0) {
-      uiStore.showToast('未在回答中检测到 Mermaid 导图或层级列表，可使用「生成脑图」由 AI 提炼')
+      uiStore.showToast('未在回答中检测到 Mermaid 导图或层级列表，可使用「生成导图」由 AI 提炼')
       return
     }
     try {
@@ -759,10 +759,10 @@ export function DshAssistantTurnClipButton({
     return (
       <div className="rs-chat-prompt-choices" aria-label="本条回答操作" aria-busy={inlineBusy}>
         {([
-          ['剪藏本条', 'clip', () => handleClipTurn(false)],
-          ['入速记板', 'synapse', handlePushTurnToSynapse],
-          ['生成脑图', 'mind', handleAutoGenerateTurnMindMap],
-          ['朗读', 'volume', handleSpeakTurn],
+          ['仅存回答', 'clip', () => handleClipTurn(false)],
+          ['加入速记', 'synapse', handlePushTurnToSynapse],
+          ['生成导图', 'mind', handleAutoGenerateTurnMindMap],
+          ['朗读回答', 'volume', handleSpeakTurn],
         ] as const).map(([label, icon, operation]) => (
           <button key={label} type="button" className="rs-btn rs-btn-secondary" aria-label={label} title={label}
             disabled={inlineBusy} onClick={() => void run(operation)}>
@@ -782,8 +782,8 @@ export function DshAssistantTurnClipButton({
       <button
         type="button"
         onClick={() => setMenuOpen((v) => !v)}
-        aria-label="存入 ReadingSpace 或朗读本轮回答"
-        title="存入 ReadingSpace 阅读空间 / 朗读本轮回答"
+        aria-label="ReadingSpace 回答操作菜单"
+        title="打开 ReadingSpace 菜单（剪藏 / 导图 / 速记 / 朗读）"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -804,7 +804,7 @@ export function DshAssistantTurnClipButton({
           mode={ui.buttonDisplayMode}
           iconStyle={ui.iconStyle}
           icon="reader"
-          label="收录"
+          label="RS"
           size={14}
         />
       </button>
@@ -853,7 +853,7 @@ export function DshAssistantTurnClipButton({
               type="button"
               className="rs-nav-item"
               aria-label="仅存回答"
-              title="仅将本轮回答正文剪藏入库"
+              title="仅将本轮回答正文剪藏至藏书文献"
               onClick={() => void handleClipTurn(false)}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
@@ -863,46 +863,46 @@ export function DshAssistantTurnClipButton({
               <button
                 type="button"
                 className="rs-nav-item"
-                aria-label="多轮精选"
-                title="勾选当前会话的多轮问答合并打包入库"
+                aria-label="对话导出"
+                title="勾选当前会话的多轮问答合并导出至藏书文献"
                 onClick={() => {
                   setMenuOpen(false)
                   uiStore.openMultiTurnClipDrawer(sessionId)
                 }}
                 style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
               >
-                <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="archive" label="多轮精选…" size={13.5} />
+                <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="archive" label="对话导出" size={13.5} />
               </button>
             )}
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="生成脑图"
+              aria-label="生成导图"
               title="根据本轮问答自动提炼思维导图"
               onClick={() => void handleAutoGenerateTurnMindMap()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="mind" label="生成脑图" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="mind" label="生成导图" size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="并入当前导图"
-              title="将本轮 AI 回复中的 Mermaid / 大纲分支直接回写挂载到当前思维导图"
+              aria-label="并入导图"
+              title="将本轮 AI 回复中的 Mermaid / 大纲分支直接并入当前思维导图"
               onClick={() => void handleApplyReplyToActiveMindMap()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label="并入当前导图" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label="并入导图" size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="入速记板"
+              aria-label="加入速记"
               title="将本轮回答加入速记板"
               onClick={() => void handlePushTurnToSynapse()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="synapse" label="入速记板" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="synapse" label="加入速记" size={13.5} />
             </button>
             <button
               type="button"
@@ -918,15 +918,15 @@ export function DshAssistantTurnClipButton({
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="打开藏书文献"
-              title="打开 ReadingSpace 藏书文献"
+              aria-label="打开空间"
+              title="打开 ReadingSpace 阅读空间"
               onClick={() => {
                 setMenuOpen(false)
                 onOpenReaderWorkspace()
               }}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="arrowUpRight" label="打开藏书" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="arrowUpRight" label="打开空间" size={13.5} />
             </button>
           </div>,
           document.body,
@@ -1053,7 +1053,7 @@ function MultiTurnClipModal({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontWeight: 650, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <RsIcon name="archive" mode={ui.iconStyle} size={15.5} />
-            <span>多轮对话精选打包入库</span>
+            <span>对话导出</span>
           </div>
           <button
             type="button"
@@ -1072,7 +1072,7 @@ function MultiTurnClipModal({
           className="rs-input"
           value={customTitle}
           onChange={(e) => setCustomTitle(e.target.value)}
-          placeholder="输入归档文献标题..."
+          placeholder="输入归档文献标题…"
         />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
@@ -1487,8 +1487,8 @@ export function GlobalChatCompanionHost({
             uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
             uiStore.showToast(
               attached.alreadyAttached
-                ? `该对话摘录已在脑图中`
-                : `已加入脑图《${attached.mindMap.title}》`,
+                ? `该对话摘录已在导图中`
+                : `已加入导图《${attached.mindMap.title}》`,
             )
           }}
           onClipSelection={async (text) => {
@@ -1525,7 +1525,7 @@ export function GlobalChatCompanionHost({
             setChatSelection(null)
             uiStore.bumpRefresh()
             uiStore.revealSynapseSmart()
-            uiStore.showToast('已加入速记板')
+            uiStore.showToast('已加入速记')
           }}
           onSpeakText={(text) => {
             uiStore.playTrackNow({

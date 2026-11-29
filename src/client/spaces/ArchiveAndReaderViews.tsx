@@ -553,7 +553,7 @@ function WeReadOnlineSyncPanel({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
           <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
           <span>
-            已连接微信读书：<strong>{session.userName || '已授权账号'}</strong>（{books.length} 条馆藏）
+            已连接微信读书：<strong>{session.userName || '已授权账号'}</strong>（{books.length} 本书籍）
           </span>
         </div>
 
@@ -667,9 +667,9 @@ function WeReadOnlineSyncPanel({
               label={selectedBookIds.length ? `增量同步（${selectedBookIds.length}）` : '增量同步'} />
           </button>
           <button type="button" className="rs-btn rs-btn-secondary" aria-label="全量覆盖"
-            title="重新同步微信读书可访问的全部馆藏" disabled={!canStartSync}
+            title="重新同步微信读书可访问的全部书籍" disabled={!canStartSync}
             aria-expanded={confirmFullSync} onClick={() => setConfirmFullSync((open) => !open)}>
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="全量覆盖…" />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="全量覆盖" />
           </button>
         </div>
 
@@ -1230,12 +1230,12 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
             </div>
           )}
 
-          <div className="rs-segmented" role="group" aria-label="馆藏来源" style={{ flexWrap: 'wrap' }}>
+          <div className="rs-segmented" role="group" aria-label="藏书文献分类" style={{ flexWrap: 'wrap' }}>
             {([
-              ['all', 'archive', '全部馆藏'],
+              ['all', 'archive', '藏书文献'],
               ['weread', 'weread', `微信读书 (${weReadCount})`],
-              ['local', 'folder', '本地书稿'],
-              ['clip', 'clip', '剪藏收录'],
+              ['local', 'folder', '本地导入'],
+              ['clip', 'clip', '剪藏文献'],
               ['mind', 'mind', `思维导图 (${mindMaps.length})`],
             ] as const).filter(([source]) => source !== 'weread' || weReadCount > 0).map(([source, icon, label]) => (
               <button key={source} type="button" className="rs-segmented-item"
@@ -2472,8 +2472,8 @@ function ReaderAnnotationSidebar({
               { key: 'restyle', label: '换色/线型' },
               { key: 'tag', label: '#标签' },
               { key: 'quote', label: '引用追问' },
-              { key: 'synapse', label: '入速记板' },
-              { key: 'mind', label: '入脑图' },
+              { key: 'synapse', label: '加入速记' },
+              { key: 'mind', label: '加入导图' },
               { key: 'speak', label: '朗读' },
               { key: 'copy', label: '复制' },
             ]}
@@ -2578,7 +2578,7 @@ function ReaderAnnotationSidebar({
           {filteredHighlights.length === 0 && (
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', lineHeight: 1.6, padding: '6px 2px' }}>
               {doc.highlights.length === 0
-                ? '在左侧正文中划选任意语句，浮动工具栏会自动紧贴选区弹出，支持多色高亮、快解、快译、脑图与朗读。'
+                ? '在左侧正文中划选任意语句，浮动工具栏会自动紧贴选区弹出，支持多色高亮、快解、快译、导图与朗读。'
                 : '没有匹配当前筛选条件的批注卡片。'}
             </div>
           )}
@@ -3101,7 +3101,7 @@ function ReaderAnnotationSidebar({
                         <button
                           type="button"
                           className="rs-btn rs-btn-pill"
-                          aria-label="加入速记板"
+                          aria-label="加入速记"
                           style={{ padding: '2px 7px', fontSize: 11 }}
                           onClick={async () => {
                             await rsApi.upsertSynapse({
@@ -3112,9 +3112,9 @@ function ReaderAnnotationSidebar({
                             })
                             await onReloadOverview()
                             uiStore.revealSynapseSmart()
-                            uiStore.showToast('已加入速记板')
+                            uiStore.showToast('已加入速记')
                           }}
-                          title="加入速记板"
+                          title="加入速记"
                         >
                           <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11} />
                         </button>
@@ -3131,14 +3131,14 @@ function ReaderAnnotationSidebar({
                               uiStore.revealMindMapSmart(mindMap.id, nodeId)
                               uiStore.showToast(
                                 alreadyAttached
-                                  ? `脑图已存在该摘录节点，已定位闪烁`
-                                  : `已加入脑图《${mindMap.title}》`,
+                                  ? `导图已存在该摘录节点，已定位闪烁`
+                                  : `已加入导图《${mindMap.title}》`,
                               )
                             })
                           }}
                           title="加入思维导图"
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="脑图" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11} />
                         </button>
                       )}
 
@@ -3413,7 +3413,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
       })
       await onReloadOverview()
       uiStore.revealMindMapSmart(res.mindMap.id)
-      uiStore.showToast(`已自动提炼结构脑图：《${res.mindMap.title}》`)
+      uiStore.showToast(`已自动提炼结构导图：《${res.mindMap.title}》`)
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -3578,7 +3578,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="wand"
-                  label={generatingMindMap ? '正在生成…' : '生成脑图'}
+                  label={generatingMindMap ? '正在生成…' : '生成导图'}
                   size={12.5}
                 />
               </button>
@@ -3905,7 +3905,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             compact
             items={[
               { key: 'toc', label: '目录开关' },
-              { key: 'autoMind', label: '生成脑图' },
+              { key: 'autoMind', label: '生成导图' },
               { key: 'typography', label: 'Aa 排版设置' },
               { key: 'bilingual', label: '双语对照翻译' },
               { key: 'listen', label: '朗读全文' },

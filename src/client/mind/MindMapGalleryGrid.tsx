@@ -524,7 +524,7 @@ export function MindMapGalleryGrid({
       {filteredMaps.length === 0 ? (
         <div className="rs-card" style={{ color: 'var(--rs-ink-3)', fontSize: 12.5, padding: '20px 18px' }}>
           {maps.length === 0
-            ? '当前暂无思维导图。可在思维导图空间新建空白导图，或选择任一馆藏文献一键 AI 提炼结构导图。'
+            ? '当前暂无思维导图。可在思维导图空间新建空白导图，或选择任一藏书文献一键 AI 提炼结构导图。'
             : '未找到符合筛选条件的思维导图。'}
         </div>
       ) : (

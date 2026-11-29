@@ -27,6 +27,7 @@ import { ArchiveSpaceView, ReaderSpaceView } from './spaces/ArchiveAndReaderView
 import { HighlightSpaceView, SynapseSpaceView } from './spaces/HighlightAndSynapseViews.tsx'
 import { AudioSpaceView, DataSpaceView, HomeSpaceView } from './spaces/HomeAndDataViews.tsx'
 import { MindSpaceView, SettingsSpaceView } from './spaces/MindAndSettingsViews.tsx'
+import { VisualChartSpaceView } from './spaces/VisualChartsView.tsx'
 import { canUseLocalEdgeCompanion, type ReadingSpaceUiStore } from './state.ts'
 import { ensureRsThemeStyles, RS_SKIN_DEFINITIONS, RS_THEME_DEFINITIONS, useResolvedColorScheme } from './theme.tsx'
 import { isToolbarItemVisible, ToolbarCustomizer } from './ToolbarCustomizer.tsx'
@@ -107,8 +108,9 @@ export const SPACE_NAV_META: Record<SpaceId, { id: SpaceId; label: string; short
   archive: { id: 'archive', label: '藏书文献', shortLabel: '藏书' },
   reader: { id: 'reader', label: '沉浸阅读', shortLabel: '阅读' },
   highlights: { id: 'highlights', label: '摘录卡片', shortLabel: '卡片' },
-  synapse: { id: 'synapse', label: '闪念速记', shortLabel: '闪念' },
-  mind: { id: 'mind', label: '思维导图', shortLabel: '脑图' },
+  synapse: { id: 'synapse', label: '闪念速记', shortLabel: '闪记' },
+  mind: { id: 'mind', label: '思维导图', shortLabel: '导图' },
+  charts: { id: 'charts', label: '可视化图表', shortLabel: '图表' },
   audio: { id: 'audio', label: '音频朗读', shortLabel: '音频' },
   data: { id: 'data', label: '全域检索', shortLabel: '检索' },
   settings: { id: 'settings', label: '空间设置', shortLabel: '设置' },
@@ -365,6 +367,8 @@ export function ReadingSpaceWorkbench({
         return <SynapseSpaceView {...commonProps} />
       case 'mind':
         return <MindSpaceView {...commonProps} />
+      case 'charts':
+        return <VisualChartSpaceView uiStore={uiStore} overview={overview} onReloadOverview={reloadOverview} />
       case 'audio':
         return <AudioSpaceView {...commonProps} />
       case 'data':
@@ -1130,7 +1134,9 @@ export function ReadingSpaceWorkbench({
                       ? overview?.totalHighlights
                       : item.id === 'archive' && (overview?.totalArchives ?? 0) > 0
                         ? overview?.totalArchives
-                        : null
+                        : item.id === 'charts' && (overview?.totalVisualCharts ?? 0) > 0
+                          ? overview?.totalVisualCharts
+                          : null
                   return (
                     <button
                       key={item.id}

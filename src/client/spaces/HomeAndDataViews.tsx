@@ -63,6 +63,7 @@ function buildHeatmapWeeks(activityDays: ReadingActivityDay[], weekCount = 14) {
       minutes: number
       highlights: number
       notes: number
+      checkedIn: boolean
       isFuture: boolean
     }>
   > = []
@@ -83,11 +84,14 @@ function buildHeatmapWeeks(activityDays: ReadingActivityDay[], weekCount = 14) {
       const minutes = rec?.readingMinutes ?? 0
       const highlights = rec?.highlightsCreated ?? 0
       const notes = rec?.notesCreated ?? 0
+      const checkedIn = Boolean(rec?.checkedIn)
       const score = minutes + highlights * 6 + notes * 5
       const level: 0 | 1 | 2 | 3 | 4 = isFuture
         ? 0
         : score === 0
-          ? 0
+          ? checkedIn
+            ? 1
+            : 0
           : score < 15
             ? 1
             : score < 32
@@ -95,7 +99,7 @@ function buildHeatmapWeeks(activityDays: ReadingActivityDay[], weekCount = 14) {
               : score < 55
                 ? 3
                 : 4
-      col.push({ date: iso, level, minutes, highlights, notes, isFuture })
+      col.push({ date: iso, level, minutes, highlights, notes, checkedIn, isFuture })
     }
     if (col.length === 7 && weeks.length * 7 < totalDays) {
       weeks.push(col)
@@ -783,8 +787,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="送入速记板"
-                      title="一键将该卡片推入速记板备用"
+                      aria-label="加入速记"
+                      title="一键将该卡片加入速记板备用"
                       onClick={async () => {
                         await rsApi.upsertSynapse({
                           title: review.cardTitle || review.content.slice(0, 22),
@@ -794,14 +798,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         })
                         uiStore.revealSynapseSmart()
                         await onReloadOverview()
-                        uiStore.showToast('已送入速记板')
+                        uiStore.showToast('已加入速记')
                       }}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="synapse"
-                        label="送入速记板"
+                        label="加入速记"
                         size={11.5}
                       />
                     </button>
@@ -865,7 +869,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label="速记空间"
+                    label="闪念速记"
                     size={12}
                     iconPosition="right"
                   />
@@ -954,7 +958,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label="全部脑图"
+                    label="全部导图"
                     size={12}
                     iconPosition="right"
                   />
@@ -1121,7 +1125,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                             title={
                               cell.isFuture
                                 ? cell.date
-                                : `${cell.date} · 阅读 ${cell.minutes} 分钟 · 摘录 ${cell.highlights} 条 · 速记 ${cell.notes} 条`
+                                : `${cell.date} · 阅读 ${cell.minutes} 分钟 · 摘录 ${cell.highlights} 条 · 速记 ${cell.notes} 条${cell.checkedIn ? ' · 已打卡' : ''}`
                             }
                             style={{
                               width: '100%',
@@ -2129,11 +2133,15 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null)
   const [importingBackup, setImportingBackup] = useState(false)
   const [confirmReplaceReady, setConfirmReplaceReady] = useState(false)
+  const [resetActivityOpen, setResetActivityOpen] = useState(false)
+  const [resetWithPomodoro, setResetWithPomodoro] = useState(false)
+  const [clearingActivity, setClearingActivity] = useState(false)
 
   useEffect(() => {
     if (!ui.backupRestoreRequested) return
     setRestoreMode('merge')
     setConfirmReplaceReady(false)
+    setResetActivityOpen(false)
     setImportDrawerOpen(true)
     uiStore.consumeBackupRestore()
   }, [ui.backupRestoreRequested, uiStore])
@@ -2173,7 +2181,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       a.download = `readingspace-library-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
       URL.revokeObjectURL(url)
-      uiStore.showToast('已导出完整资料库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件)')
+      uiStore.showToast('已导出完整知识库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件)')
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -2204,12 +2212,33 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       uiStore.bumpRefresh()
       await onReloadOverview()
       uiStore.showToast(
-        `备份恢复成功（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 脑图 ${res.result.counts.mindMaps} 张`,
+        `备份恢复成功（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 导图 ${res.result.counts.mindMaps} 张`,
       )
     } catch (err) {
       uiStore.showToast(`导入备份失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setImportingBackup(false)
+    }
+  }
+
+  const handleResetReadingActivity = async () => {
+    if (clearingActivity) return
+    setClearingActivity(true)
+    try {
+      await rsApi.clearActivity({ includePomodoroHistory: resetWithPomodoro })
+      setResetActivityOpen(false)
+      setResetWithPomodoro(false)
+      uiStore.bumpRefresh()
+      await onReloadOverview()
+      uiStore.showToast(
+        resetWithPomodoro
+          ? '已重置阅读统计、打卡记录与番茄专注历史'
+          : '已重置阅读统计与打卡记录',
+      )
+    } catch (err) {
+      uiStore.showToast(`重置统计失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setClearingActivity(false)
     }
   }
 
@@ -2231,8 +2260,8 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={exportingZip}
-              aria-label="导出完整资料库备份包 (.zip)"
-              title="导出完整资料库备份包 (.zip)：包含全部 JSON 元数据以及已导入的所有 PDF、EPUB、Markdown 文献原件与封面"
+              aria-label="导出完整知识库备份包 (.zip)"
+              title="导出完整知识库备份包 (.zip)：包含全部 JSON 元数据以及已导入的所有 PDF、EPUB、Markdown 文献原件与封面"
               onClick={() => void handleDownloadFullZipBackup()}
             >
               <RsBtnLabel
@@ -2247,7 +2276,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               type="button"
               className="rs-btn rs-btn-secondary"
               aria-label="导出轻量 JSON 快照"
-              title="仅导出全量卡片、脑图、待办、查词与书目索引 JSON（不含二进制 PDF/EPUB 原件）"
+              title="仅导出全量卡片、导图、待办、查词与书目索引 JSON（不含二进制 PDF/EPUB 原件）"
               onClick={() => void handleDownloadJsonSnapshot()}
             >
               <RsBtnLabel
@@ -2265,11 +2294,12 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               aria-label="导入全库备份"
               title={
                 isStandalone
-                  ? '导入 .zip 完整资料库备份包（连同 PDF/EPUB/Markdown 书籍原件一并恢复）或 .json 快照'
+                  ? '导入 .zip 完整知识库备份包（连同 PDF/EPUB/Markdown 书籍原件一并恢复）或 .json 快照'
                   : '当前挂载外部库，为保护外部 Obsidian 目录安全已禁用备份覆写，请先切回 DSH 独立空间'
               }
               onClick={() => {
                 setImportDrawerOpen((v) => !v)
+                setResetActivityOpen(false)
                 setConfirmReplaceReady(false)
               }}
             >
@@ -2281,8 +2311,90 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 size={13}
               />
             </button>
+            <button
+              type="button"
+              className={resetActivityOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+              disabled={!isStandalone}
+              aria-label="重置阅读统计与打卡记录"
+              title={
+                isStandalone
+                  ? '仅清空 DSH 独立空间的阅读时长、打卡与热力图统计（不删除任何藏书、卡片或笔记）'
+                  : '当前挂载外部库，仅限 DSH 独立空间支持重置阅读统计，请先切回 DSH 独立空间'
+              }
+              onClick={() => {
+                setResetActivityOpen((v) => !v)
+                setImportDrawerOpen(false)
+                setConfirmReplaceReady(false)
+              }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="refresh"
+                label="重置阅读统计"
+                size={13}
+              />
+            </button>
           </div>
         </div>
+
+        {resetActivityOpen && isStandalone && (
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 'var(--rs-radius-ctrl)',
+              background: 'var(--rs-surface-subtle)',
+              border: '1px solid var(--rs-border-strong)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+              重置阅读统计与打卡记录（仅清空 DSH 独立空间的每日时长、打卡与活跃天数，不删除任何藏书、摘录卡片、闪念或思维导图）
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--rs-ink-2)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={resetWithPomodoro}
+                  onChange={(e) => setResetWithPomodoro(e.target.checked)}
+                />
+                <span>同时清空番茄专注历史记录</span>
+              </label>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="取消重置统计"
+                  title="收起重置统计确认面板"
+                  onClick={() => {
+                    setResetActivityOpen(false)
+                    setResetWithPomodoro(false)
+                  }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-danger-solid"
+                  disabled={clearingActivity}
+                  aria-label="确认重置阅读统计"
+                  title="确认清空 DSH 独立空间的阅读统计与打卡记录"
+                  onClick={() => void handleResetReadingActivity()}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="trash"
+                    label={clearingActivity ? '正在重置…' : '确认重置统计'}
+                    size={12}
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {importDrawerOpen && isStandalone && (
           <div
@@ -2403,7 +2515,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
             className="rs-input"
             value={query}
             onChange={(e) => void handleSearch(e.target.value)}
-            placeholder="输入关键词跨空间检索（书名、本地正文、摘录批注、闪念待办或脑图节点）..."
+            placeholder="输入关键词跨空间检索（书名、本地正文、摘录批注、闪念待办或导图节点）…"
             style={{ flex: '1 1 200px', minWidth: 0 }}
           />
           <button
@@ -2417,7 +2529,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="search"
-              label={searching ? '检索中...' : '全域搜索'}
+              label={searching ? '检索中…' : '全域搜索'}
               size={13}
             />
           </button>
@@ -2447,7 +2559,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       {results && (
         <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--rs-ink-2)' }}>
-            检索命中：藏书 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 脑图节点 {results.mindMaps.length}
+            检索命中：藏书文献 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 导图节点 {results.mindMaps.length} · 可视化图表 {(results.visualCharts ?? []).length}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {results.archives.map((a) => (
@@ -2521,9 +2633,28 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="mind" size={13.5} />
-                  <span>脑图《{m.docTitle}》：</span>
+                  <span>导图《{m.docTitle}》：</span>
                 </span>
                 <span>{m.nodeText}</span>
+              </div>
+            ))}
+            {(results.visualCharts ?? []).map((ch) => (
+              <div
+                key={ch.id}
+                onClick={() => uiStore.navigateToVisualCharts({ subTab: 'saved', focusChartId: ch.id })}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  border: '1px solid var(--rs-border)',
+                  background: 'var(--rs-surface-subtle)',
+                  cursor: 'pointer',
+                }}
+              >
+                <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
+                  <SpaceIcon uiStore={uiStore} name="charts" size={13.5} />
+                  <span>可视化图表《{ch.title}》</span>
+                </span>
+                {ch.summary && <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>{ch.summary}</span>}
               </div>
             ))}
           </div>

@@ -13,9 +13,11 @@ import {
   restoreChatPromptDefaults,
   type ChatPromptEntry,
   type ChatIntegrationSettings,
+  type VisualReplyMode,
+  type VisualReplyPlacement,
 } from '../../core/chat-shortcuts.ts'
 import type { ReadingSpacePluginConfig } from '../../core/types.ts'
-import { RsBtnLabel, type RsIconName } from '../icons.tsx'
+import { RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiState, ReadingSpaceUiStore } from '../state.ts'
 import { copyTextToClipboard } from './AboutAndContactSection.tsx'
 
@@ -38,25 +40,76 @@ const INTEGRATION_SWITCHES = [
   ['toolsEnabled', '允许 AI 调用 ReadingSpace 工具', '允许模型查询或处理 ReadingSpace 中的资料。'],
 ] as const
 
+const VISUAL_MODE_OPTIONS: ReadonlyArray<{
+  value: VisualReplyMode
+  label: string
+  icon: RsIconName
+  hint: string
+  tokenNotice: string
+}> = [
+  {
+    value: 'off',
+    label: '关闭',
+    icon: 'eyeOff',
+    hint: '停用可视化工具与系统指令，零额外 Token 开销。',
+    tokenNotice: '已移除可视化指令与工具定义，额外 Token 消耗为 0。',
+  },
+  {
+    value: 'on_demand',
+    label: '按需生成',
+    icon: 'sparkles',
+    hint: '讲解概念、流程架构、对比分析或数据归纳时自动生成图表。',
+    tokenNotice:
+      'Token 用量参考：未画图的普通回答不产生额外输出（仅占约 950 输入 Tokens 且多命中前缀缓存）；触发绘图时，每张图表预计额外消耗约 600～2,500 输出 Tokens 并增加 1 次工具往返。',
+  },
+  {
+    value: 'always',
+    label: '每轮必带',
+    icon: 'charts',
+    hint: '每轮回答末尾均生成一张呼应正文的总结或结构图表。',
+    tokenNotice:
+      'Token 用量提醒：「每轮必带」会在每次回答末尾均调用工具绘图，每轮预计额外消耗约 600～2,500 输出 Tokens（开启思考模型时可能更高）并多 1 次请求往返；高频简短问答建议切回「按需生成」或按需关闭。',
+  },
+]
+
+const VISUAL_PLACEMENT_OPTIONS: ReadonlyArray<{ value: VisualReplyPlacement; label: string; icon: RsIconName }> = [
+  { value: 'turn_tail', label: '对话回答末端', icon: 'messageSquare' },
+  { value: 'rs_panel', label: 'ReadingSpace 回答面板内', icon: 'layout' },
+  { value: 'sidebar_tab', label: '右侧栏「可视化图表」Tab', icon: 'sidebar' },
+  { value: 'quick_hub', label: '顶栏「RS 快捷台」', icon: 'synapse' },
+]
+
+const VISUAL_SWITCHES = [
+  ['visualAutoOpenSidebar', '新图表生成时自动弹开右侧边栏', '当主展示位置选为右侧栏时，新产出图表自动展开右侧「可视化图表」Tab。'],
+  ['visualAutoOpenQuickHub', '新图表生成时自动打开 RS 快捷台', '当主展示位置选为快捷台时，新产出图表自动展开顶栏 RS 快捷台图表页。'],
+  ['visualShowHistory', '显示对话内已生成图表', '暂停后续生成时仍保留历史已画出的图表；关闭此项则隐藏对话内图表。'],
+] as const
+
 export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsProps) {
-  const current = useSyncExternalStore(uiStore.subscribe, () => uiStore.getSnapshot().chatIntegration, () => uiStore.getSnapshot().chatIntegration)
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const current = ui.chatIntegration
   const settings = current ?? normalizeChatIntegration(config.chatIntegration)
   const descriptionId = useId()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  async function change(key: keyof ChatIntegrationSettings, enabled: boolean) {
+  async function updatePatch(patch: Partial<ChatIntegrationSettings>) {
     if (saving) return
     setSaving(true)
     setError('')
     try {
-      await save({ chatIntegration: { [key]: enabled } }, '已保存 DSH 对话集成设置')
+      await save({ chatIntegration: patch }, '已保存 DSH 对话集成设置')
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存对话集成设置失败')
     } finally {
       setSaving(false)
     }
   }
+
+  const activeModeMeta =
+    VISUAL_MODE_OPTIONS.find((m) => m.value === settings.visualReplyMode) ?? VISUAL_MODE_OPTIONS[1]
+  const activeModeHint = activeModeMeta.hint
+  const isHighTokenMode = settings.visualReplyMode === 'always'
 
   return (
     <section className="rs-card rs-chat-integration-settings" data-rs-settings-section="chat-integration" aria-label="DSH 对话集成" aria-busy={saving}>
@@ -65,9 +118,131 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
         <label className="rs-chat-integration-switch" key={key}>
           <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
           <input type="checkbox" role="switch" aria-label={label} aria-describedby={`${descriptionId}-${key}`}
-            checked={settings[key]} disabled={saving} onChange={(event) => void change(key, event.target.checked)} />
+            checked={settings[key]} disabled={saving} onChange={(event) => void updatePatch({ [key]: event.target.checked })} />
         </label>
       ))}
+
+      <div
+        style={{
+          marginTop: 10,
+          paddingTop: 12,
+          borderTop: '1px solid var(--rs-border)',
+          display: 'grid',
+          gap: 10,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <strong style={{ fontSize: 13.5 }}>可视化回复与图表</strong>
+            <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>{activeModeHint}</div>
+          </div>
+          <div className="rs-segmented" role="radiogroup" aria-label="可视化回复生成模式">
+            {VISUAL_MODE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={settings.visualReplyMode === opt.value}
+                aria-label={`可视化回复生成：${opt.label}`}
+                title={opt.hint}
+                disabled={saving}
+                className="rs-segmented-item"
+                data-active={settings.visualReplyMode === opt.value}
+                onClick={() => void updatePatch({ visualReplyMode: opt.value })}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={opt.label} size={12} />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div
+          role="note"
+          aria-label="可视化回复 Token 用量提示"
+          data-rs-visual-token-notice={settings.visualReplyMode}
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 7,
+            padding: '8px 10px',
+            borderRadius: 'var(--rs-radius-ctrl, 8px)',
+            fontSize: 12,
+            lineHeight: 1.55,
+            background: isHighTokenMode ? 'rgba(245, 158, 11, 0.10)' : 'var(--rs-surface-subtle)',
+            border: isHighTokenMode
+              ? '1px solid rgba(245, 158, 11, 0.34)'
+              : '1px solid var(--rs-border)',
+            color: 'var(--rs-ink-2)',
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              marginTop: 2,
+              flexShrink: 0,
+              color: isHighTokenMode ? '#d97706' : 'var(--rs-accent, #2563eb)',
+            }}
+          >
+            <RsIcon name="info" mode={ui.iconStyle} size={13.5} />
+          </span>
+          <span>{activeModeMeta.tokenNotice}</span>
+        </div>
+
+        <div style={{ display: 'grid', gap: 6 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600 }}>主展示位置（即时切换）</span>
+          <div style={actionsStyle} role="radiogroup" aria-label="可视化回复主展示位置">
+            {VISUAL_PLACEMENT_OPTIONS.map((opt) => {
+              const active = settings.visualReplyPlacement === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={`主展示位置：${opt.label}`}
+                  title={`将可视化回复展示在：${opt.label}`}
+                  disabled={saving}
+                  className={`rs-btn ${active ? 'rs-btn-primary' : 'rs-btn-secondary'}`}
+                  onClick={() => void updatePatch({ visualReplyPlacement: opt.value })}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={opt.label} size={12} />
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {VISUAL_SWITCHES.map(([key, label, description]) => (
+          <label className="rs-chat-integration-switch" key={key}>
+            <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={label}
+              aria-describedby={`${descriptionId}-${key}`}
+              checked={settings[key]}
+              disabled={saving}
+              onChange={(event) => void updatePatch({ [key]: event.target.checked })}
+            />
+          </label>
+        ))}
+
+        <div style={actionsStyle}>
+          <SettingButton
+            ui={ui}
+            label="打开右侧「可视化图表」Tab"
+            icon="sidebar"
+            onClick={() => uiStore.openVisualChartsSidebar({ subTab: 'session' })}
+          />
+          <SettingButton
+            ui={ui}
+            label="管理收藏图表库"
+            icon="charts"
+            onClick={() => uiStore.navigateToVisualCharts({ subTab: 'saved' })}
+          />
+        </div>
+      </div>
+
       {error && <div role="alert" style={{ color: 'var(--rs-danger)' }}>{error}</div>}
     </section>
   )

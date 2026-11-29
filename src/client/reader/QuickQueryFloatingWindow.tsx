@@ -505,7 +505,7 @@ export function QuickQueryPanelBody({
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast('已加入速记板')
+    uiStore.showToast('已加入速记')
   }
 
   const handleAttachMindMap = async () => {
@@ -526,8 +526,8 @@ export function QuickQueryPanelBody({
     uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
     uiStore.showToast(
       attached.alreadyAttached
-        ? `脑图已存在该节点，已为你定位闪烁`
-        : `已加入脑图《${attached.mindMap.title}》`,
+        ? `导图已存在该节点，已为你定位闪烁`
+        : `已加入导图《${attached.mindMap.title}》`,
     )
   }
 
@@ -1028,7 +1028,7 @@ export function QuickQueryPanelBody({
           aria-label="加入思维导图"
           title="加入思维导图"
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="脑图" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
         </button>
 
         <button
@@ -1036,10 +1036,10 @@ export function QuickQueryPanelBody({
           className="rs-btn rs-btn-pill"
           disabled={!answerMd.trim()}
           onClick={() => void handleSaveToSynapse()}
-          aria-label="加入速记板"
-          title="加入速记板"
+          aria-label="加入速记"
+          title="加入速记"
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记板" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="加入速记" size={11.5} />
         </button>
 
         {onInsertToComposer && (

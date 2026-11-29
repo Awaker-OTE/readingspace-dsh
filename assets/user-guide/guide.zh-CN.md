@@ -5,21 +5,35 @@
 ## 在 DSH 提问与反馈
 
 ### 开关 DSH 对话集成
-[rs-help-keywords]: # "DSH 对话集成 | 关闭对话简写 | 关闭 /rs | 隐藏回答操作面板 | 关闭 AI 工具 | 模型工具开关"
+[rs-help-keywords]: # "DSH 对话集成 | 关闭对话简写 | 关闭 /rs | 隐藏回答操作面板 | 关闭 AI 工具 | 模型工具开关 | 可视化回复设置 | 自动弹开侧边栏 | 自动打开快捷台 | 可视化 token | token消耗 | 费多少token"
 
-「设置与连接」→「AI 模型与提示词」→「DSH 对话集成」→ 切换所需开关 → 返回对话核对。
+「设置与连接」→「AI 模型与提示词」→「DSH 对话集成」→ 切换所需开关或「可视化回复与图表」选项 → 返回对话核对。
 
-四项默认开启，切换后自动保存。
+四项基础开关默认开启，可视化回复默认「按需生成」并展示在「对话回答末端」，切换后自动保存。
 
-| 开关 | 关闭效果 |
+| 开关 / 选项 | 作用与关闭效果 |
 | --- | --- |
-| 识别对话简写 | `RS`、`#rs` 和自定义简写按普通文字处理。 |
-| 显示 `/rs` 指令 | DSH 原生命令菜单隐藏 `/rs`。 |
-| 显示回答内操作面板 | 隐藏当前及历史卡片。`/rs` 提供可用的文字提示词，模型可用获准的查询工具给文字结果。 |
-| 允许 AI 调用 ReadingSpace 工具 | 接下来的模型步骤停用 `rs_*` 工具。用户可在已开启的面板或工作台手动操作。 |
+| 识别对话简写 | 关闭后 `RS`、`#rs` 和自定义简写按普通文字处理。 |
+| 显示 `/rs` 指令 | 关闭后 DSH 原生命令菜单隐藏 `/rs`。 |
+| 显示回答内操作面板 | 关闭后隐藏当前及历史操作卡片。`/rs` 提供可用的文字提示词，模型可用获准的查询工具给文字结果。 |
+| 允许 AI 调用 ReadingSpace 工具 | 关闭后接下来的模型步骤停用书库 `rs_*` 工具。用户可在已开启的面板或工作台手动操作。 |
+| 可视化回复生成 | 可选「关闭 / 按需生成 / 每轮必带」；触发绘图时每张图表预计额外消耗约 600～2,500 输出 Tokens（未画图轮次仅占约 950 输入 Tokens 且多命中缓存），设为「关闭」时停用 `rs_show_widget` 且额外消耗为 0。 |
+| 主展示位置与自动弹出 | 支持「对话回答末端 / ReadingSpace 回答面板内 / 右侧栏『可视化图表』Tab / 顶栏『RS 快捷台』」即时切换，并可独立开关新图表自动弹开右侧边栏、自动打开快捷台及历史图表显隐。 |
 
-[![DSH 对话集成的四项开关](images/chat-integration-settings.png)](images/chat-integration-settings.png)
+[![DSH 对话集成开关与可视化回复配置](images/chat-integration-settings.png)](images/chat-integration-settings.png)
 [![关闭回答内操作面板后在 /rs 选文字提示词](images/chat-integration-prompts-only.png)](images/chat-integration-prompts-only.png)
+
+### 查看与切换对话可视化回复
+[rs-help-keywords]: # "可视化回复 | 对话图表 | 图表卡片 | 侧栏查看 | 右侧栏可视化图表 | 定位对话 | 放大图表 | 导出图表 | 导出SVG | rs_show_widget"
+
+在 DSH 对话提问概念拆解、流程架构或方案对比 → 在回答末尾查看「可视化回复」图表卡片 → 点「侧栏查看」「放大」「导出」或「加入速记」。
+
+右侧栏「可视化图表」Tab → 切换「当前对话」或「收藏图表库」→ 点「定位对话」跳回对应会话，或点「回复设置」调整生成模式与展示位置。
+
+配图使用本地模拟模型调用 `rs_show_widget` 生成演示图表。
+
+[![对话回答末尾的可视化回复卡片](images/visual-reply-inline.png)](images/visual-reply-inline.png)
+[![在右侧栏独立「可视化图表」Tab 对照查看](images/visual-charts-sidebar.png)](images/visual-charts-sidebar.png)
 
 ### 收起或展开回答里的 ReadingSpace 卡片
 [rs-help-keywords]: # "收起操作卡片 | 展开操作卡片 | 折叠回答面板 | 单条卡片 | 收起对话面板"
@@ -45,9 +59,9 @@
 | 任务 | 可复制指令 |
 | --- | --- |
 | 打开 PDF 导入面板 | 请在回答末尾打开 ReadingSpace 的 PDF 导入面板，我来选择 PDF、确认书名和标签再导入。 |
-| 勾选摘录入速记板 | 请打开 ReadingSpace 最近一批摘录的勾选面板，显示原句和出处，我来选哪些加入速记板。 |
+| 勾选摘录加入速记 | 请打开 ReadingSpace 最近一批摘录的勾选面板，显示原句和出处，我来选哪些加入速记。 |
 | 设置阅读提醒 | 请打开 ReadingSpace 阅读提醒面板。15 分钟后提醒我读《填入书名》第二章，有多册就让我在面板选。 |
-| 查馆藏 | 请在 ReadingSpace 查找标题含「填入关键词」的文献，列出标题和阅读状态。 |
+| 查藏书文献 | 请在 ReadingSpace 查找标题含「填入关键词」的文献，列出标题和阅读状态。 |
 | 查操作步骤 | ReadingSpace 怎么导入本地 PDF？请给步骤和原图。 |
 | 整理反馈 | 请把我刚才描述的 ReadingSpace 问题整理成复现记录，包含操作路径、实际结果和预期结果。 |
 
@@ -111,11 +125,12 @@ DSH →「ReadingSpace」→ 点击工作台顶栏「切换右侧伴读侧栏」
 [![阅读器中的速查小窗](images/quick-ai.png)](images/quick-ai.png)
 
 ### 使用 RS 快捷台
-[rs-help-keywords]: # "RS快捷台 | 聊天页快捷入口 | 悬浮小钟 | 对话快捷台"
+[rs-help-keywords]: # "RS快捷台 | 聊天页快捷入口 | 悬浮小钟 | 对话快捷台 | 快捷台可视化图表 | 钉住快捷台"
 
-DSH 对话顶栏 →「RS 快捷台」→ 选番茄时钟、闪念、阅读待办、速记板或朗读控制。
+DSH 对话顶栏 →「RS 快捷台」→ 切换「快捷工具 / 可视化图表」或选番茄时钟、闪念、阅读待办、速记板与朗读控制 → 点「钉住」可保持展开不随点击外部收起。
 
 [![对话顶栏的 RS 快捷台](images/quick-hub.png)](images/quick-hub.png)
+[![RS 快捷台切换到可视化图表并钉住常驻](images/visual-charts-quick-hub.png)](images/visual-charts-quick-hub.png)
 
 ### 定制主页小组件
 [rs-help-keywords]: # "编辑小组件 | 小组件库 | 主页布局 | 小组件大小 | 恢复默认"
@@ -138,11 +153,13 @@ DSH 对话顶栏 →「RS 快捷台」→ 选番茄时钟、闪念、阅读待�
 [![在回答里启动或暂停番茄时钟](images/chat-catalog-focus.png)](images/chat-catalog-focus.png)
 
 ### 设置阅读目标、打卡与热力图
-[rs-help-keywords]: # "阅读目标 | 今日阅读 | 打卡 | 热力图 | 阅读与思考律动"
+[rs-help-keywords]: # "阅读目标 | 今日阅读 | 打卡 | 热力图 | 阅读与思考律动 | 重置阅读统计 | 重置统计 | 清空打卡"
 
 「主页概览」→「今日阅读目标与打卡」→ 设置每日目标 →「今日阅读打卡」。再次点击可撤销。
 
 「阅读与思考律动」→ 查看日期和活动量 → 按需切换配色。
+
+「全域检索」→「重置阅读统计」→「确认重置统计」→ 清空独立空间的每日时长、打卡与活跃天数（可选同时清空番茄专注历史记录）。
 
 [![阅读目标与打卡结果](images/goals.png)](images/goals.png)
 
@@ -157,7 +174,7 @@ DSH 对话顶栏 →「RS 快捷台」→ 选番茄时钟、闪念、阅读待�
 
 [![每日漫步中的摘录操作](images/daily-card.png)](images/daily-card.png)
 
-## 导入与管理藏书
+## 导入与管理藏书文献
 
 ### 导入本地文件
 [rs-help-keywords]: # "导入本地 | 导入PDF | 导入EPUB | 导入Markdown | 上传文件 | TXT | HTML | import file | import a local PDF"
@@ -226,8 +243,8 @@ DSH 对话顶栏 →「RS 快捷台」→ 选番茄时钟、闪念、阅读待�
 
 [![在回答里新建并保存 Markdown 书稿](images/chat-catalog-manuscript.png)](images/chat-catalog-manuscript.png)
 
-### 筛选和批量管理藏书
-[rs-help-keywords]: # "书架筛选 | 藏书搜索 | 批量管理藏书 | 批量标签 | 阅读状态 | 书架整理 | 批量删除文献"
+### 筛选和批量管理藏书文献
+[rs-help-keywords]: # "书架筛选 | 藏书搜索 | 批量管理藏书文献 | 批量管理藏书 | 批量标签 | 阅读状态 | 书架整理 | 批量删除文献"
 
 「藏书文献」→ 按来源、格式、阅读状态、标签或关键词筛选 →「批量管理」→ 勾选文献 → 改状态、标签或移除。
 
@@ -235,7 +252,7 @@ DSH 对话顶栏 →「RS 快捷台」→ 选番茄时钟、闪念、阅读待�
 
 [![书架筛选和批量操作](images/archive-batch.png)](images/archive-batch.png)
 
-回答里的「全部功能」→「修改阅读状态」或「管理文献标签」→ 搜索并选择文献 → 保存变更。点「批量管理藏书」进入书架批量模式。
+回答里的「全部功能」→「修改阅读状态」或「管理文献标签」→ 搜索并选择文献 → 保存变更。点「批量管理藏书文献」进入书架批量模式。
 
 [![从回答找到指定书并修改阅读状态](images/chat-catalog-book-status.png)](images/chat-catalog-book-status.png)
 
@@ -322,7 +339,7 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 
 选中术语 →「词典」→ 切换有道、Bing 或 AI → 查看释义、发音 → 按需存入生词本。
 
-快解结果也可存为批注卡、剪藏文献，或送入脑图和速记板。
+快解结果也可存为批注卡、剪藏文献，或加入导图和速记板。
 
 [![词典中的演示词条和发音操作](images/dictionary.png)](images/dictionary.png)
 
@@ -339,14 +356,14 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 
 [![摘录筛选、来源与单卡操作](images/cards.png)](images/cards.png)
 
-回答里的「全部功能」→「查找摘录」→ 搜标题或原句 → 打开出处、编辑摘录、入速记板或加入闪卡。
+回答里的「全部功能」→「查找摘录」→ 搜标题或原句 → 打开出处、编辑摘录、加入速记或加入闪卡。
 
 [![按关键词从回答里查找摘录并处理](images/chat-catalog-excerpts.png)](images/chat-catalog-excerpts.png)
 
 ### 批量整理或导出摘录
 [rs-help-keywords]: # "批量摘录 | 批量改色 | 批量改样式 | 批量删除卡片 | 导出摘录 | 导出Markdown | 摘录批量管理"
 
-「摘录卡片」→「批量管理」→ 勾选卡片 → 增删标签、改色、换样式、入速记板或导出 Markdown。
+「摘录卡片」→「批量管理」→ 勾选卡片 → 增删标签、改色、换样式、批量加入速记或导出 Markdown。
 
 删除前看清勾选范围。清理限 DSH 独立空间。
 
@@ -399,15 +416,15 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 [![在回答中筛选、完成和恢复待办](images/chat-catalog-todo.png)](images/chat-catalog-todo.png)
 
 ### 收集、排序与合并速记
-[rs-help-keywords]: # "速记板 | 暂存 | 合并速记 | 速记排序 | 置顶速记 | 收集摘录"
+[rs-help-keywords]: # "速记板 | 加入速记 | 闪记 | 暂存 | 合并速记 | 速记排序 | 置顶速记 | 收集摘录"
 
-选区、卡片、脑图或闪念 →「加入速记板」或「送入速记板」→ 在速记板置顶、调整顺序或选多条合并。
+选区、卡片、导图或闪念 →「加入速记」（或紧凑栏「速记」）→ 在速记板置顶、调整顺序或选多条合并。
 
 条目较多时，在速记列表内滚动。
 
 [![速记板列表滚动与排序动作](images/synapse.png)](images/synapse.png)
 
-回答里的「全部功能」→「加入速记板」→ 填速记内容并提交。点「打开速记板」可继续整理。
+回答里的「全部功能」→「加入速记」→ 填速记内容并提交。点「打开速记板」可继续整理。
 
 ### 速记转闪念、待办或带入对话
 [rs-help-keywords]: # "转闪念 | 转待办 | 速记互转 | 速记组装 | 带入对话 | 保留原速记"
@@ -448,18 +465,31 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 [![从文献提炼的范围和输出设置](images/mind-derive.png)](images/mind-derive.png)
 [![从阅读摘录生成的示例导图](images/mind-derive-result.png)](images/mind-derive-result.png)
 
-回答里的「全部功能」→「从文本生成脑图」→ 填名称与正文 →「生成并保存导图」。也可点「新建空白导图」。
+回答里的「全部功能」→「从文本生成导图」→ 填名称与正文 →「生成并保存导图」。也可点「新建空白导图」。
 
 [![在回答里用输入文本生成并保存导图](images/chat-catalog-mind.png)](images/chat-catalog-mind.png)
 
 ### 推演分支、回写回复和导出
-[rs-help-keywords]: # "推演分支 | AI结构回写 | 并入当前导图 | Mermaid | 导图导出 | 高清PNG | SVG | Markdown大纲"
+[rs-help-keywords]: # "推演分支 | AI结构回写 | 并入导图 | 并入当前导图 | Mermaid | 导图导出 | 高清PNG | SVG | Markdown大纲"
 
-选中节点 →「推演分支」→ 在 DSH 对话完成讨论 →「并入当前导图」，或在导图中「AI 结构回写」粘贴 Mermaid / 大纲 →「应用到导图画布」。
+选中节点 →「推演分支」→ 在 DSH 对话完成讨论 → 回答底栏「RS」→「并入导图」，或在导图中「AI 结构回写」粘贴 Mermaid / 大纲 →「应用到导图画布」。
 
 需要带走结果 → 从导图导出菜单选 SVG、PNG 或 Markdown。
 
 [![结构回写与导图导出操作](images/mind-writeback.png)](images/mind-writeback.png)
+
+## 可视化图表
+
+### 收藏与管理可视化图表库
+[rs-help-keywords]: # "可视化图表 | 收藏图表 | 可视化图表库 | 收藏图表库 | 图表标签 | 批量删除图表 | 图表批量加入速记 | 导出图表文件"
+
+对话或侧栏图表卡片右上角 →「收藏图表」→ 打开工作台「可视化图表」→「收藏图表库」核对。
+
+在「收藏图表库」按关键词、图表类型或 `#标签` 筛选 → 点「加标签」补充分类，或勾选多张执行「批量加入速记」「批量删除」。
+
+收藏图表保存在 DSH 独立空间，配图中的演示图表由本地模拟模型生成。
+
+[![工作台可视化图表空间与收藏图表库](images/visual-charts-library.png)](images/visual-charts-library.png)
 
 ## 音频朗读
 
@@ -500,7 +530,7 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 
 先完成一次对话 → 发送 `RS` →「全部功能」→「处理本会话回答」→ 选回答 →「保存为摘录卡」→ 核对文字 →「保存摘录」。
 
-在同处还可剪藏、入速记板、生成脑图、朗读或引用该回答。
+在同处还可仅存回答、加入速记、生成导图、朗读回答或引用该回答。
 
 [![选择上一条回答并预览要保存的摘录](images/chat-catalog-reply.png)](images/chat-catalog-reply.png)
 
@@ -515,15 +545,15 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 [![未随消息附文件时，在回答末尾选择本地 PDF](images/chat-action-picker.png)](images/chat-action-picker.png)
 [![选中 PDF 后，在回答末尾确认书名与标签](images/chat-action-import.png)](images/chat-action-import.png)
 
-### 在 DSH 回答里勾选摘录加入速记板
-[rs-help-keywords]: # "回答勾选摘录 | 对话摘录 | 摘录加入速记板 | 对话速记板 | 选择摘录"
+### 在 DSH 回答里勾选摘录加入速记
+[rs-help-keywords]: # "回答勾选摘录 | 对话摘录 | 摘录加入速记 | 摘录加入速记板 | 对话速记板 | 选择摘录"
 
-「ReadingSpace 操作」→「最近摘录」→ 核对原句和出处 → 勾选 →「加入速记板」→「打开速记板」。
+「ReadingSpace 操作」→「最近摘录」→ 核对原句和出处 → 勾选 →「加入速记」→「打开速记板」。
 
 也可以请 DSH 按书名、章节或关键词查摘录。条数以面板为准。
 
 [![在默认操作清单里勾选最近摘录](images/chat-operation-excerpts.png)](images/chat-operation-excerpts.png)
-[![在 DSH 回答中勾选要加入速记板的摘录](images/chat-action-excerpts.png)](images/chat-action-excerpts.png)
+[![在 DSH 回答中勾选要加入速记的摘录](images/chat-action-excerpts.png)](images/chat-action-excerpts.png)
 
 ### 在 DSH 回答里设置阅读提醒
 [rs-help-keywords]: # "对话阅读提醒 | 回答设置提醒 | 语句创建待办 | 修改阅读提醒 | 文献提醒"
@@ -535,12 +565,12 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 [![在默认操作清单里搜索文献并填写阅读提醒](images/chat-operation-reminder.png)](images/chat-operation-reminder.png)
 [![在 DSH 回答中设置关联文献和提醒时间](images/chat-action-reminder.png)](images/chat-action-reminder.png)
 
-### 在回答里查藏书
-[rs-help-keywords]: # "查藏书 | 回答查书 | 对话查文献 | 搜索藏书"
+### 在回答里查藏书文献
+[rs-help-keywords]: # "查藏书文献 | 查藏书 | 回答查书 | 对话查文献 | 搜索藏书"
 
-「ReadingSpace 操作」→「查藏书」→ 输入书名或关键词 →「查找」→ 核对阅读状态 →「打开阅读器」。
+「ReadingSpace 操作」→「查藏书文献」→ 输入书名或关键词 →「查找」→ 核对阅读状态 →「打开阅读器」。
 
-[![在回答末尾搜索真实藏书并打开阅读器](images/chat-operation-library.png)](images/chat-operation-library.png)
+[![在回答末尾搜索真实藏书文献并打开阅读器](images/chat-operation-library.png)](images/chat-operation-library.png)
 
 ### 在回答里继续阅读
 [rs-help-keywords]: # "继续阅读 | 上次阅读位置 | 接着读 | 阅读进度"
@@ -557,31 +587,31 @@ PDF 阅读器 →「框选图表/公式」→ 拖出区域 → 选标注样式 �
 [![在回答末尾查看手册步骤和截图](images/chat-operation-guide.png)](images/chat-operation-guide.png)
 
 ### 打开本条回答的原文或处理回答
-[rs-help-keywords]: # "打开原文 | 原文页码 | 剪藏本条 | 回答生成脑图 | 朗读回答"
+[rs-help-keywords]: # "打开原文 | 原文页码 | 仅存回答 | 剪藏本条 | 生成导图 | 回答生成脑图 | 朗读回答"
 
 请 ReadingSpace 读取一本 PDF 的指定页 → 在回答末尾核对书名和页码 →「打开原文」。
 
-有回答内容时，可点「剪藏本条」「生成脑图」或「朗读」。配图使用本地模拟模型调用真实阅读工具。
+有回答内容时，可点「仅存回答」「加入速记」「生成导图」或「朗读回答」。配图使用本地模拟模型调用真实阅读工具。
 
-[![在阅读答复下定位原文、剪藏、生成脑图或朗读](images/chat-operation-reply.png)](images/chat-operation-reply.png)
+[![在阅读答复下定位原文、仅存回答、生成导图或朗读回答](images/chat-operation-reply.png)](images/chat-operation-reply.png)
 
-### 在对话中引用藏书、卡片或脑图
-[rs-help-keywords]: # "@引用 | 对话引用 | 引用摘录 | 引用藏书 | 引用脑图 | DSH输入框"
+### 在对话中引用藏书文献、卡片或导图
+[rs-help-keywords]: # "@引用 | 对话引用 | 引用摘录 | 引用藏书文献 | 引用藏书 | 引用导图 | 引用脑图 | DSH输入框"
 
 DSH 输入框 → 输入 `@` 与关键词 → 选文献、摘录或导图节点 → 确认出现引用标签 → 补上问题。
 
 [![对话输入框中的 ReadingSpace 引用](images/chat-reference.png)](images/chat-reference.png)
 
-### 剪藏选区、问答或多轮精选
-[rs-help-keywords]: # "剪藏 | 会话剪藏 | 多轮精选 | 剪藏问答 | 仅存回答 | 剪藏对话 | 选段 | 对话划词"
+### 剪藏选区、问答或对话导出
+[rs-help-keywords]: # "RS菜单 | 收录 | 剪藏 | 会话剪藏 | 对话导出 | 多轮精选 | 剪藏问答 | 仅存回答 | 剪藏对话 | 选段 | 对话划词"
 
 只存选区 → 在对话划选 →「剪藏」→ 到书架查看。
 
-存一轮 → 回答底栏 ReadingSpace 菜单 →「剪藏问答」或「仅存回答」。
+存一轮 → 回答底栏「RS」菜单 →「剪藏问答」或「仅存回答」。
 
-存多轮 →「多轮精选…」→ 勾选轮次并填写标题 →「合并保存并精读」。
+存多轮 → 回答底栏「RS」菜单 →「对话导出」→ 勾选轮次并填写标题 →「合并保存并精读」。
 
-[![模拟对话中的多轮精选入口](images/chat-clip.png)](images/chat-clip.png)
+[![模拟对话中的对话导出入口](images/chat-clip.png)](images/chat-clip.png)
 [![剪藏后在阅读器核对原问答](images/chat-clip-result.png)](images/chat-clip-result.png)
 
 ### 让伴读技能查资料并回写
@@ -594,7 +624,7 @@ DSH 输入框 → 输入 `@` 与关键词 → 选文献、摘录或导图节点 
 ## 搜索、存储和备份
 
 ### 全域检索与跳回来源
-[rs-help-keywords]: # "全域搜索 | 全域检索 | 搜索正文 | 搜索脑图节点 | EPUB正文搜索 | 知识库搜索"
+[rs-help-keywords]: # "全域搜索 | 全域检索 | 搜索正文 | 搜索导图节点 | 搜索脑图节点 | EPUB正文搜索 | 知识库搜索"
 
 「全域检索」→ 输入关键词 →「全域搜索」→ 打开命中的文献、摘录、闪念或导图节点。
 
@@ -618,7 +648,7 @@ DSH 输入框 → 输入 `@` 与关键词 → 选文献、摘录或导图节点 
 [![在回答里生成并下载 ZIP 备份](images/chat-catalog-backup.png)](images/chat-catalog-backup.png)
 
 ### 合并导入或覆盖恢复
-[rs-help-keywords]: # "导入全库备份 | 全量覆盖恢复 | 合并导入 | 恢复资料库 | 导入ZIP | 恢复备份"
+[rs-help-keywords]: # "导入全库备份 | 全量覆盖恢复 | 合并导入 | 恢复知识库 | 恢复资料库 | 导入ZIP | 恢复备份"
 
 「设置与连接」→「存储与备份」→ 在「导入全库备份」选 ZIP / JSON → 选恢复方式 →「执行备份导入」→ 核对文献与卡片。
 

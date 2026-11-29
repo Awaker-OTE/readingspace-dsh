@@ -1,11 +1,17 @@
 import MarkdownIt from 'markdown-it'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { isChatActionId, isChatActionKind, MAX_CHAT_PDF_BYTES, type ChatAction, type ChatActionChoice, type ChatActionKind, type ChatActionSubmission } from '../../core/chat-actions.ts'
-import { getChatMenuTurn, type ChatPromptEntry } from '../../core/chat-shortcuts.ts'
+import { getChatMenuTurn, normalizeChatIntegration, type ChatPromptEntry } from '../../core/chat-shortcuts.ts'
 import type { ArchiveItem, TodoRecurrenceRule } from '../../core/types.ts'
 import { findGuideSections, readGuideSections } from '../../core/user-guide.ts'
+import {
+  normalizeVisualChartKind,
+  sanitizeVisualWidgetHtml,
+  type VisualReplyTurnPayload,
+} from '../../core/visual-widget.ts'
 import { callReadingSpaceApi, resolveBundledAssetUrl, rsApi, uploadChatPdf } from '../api.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
+import { VisualReplyCard } from '../spaces/VisualChartsView.tsx'
 import type { ReadingSpaceUiState, ReadingSpaceUiStore } from '../state.ts'
 import { useResolvedColorScheme } from '../theme.tsx'
 import { ActionButton, ChatOperationCatalog, openChatOperationLink, type ButtonStyle } from './ChatOperationCatalog.tsx'
@@ -19,7 +25,12 @@ interface ActionEvent {
   seq: number
   data: {
     turn: number
-    meta?: { readingSpaceActionId?: unknown; readingSpaceReply?: unknown; readingSpaceSource?: { archiveId?: unknown; title?: unknown; page?: unknown } }
+    meta?: {
+      readingSpaceActionId?: unknown
+      readingSpaceReply?: unknown
+      readingSpaceSource?: { archiveId?: unknown; title?: unknown; page?: unknown }
+      readingSpaceVisualWidget?: unknown
+    }
     message?: { isError?: boolean }
     source?: { kind?: string; readingSpaceMenuTurn?: number }
   }
@@ -36,6 +47,28 @@ interface TurnActions {
   menuSeq?: number
   replySeq?: number
   sources: readonly { archiveId: string; title: string; page: number; seq: number }[]
+  visualWidgets: readonly VisualReplyTurnPayload[]
+}
+
+function getVisualWidget(event: ActionEvent): VisualReplyTurnPayload | undefined {
+  const raw = event.data.meta?.readingSpaceVisualWidget
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.id !== 'string' || !rec.id || typeof rec.widgetCode !== 'string' || !rec.widgetCode) return undefined
+  const cleanCode = sanitizeVisualWidgetHtml(rec.widgetCode)
+  if (!cleanCode) return undefined
+  const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : '可视化回复'
+  const summary = typeof rec.summary === 'string' && rec.summary.trim() ? rec.summary.trim() : undefined
+  const createdAt = typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : 0
+  return {
+    id: rec.id,
+    title,
+    ...(summary ? { summary } : {}),
+    kind: normalizeVisualChartKind(rec.kind),
+    widgetCode: cleanCode,
+    seq: event.seq,
+    createdAt,
+  }
 }
 
 function getReadingSource(event: ActionEvent): TurnActions['sources'][number] | undefined {
@@ -50,7 +83,9 @@ export const readingSpaceTurnActionDefinition = {
   match(event: ActionEvent) {
     if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' as const }
     if (event.type === 'tool/result' && event.data.message?.isError !== true &&
-      (isChatActionId(event.data.meta?.readingSpaceActionId) || event.data.meta?.readingSpaceReply === true)) {
+      (isChatActionId(event.data.meta?.readingSpaceActionId) ||
+        event.data.meta?.readingSpaceReply === true ||
+        event.data.meta?.readingSpaceVisualWidget !== undefined)) {
       return { id: String(event.data.turn), role: 'update' as const }
     }
     const menuTurn = event.type === 'user/message' ? getChatMenuTurn(event.data.source) : undefined
@@ -58,10 +93,15 @@ export const readingSpaceTurnActionDefinition = {
     return null
   },
   start(_context: unknown, { event }: { event: ActionEvent }): TurnActions {
-    return { turn: event.data.turn, actions: [], sources: [] }
+    return { turn: event.data.turn, actions: [], sources: [], visualWidgets: [] }
   },
   update({ state }: { state: TurnActions }, { event }: { event: ActionEvent }): TurnActions {
     if (event.type === 'user/message' && getChatMenuTurn(event.data.source) === state.turn) return { ...state, menuSeq: event.seq }
+    const visual = getVisualWidget(event)
+    if (visual) {
+      const visualWidgets = [...state.visualWidgets.filter((item) => item.id !== visual.id), visual]
+      return { ...state, visualWidgets }
+    }
     const id = event.data.meta?.readingSpaceActionId
     if (isChatActionId(id)) return { ...state, actions: [...state.actions, { id, seq: event.seq }] }
     if (event.data.meta?.readingSpaceReply !== true) return state
@@ -70,7 +110,13 @@ export const readingSpaceTurnActionDefinition = {
     return { ...state, sources, replySeq: state.replySeq ?? event.seq }
   },
   buildLocationData({ state }: { state?: TurnActions }, scope: string, previous?: { kind: string; turn: number; key: string; value: unknown }) {
-    if (scope !== 'turn' || !state || (!state.actions.length && state.menuSeq === undefined && state.replySeq === undefined)) return null
+    if (
+      scope !== 'turn' ||
+      !state ||
+      (!state.actions.length && state.menuSeq === undefined && state.replySeq === undefined && !state.visualWidgets.length)
+    ) {
+      return null
+    }
     if (previous?.kind === 'turn' && previous.turn === state.turn && previous.key === TURN_KEY && previous.value === state) {
       return previous
     }
@@ -92,21 +138,61 @@ interface TurnActionOwner {
 }
 
 export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openReminder, openWorkspace, fillPrompt, replyActions, insertArchive, getChatSnapshot }: TurnActionOwner) {
-  const visible = useSyncExternalStore(uiStore.subscribe, () => uiStore.getSnapshot().chatIntegration?.panelsEnabled === true, () => false)
+  const rawIntegration = useSyncExternalStore(uiStore.subscribe, () => uiStore.getSnapshot().chatIntegration, () => null)
+  const settings = normalizeChatIntegration(rawIntegration)
+  const panelsVisible = rawIntegration !== null && settings.panelsEnabled === true
   const data = turn?.data?.get(TURN_KEY) as TurnActions | undefined
-  if (!visible || !data) return null
   const end = turn?.end?.seq ?? seq
+  const turnVisuals = data ? data.visualWidgets.filter((w) => w.seq <= end) : []
+
+  useEffect(() => {
+    if (sessionId && data && turnVisuals.length > 0) {
+      uiStore.syncTurnVisualWidgets(sessionId, data.turn, turnVisuals)
+    }
+  }, [sessionId, data, turnVisuals, uiStore])
+
+  if (!data) return null
+
+  const showInlineTurnTailVisuals =
+    settings.visualShowHistory && settings.visualReplyPlacement === 'turn_tail' && turnVisuals.length > 0
+  const showRsPanelVisuals =
+    panelsVisible && settings.visualShowHistory && settings.visualReplyPlacement === 'rs_panel' && turnVisuals.length > 0
+  const showReplyPanel =
+    panelsVisible &&
+    Boolean(turn?.end) &&
+    ((data.replySeq !== undefined && data.replySeq <= end) || showRsPanelVisuals)
+
+  if (!panelsVisible && !showInlineTurnTailVisuals) return null
+
   return (
     <>
-      {data.menuSeq !== undefined && data.menuSeq <= end && sessionId && (
+      {showInlineTurnTailVisuals &&
+        turnVisuals.map((vw) => (
+          <VisualReplyCard
+            key={vw.id}
+            uiStore={uiStore}
+            widget={{ ...vw, sessionId, turn: data.turn }}
+            surface="turn_tail"
+          />
+        ))}
+      {panelsVisible && data.menuSeq !== undefined && data.menuSeq <= end && sessionId && (
         <ChatOperationMenu key={`${sessionId}:${data.menuSeq}`} menuSeq={data.menuSeq} openReminder={openReminder}
           context={{ sessionId, turnNumber: data.turn, uiStore, openWorkspace, fillPrompt, replyActions, insertArchive, getChatSnapshot }} />
       )}
-      {data.actions.filter((action) => action.seq <= end).map(({ id }) => (
+      {panelsVisible && data.actions.filter((action) => action.seq <= end).map(({ id }) => (
         <ChatActionPanel key={id} id={id} uiStore={uiStore} openReminder={openReminder} />
       ))}
-      {turn?.end && data.replySeq !== undefined && data.replySeq <= end && (
+      {showReplyPanel && (
         <ChatReplyPanel uiStore={uiStore} sources={data.sources.filter((source) => source.seq <= end).slice(-3)}>
+          {showRsPanelVisuals &&
+            turnVisuals.map((vw) => (
+              <VisualReplyCard
+                key={vw.id}
+                uiStore={uiStore}
+                widget={{ ...vw, sessionId, turn: data.turn }}
+                surface="rs_panel"
+              />
+            ))}
           {replyActions?.(data.turn)}
         </ChatReplyPanel>
       )}
@@ -395,7 +481,7 @@ function ChatGuideLookup({ ui }: { ui: ButtonStyle }) {
 
 const HEADINGS: Record<ChatAction['kind'], { title: string; icon: RsIconName }> = {
   import_pdf: { title: '导入 PDF', icon: 'fileText' },
-  collect_excerpts: { title: '摘录加入速记板', icon: 'synapse' },
+  collect_excerpts: { title: '摘录加入速记', icon: 'synapse' },
   reading_reminder: { title: '阅读提醒', icon: 'calendar' },
 }
 
@@ -602,7 +688,7 @@ function ExcerptsAction({ action, ui, submit, busy, openBoard }: FormProps<'coll
         ))}
       </div>
       <div style={ACTION_STYLE}>
-        <ActionButton ui={ui} label="加入速记板" icon="synapse" submit disabled={!selected.length} />
+        <ActionButton ui={ui} label="加入速记" icon="synapse" submit disabled={!selected.length} />
         <span style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>已选 {selected.length} 条</span>
       </div>
     </ActionForm>

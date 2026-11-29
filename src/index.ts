@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { CHAT_SHORTCUT_SOURCE, isChatOperationMenuRequest, matchChatAlias } from './core/chat-shortcuts.ts'
 import type { ReadingSpacePluginConfig } from './core/types.ts'
+import { buildVisualReplySystemPrompt } from './core/visual-widget.ts'
 import { ReadingSpaceChatActions, type ChatAttachmentReader, type ChatSessionQuery } from './host/chat-actions.ts'
 import {
   handleInternalPanelApi,
@@ -48,10 +49,20 @@ export interface HostCordisContext {
   inject(deps: readonly string[], callback: (subCtx: HostCordisContext) => void): void
   provide?(serviceName: string, value: unknown): void
   get?(name: string): unknown
+  emit?(event: string, ...args: unknown[]): void
   on?(event: 'agent/pre-step', listener: (
     step: ChatShortcutStep,
     next: () => Promise<ChatShortcutDecision>,
   ) => Promise<ChatShortcutDecision>): void
+  systemPrompt?: {
+    section(spec: {
+      name: string
+      order: number
+      interpolate?: boolean
+      text: string | ((context?: unknown) => string)
+    }): () => void
+    getSectionOrder?(key: string): number
+  }
   logger?: {
     info?(...args: unknown[]): void
     warn?(...args: unknown[]): void
@@ -188,6 +199,22 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     skillsCtx.effect(() => dispose, 'dsh-readingspace: bundled skill')
   })
 
+  // 2b. Register dynamic Visual Reply system prompt section (`off` emits empty string => zero token cost)
+  ctx.inject(['systemPrompt'], (spCtx) => {
+    const sp = spCtx.systemPrompt ?? (spCtx.get?.('systemPrompt') as HostCordisContext['systemPrompt'])
+    if (!sp || typeof sp.section !== 'function') return
+    spCtx.effect(
+      () =>
+        sp.section({
+          name: 'dsh-readingspace:visual-reply',
+          order: 680,
+          interpolate: false,
+          text: () => buildVisualReplySystemPrompt(configMgr.getChatIntegration().visualReplyMode),
+        }),
+      'dsh-readingspace: visual reply system prompt',
+    )
+  })
+
   // 3. Register Web & Desktop same-origin routes when `webServer` + `connection` are active
   ctx.inject(['webServer', 'connection'], (webCtx) => {
     const webServer = webCtx.webServer
@@ -279,6 +306,9 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
                     edgeCompanion,
                     reqAbort.signal,
                   )
+              if (method === 'config.update' && body.chatIntegration !== undefined) {
+                ctx.emit?.('system-prompt/change')
+              }
               writeJson(res, 200, { ok: true, value })
             } catch (error) {
               const err = error as { statusCode?: number; message?: string }

@@ -1,10 +1,18 @@
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { CHAT_ACTIONS, type ChatActionRequest } from '../core/chat-actions.ts'
 import { isReadingSpaceToolEnabled } from '../core/chat-shortcuts.ts'
 import type { AnnotationStyle, HighlightColor, MindMapNode } from '../core/types.ts'
 import { findGuideSections, readGuideSections } from '../core/user-guide.ts'
+import {
+  MAX_VISUAL_WIDGET_SUMMARY,
+  MAX_VISUAL_WIDGET_TITLE,
+  normalizeVisualChartKind,
+  sanitizeVisualWidgetHtml,
+  VISUAL_CHART_KINDS,
+} from '../core/visual-widget.ts'
 import type { StandaloneBridgeController } from './bridge-server.ts'
 import type { ReadingSpaceChatActions } from './chat-actions.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
@@ -46,7 +54,13 @@ export function registerReadingSpaceTools(
     return ctx.tools.register({
       ...tool,
       async execute(args: unknown, exec: ToolRunContext) {
-        if (!await when()) throw new Error('此 ReadingSpace 对话工具已在「DSH 对话集成」中关闭')
+        if (!await when()) {
+          throw new Error(
+            tool.name === 'rs_show_widget'
+              ? '可视化回复已在「DSH 对话集成」中关闭'
+              : '此 ReadingSpace 对话工具已在「DSH 对话集成」中关闭',
+          )
+        }
         return tool.execute(args, exec)
       },
     }, { when })
@@ -589,7 +603,7 @@ export function registerReadingSpaceTools(
           render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
             {
               type: 'text',
-              text: `已保存思维导图《${String(v.title)}》(id=${String(v.id)}) 至 ReadingSpace 脑图空间：\n\n\`\`\`mermaid\n${String(v.mermaid)}\n\`\`\``,
+              text: `已保存思维导图《${String(v.title)}》(id=${String(v.id)}) 至 ReadingSpace 思维导图空间：\n\n\`\`\`mermaid\n${String(v.mermaid)}\n\`\`\``,
             },
           ],
         },
@@ -616,6 +630,95 @@ export function registerReadingSpaceTools(
             id: doc.id,
             title: doc.title,
             mermaid: store.exportMindMapAsMermaid(doc),
+          }
+        },
+      }),
+    ),
+  )
+
+  // 8. rs_show_widget (Single-step inline Visual Reply / Visual Chart renderer)
+  disposers.push(
+    register(
+      defineTool({
+        name: 'rs_show_widget',
+        description:
+          'Render an inline interactive visual reply card (responsive SVG diagram, architecture/workflow chart, comparison matrix, quantitative chart, or pure-CSS tabbed summary card) for the current response. Single-step call: pass clean inline `<svg viewBox="0 0 680 H" ...>` or semantic HTML/CSS using host theme variables (`var(--color-background-primary)`, `var(--color-text-primary)`, `var(--color-border-tertiary)`). No `<script>` or external URLs.',
+        parameters: {
+          title: {
+            type: 'string',
+            required: true,
+            description: 'Concise visual card title matching the response topic (max 80 chars).',
+          },
+          widget_code: {
+            type: 'string',
+            required: true,
+            description: 'Self-contained inline `<svg viewBox="0 0 680 H" width="100%">...</svg>` or semantic HTML/CSS snippet without `<script>`.',
+          },
+          kind: {
+            type: 'string',
+            enum: [...VISUAL_CHART_KINDS],
+            description: 'Optional visual category: diagram | comparison | process | chart | summary | interactive.',
+          },
+          summary: {
+            type: 'string',
+            description: 'Optional one-sentence takeaway or caption for accessibility and chart library search.',
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string', required: true },
+              title: { type: 'string', required: true },
+              kind: { type: 'string', required: true },
+              summary: { type: 'string' },
+              widgetCode: { type: 'string', required: true },
+              createdAt: { type: 'number', required: true },
+              renderMode: { type: 'string', required: true },
+            },
+          },
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            readingSpaceVisualWidget: {
+              id: v.id,
+              title: v.title,
+              kind: v.kind,
+              ...(typeof v.summary === 'string' && v.summary ? { summary: v.summary } : {}),
+              widgetCode: v.widgetCode,
+              createdAt: v.createdAt,
+            },
+          }),
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
+            {
+              type: 'text',
+              text: `已渲染可视化回复图表《${String(v.title)}》(id=${String(v.id)}, render_mode=${String(v.renderMode)})。无需在正文中重复输出图表源码。`,
+            },
+          ],
+        },
+        execute: async (
+          args: { title: string; widget_code: string; kind?: string; summary?: string },
+          exec: ToolRunContext,
+        ) => {
+          exec.signal.throwIfAborted()
+          const cleanTitle = String(args.title ?? '').trim().slice(0, MAX_VISUAL_WIDGET_TITLE) || '可视化回复'
+          const cleanCode = sanitizeVisualWidgetHtml(args.widget_code)
+          if (!cleanCode) {
+            throw new Error('widget_code 内容为空或包含不受支持的脚本标签，请提供纯内联 <svg> 或语义化 HTML/CSS 片段')
+          }
+          const cleanKind = normalizeVisualChartKind(args.kind)
+          const cleanSummary =
+            typeof args.summary === 'string' && args.summary.trim()
+              ? args.summary.trim().slice(0, MAX_VISUAL_WIDGET_SUMMARY)
+              : undefined
+          const createdAt = Date.now()
+          return {
+            id: `vw-${randomUUID().slice(0, 8)}`,
+            title: cleanTitle,
+            kind: cleanKind,
+            ...(cleanSummary ? { summary: cleanSummary } : {}),
+            widgetCode: cleanCode,
+            createdAt,
+            renderMode: /<svg\b/i.test(cleanCode) ? 'svg' : 'html',
           }
         },
       }),

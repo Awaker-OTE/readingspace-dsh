@@ -616,8 +616,8 @@ export function MarkdownReaderEngine({
           uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
-              ? `该摘录已在脑图《${attached.mindMap.title}》中，已为你闪烁定位`
-              : `已加入脑图《${attached.mindMap.title}》`,
+              ? `该摘录已在导图《${attached.mindMap.title}》中，已为你闪烁定位`
+              : `已加入导图《${attached.mindMap.title}》`,
           )
         }}
         onClipSelection={async (text) => {
@@ -644,7 +644,7 @@ export function MarkdownReaderEngine({
           window.getSelection()?.removeAllRanges()
           await onReloadOverview()
           uiStore.revealSynapseSmart()
-          uiStore.showToast('已加入速记板')
+          uiStore.showToast('已加入速记')
         }}
         onSpeakText={(text) => {
           uiStore.playTrackNow({

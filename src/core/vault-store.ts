@@ -8,7 +8,6 @@ import { fetchAndExtractWebArticle } from '../host/web-extractor.ts'
 import { extractEpubCoverImage, extractEpubPlainText, inspectEpubBook } from './epub-service.ts'
 import { moveListItem } from './list-order.ts'
 import {
-  generateSeedActivityDays,
   SEED_ARCHIVES,
   SEED_HIGHLIGHTS,
   SEED_MINDMAP,
@@ -44,6 +43,7 @@ import {
   type ReadingSpaceOverview,
   type ReadingStatus,
   type SynapsePromptItem,
+  type VisualChartDoc,
   type VocabMasteryLevel,
   type WeReadImportPreview,
   type WeReadImportResult,
@@ -52,10 +52,18 @@ import {
   type WebPageUpsertPayload,
 } from './types.ts'
 
+import {
+  MAX_VISUAL_WIDGET_SUMMARY,
+  MAX_VISUAL_WIDGET_TITLE,
+  normalizeVisualChartKind,
+  sanitizeVisualWidgetHtml,
+} from './visual-widget.ts'
+
 const STORAGE_DIR = '.reading-space'
 const HIGHLIGHTS_SUBDIR = `${STORAGE_DIR}/highlights`
 const METADATA_SUBDIR = `${STORAGE_DIR}/metadata`
 const MINDMAPS_SUBDIR = `${STORAGE_DIR}/mindmaps`
+const VISUAL_CHARTS_SUBDIR = `${STORAGE_DIR}/visual-charts`
 const AUDIO_CACHE_SUBDIR = `${STORAGE_DIR}/audio-cache`
 const COVERS_SUBDIR = `${STORAGE_DIR}/covers`
 const POMODORO_SUBDIR = `${STORAGE_DIR}/pomodoro`
@@ -670,6 +678,7 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, MINDMAPS_SUBDIR), { recursive: true })
     if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
+      await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
       await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
     }
 
@@ -724,7 +733,7 @@ export class ReadingSpaceVaultStore {
     await this.saveMindMap(SEED_MINDMAP)
 
     for (const qn of SEED_QUICKNOTES) {
-      await this.upsertQuickNote(qn)
+      await this.upsertQuickNote(qn, { recordActivity: false })
     }
 
     const staging: SynapsePromptItem[] = SEED_SYNAPSE_STAGING.map((s, idx) => ({
@@ -736,7 +745,7 @@ export class ReadingSpaceVaultStore {
 
     await atomicWriteUtf8(
       join(this.libraryRoot, ACTIVITY_LOG_REL),
-      JSON.stringify(generateSeedActivityDays(), null, 2),
+      JSON.stringify([], null, 2),
     )
   }
 
@@ -911,7 +920,6 @@ export class ReadingSpaceVaultStore {
     }
     index[id] = record
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
-    if (!record.wereadMeta && !record.sourceUrl?.startsWith('weread://')) await this.recordReadingActivity({ readingMinutes: 2 })
     return record
   }
 
@@ -1074,7 +1082,6 @@ export class ReadingSpaceVaultStore {
     }
     index[id] = record
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
-    await this.recordReadingActivity({ readingMinutes: 2 })
     return record
   }
 
@@ -1634,7 +1641,6 @@ export class ReadingSpaceVaultStore {
 
     const now = Date.now()
     const records: OptimizedHighlight[] = []
-    let localCreated = 0
     for (const input of inputs) {
       const id = input.id?.trim() || `hl-${randomUUID().slice(0, 10)}`
       const existing = shard.highlights[id]
@@ -1691,13 +1697,9 @@ export class ReadingSpaceVaultStore {
 
       shard.highlights[id] = record
       records.push(record)
-      if (!existing && isLocallyCreatedHighlight(record.sourceKind)) localCreated++
     }
     shard.lastModified = now
     await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
-    if (localCreated && options?.recordActivity !== false) {
-      await this.recordReadingActivity({ highlightsCreated: localCreated })
-    }
     return records
   }
 
@@ -2041,7 +2043,10 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async upsertQuickNote(payload: QuickNotePayload): Promise<{
+  async upsertQuickNote(
+    payload: QuickNotePayload,
+    options?: { recordActivity?: boolean },
+  ): Promise<{
     clientNoteId: string
     notePath: string
     contentHash: string
@@ -2050,12 +2055,12 @@ export class ReadingSpaceVaultStore {
     vaultName: string
   }> {
     await this.initialize()
-    const pending = this.quickNoteWrite.then(() => this.writeQuickNote(payload))
+    const pending = this.quickNoteWrite.then(() => this.writeQuickNote(payload, options))
     this.quickNoteWrite = pending.then(() => undefined, () => undefined)
     return pending
   }
 
-  private async writeQuickNote(payload: QuickNotePayload) {
+  private async writeQuickNote(payload: QuickNotePayload, options?: { recordActivity?: boolean }) {
     const index = await this.readQuickNoteIndex()
     const clientNoteId = payload.clientNoteId?.trim() || `qn-${randomUUID().slice(0, 8)}`
     const existing = index[clientNoteId]
@@ -2139,7 +2144,7 @@ export class ReadingSpaceVaultStore {
       contentHash,
     }
     await atomicWriteUtf8(join(this.libraryRoot, QUICKNOTE_INDEX_REL), JSON.stringify(index, null, 2))
-    if (!existing) {
+    if (!existing && options?.recordActivity !== false) {
       await this.recordReadingActivity({ notesCreated: 1 })
     }
     return {
@@ -2544,6 +2549,97 @@ export class ReadingSpaceVaultStore {
     return full
   }
 
+  async listVisualCharts(): Promise<VisualChartDoc[]> {
+    const dir = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR)
+    if (!existsSync(dir)) return []
+    const files = await readdir(dir).catch(() => [] as string[])
+    const docs: VisualChartDoc[] = []
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue
+      try {
+        const parsed = JSON.parse(await readFile(join(dir, f), 'utf8')) as VisualChartDoc
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.widgetCode) continue
+        docs.push({
+          ...parsed,
+          kind: normalizeVisualChartKind(parsed.kind),
+          tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+        })
+      } catch {
+        // Ignore broken visual chart json
+      }
+    }
+    return docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  }
+
+  async saveVisualChart(
+    doc: Partial<VisualChartDoc> & { title: string; widgetCode: string },
+  ): Promise<VisualChartDoc> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前目录为外部 Obsidian 知识库，禁止直接写入原库图表目录')
+    }
+    await this.initialize()
+    const now = Date.now()
+    const cleanId = doc.id?.trim().replace(/[^a-zA-Z0-9_-]/g, '') || `vchart-${randomUUID().slice(0, 8)}`
+    const targetPath = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR, `${cleanId}.json`)
+    let prev: VisualChartDoc | undefined
+    if (existsSync(targetPath)) {
+      try {
+        prev = JSON.parse(await readFile(targetPath, 'utf8')) as VisualChartDoc
+      } catch {
+        prev = undefined
+      }
+    }
+    const cleanWidgetCode = sanitizeVisualWidgetHtml(doc.widgetCode)
+    if (!cleanWidgetCode) {
+      throw new Error('图表内容为空或未通过安全校验')
+    }
+    const cleanTitle = (doc.title || prev?.title || '未命名可视化图表').trim().slice(0, MAX_VISUAL_WIDGET_TITLE)
+    const rawSummary = doc.summary ?? prev?.summary
+    const cleanSummary = typeof rawSummary === 'string' && rawSummary.trim()
+      ? rawSummary.trim().slice(0, MAX_VISUAL_WIDGET_SUMMARY)
+      : undefined
+    const rawTags = Array.isArray(doc.tags) ? doc.tags : prev?.tags ?? []
+    const cleanTags = Array.from(
+      new Set(rawTags.map((t) => String(t ?? '').replace(/^#+/, '').trim()).filter(Boolean)),
+    ).slice(0, 16)
+
+    const full: VisualChartDoc = {
+      id: cleanId,
+      title: cleanTitle || '未命名可视化图表',
+      ...(cleanSummary ? { summary: cleanSummary } : {}),
+      kind: normalizeVisualChartKind(doc.kind ?? prev?.kind),
+      widgetCode: cleanWidgetCode,
+      tags: cleanTags,
+      ...(doc.sessionId ?? prev?.sessionId ? { sessionId: doc.sessionId ?? prev?.sessionId } : {}),
+      ...(typeof (doc.turn ?? prev?.turn) === 'number' ? { turn: doc.turn ?? prev?.turn } : {}),
+      ...(doc.linkedArchiveId ?? prev?.linkedArchiveId
+        ? { linkedArchiveId: doc.linkedArchiveId ?? prev?.linkedArchiveId }
+        : {}),
+      createdAt: doc.createdAt ?? prev?.createdAt ?? now,
+      updatedAt: now,
+    }
+    await atomicWriteUtf8(targetPath, JSON.stringify(full, null, 2))
+    return full
+  }
+
+  async deleteVisualChart(
+    chartId: string,
+    options?: { forbidExternalObsidianVault?: boolean },
+  ): Promise<{ deleted: boolean; removedId: string }> {
+    const cleanId = chartId.trim()
+    if (!cleanId) return { deleted: false, removedId: cleanId }
+    if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此删除原库可视化图表')
+    }
+    const safeFile = `${cleanId.replace(/[^a-zA-Z0-9_-]/g, '')}.json`
+    const targetPath = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR, safeFile)
+    if (!existsSync(targetPath)) {
+      return { deleted: false, removedId: cleanId }
+    }
+    await rm(targetPath, { force: true })
+    return { deleted: true, removedId: cleanId }
+  }
+
   async deleteMindMap(
     mindMapId: string,
     options?: { forbidExternalObsidianVault?: boolean },
@@ -2908,7 +3004,6 @@ export class ReadingSpaceVaultStore {
         date: today,
         readingMinutes: (prev?.readingMinutes ?? 0) + (delta.readingMinutes ?? 0),
         highlightsCreated: (prev?.highlightsCreated ?? 0) + created,
-        localHighlightsCreated: (prev?.localHighlightsCreated ?? 0) + created,
         notesCreated: (prev?.notesCreated ?? 0) + (delta.notesCreated ?? 0),
         checkedIn: delta.checkedIn ?? prev?.checkedIn,
         pomodorosCompleted: (prev?.pomodorosCompleted ?? 0) + (delta.pomodorosCompleted ?? 0),
@@ -2920,6 +3015,23 @@ export class ReadingSpaceVaultStore {
     })
     this.readingActivityWrite = pending.then(() => undefined, () => undefined)
     return pending
+  }
+
+  async clearReadingActivity(options?: { includePomodoroHistory?: boolean }): Promise<void> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内清空原库阅读统计与打卡记录')
+    }
+    const pending = this.readingActivityWrite.then(async () => {
+      const p = join(this.libraryRoot, ACTIVITY_LOG_REL)
+      if (existsSync(p)) {
+        await atomicWriteUtf8(p, JSON.stringify([], null, 2))
+      }
+    })
+    this.readingActivityWrite = pending.then(() => undefined, () => undefined)
+    await pending
+    if (options?.includePomodoroHistory) {
+      await this.clearPomodoroHistory()
+    }
   }
 
   async getActivityDays(): Promise<ReadingActivityDay[]> {
@@ -3021,11 +3133,12 @@ export class ReadingSpaceVaultStore {
 
   async globalSearch(rawQuery: string): Promise<GlobalSearchResult> {
     const query = rawQuery.trim()
-    const [allArchives, highlights, quickNotes, mindMaps] = await Promise.all([
+    const [allArchives, highlights, quickNotes, mindMaps, visualCharts] = await Promise.all([
       this.listArchives(),
       this.getAllHighlights({ query, limit: 50 }),
       this.listQuickNotes(),
       this.listMindMaps(),
+      this.listVisualCharts(),
     ])
     const qLower = query.toLowerCase()
 
@@ -3101,17 +3214,24 @@ export class ReadingSpaceVaultStore {
       for (const ft of doc.floatingTopics ?? []) walk(ft)
     }
 
+    const matchedCharts = visualCharts.filter(
+      (c) =>
+        qLower === '' ||
+        `${c.title}\n${c.summary ?? ''}\n${c.tags.join(' ')}`.toLowerCase().includes(qLower),
+    )
+
     return {
       query,
       archives: matchedArchives.slice(0, 20),
       highlights,
       quickNotes: matchedQuick.slice(0, 20),
       mindMaps: matchedNodes.slice(0, 20),
+      visualCharts: matchedCharts.slice(0, 20),
     }
   }
 
   async exportFullBackupBundle(): Promise<Record<string, unknown>> {
-    const [archives, highlights, lookupMarks, quickNotes, synapse, mindMaps, activity, pomodoroHistory] =
+    const [archives, highlights, lookupMarks, quickNotes, synapse, mindMaps, visualCharts, activity, pomodoroHistory] =
       await Promise.all([
         this.listArchives(),
         this.getAllHighlights(),
@@ -3119,6 +3239,7 @@ export class ReadingSpaceVaultStore {
         this.listQuickNotes(),
         this.listSynapsePrompts(),
         this.listMindMaps(),
+        this.listVisualCharts(),
         this.getActivityDays(),
         this.listPomodoroHistory(),
       ])
@@ -3134,6 +3255,7 @@ export class ReadingSpaceVaultStore {
         quickNotes: quickNotes.length,
         synapse: synapse.length,
         mindMaps: mindMaps.length,
+        visualCharts: visualCharts.length,
         pomodoroHistory: pomodoroHistory.length,
       },
       archives,
@@ -3142,6 +3264,7 @@ export class ReadingSpaceVaultStore {
       quickNotes,
       synapse,
       mindMaps,
+      visualCharts,
       activity,
       pomodoroHistory,
     }
@@ -3225,6 +3348,7 @@ export class ReadingSpaceVaultStore {
       for (const relTarget of [
         HIGHLIGHTS_SUBDIR,
         MINDMAPS_SUBDIR,
+        VISUAL_CHARTS_SUBDIR,
         COVERS_SUBDIR,
         METADATA_SUBDIR,
         SYNAPSE_BUFFER_REL,
@@ -3241,6 +3365,7 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, HIGHLIGHTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, MINDMAPS_SUBDIR), { recursive: true })
+    await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Books'), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Articles'), { recursive: true })
@@ -3310,10 +3435,13 @@ export class ReadingSpaceVaultStore {
     const incomingQuickNotes = Array.isArray(rawBundle.quickNotes) ? (rawBundle.quickNotes as QuickNoteRecord[]) : []
     for (const qn of incomingQuickNotes) {
       if (!qn || !qn.clientNoteId) continue
-      await this.upsertQuickNote({
-        ...qn,
-        content: qn.content || qn.title || '恢复笔记',
-      })
+      await this.upsertQuickNote(
+        {
+          ...qn,
+          content: qn.content || qn.title || '恢复笔记',
+        },
+        { recordActivity: false },
+      )
     }
 
     // 6. Restore Synapse Prompt Staging Board
@@ -3331,11 +3459,16 @@ export class ReadingSpaceVaultStore {
       )
     }
 
-    // 7. Restore MindMaps
+    // 7. Restore MindMaps & VisualCharts
     const incomingMindMaps = Array.isArray(rawBundle.mindMaps) ? (rawBundle.mindMaps as MindMapDoc[]) : []
     for (const mm of incomingMindMaps) {
       if (!mm || !mm.root) continue
       await this.saveMindMap(mm)
+    }
+    const incomingCharts = Array.isArray(rawBundle.visualCharts) ? (rawBundle.visualCharts as VisualChartDoc[]) : []
+    for (const ch of incomingCharts) {
+      if (!ch || typeof ch.widgetCode !== 'string' || !ch.widgetCode.trim()) continue
+      await this.saveVisualChart(ch)
     }
 
     // 8. Restore Reading Activity Days
@@ -3352,7 +3485,6 @@ export class ReadingSpaceVaultStore {
           date: d.date,
           readingMinutes: Math.max(prev.readingMinutes || 0, d.readingMinutes || 0),
           highlightsCreated: Math.max(prev.highlightsCreated || 0, d.highlightsCreated || 0),
-          localHighlightsCreated: Math.max(prev.localHighlightsCreated ?? 0, d.localHighlightsCreated ?? 0),
           notesCreated: Math.max(prev.notesCreated || 0, d.notesCreated || 0),
           checkedIn: Boolean(prev.checkedIn || d.checkedIn),
           pomodorosCompleted: Math.max(prev.pomodorosCompleted || 0, d.pomodorosCompleted || 0),
@@ -3741,7 +3873,7 @@ export class ReadingSpaceVaultStore {
     const index = await this.readArchivesIndex()
     const previous = index[archiveId]
     if (previous?.sourceUrl !== `weread://book-id/${encodeURIComponent(bookId)}`) {
-      throw new Error('本地馆藏已变更，请刷新微信读书书架')
+      throw new Error('本地藏书文献已变更，请刷新微信读书书架')
     }
     const wereadMeta: NonNullable<ArchiveItem['wereadMeta']> = {
       kind: bookId.startsWith('MP_WXS_') ? 'article' : 'book',
@@ -3770,7 +3902,7 @@ export class ReadingSpaceVaultStore {
     const image = await this.downloadWeReadCover(avatar)
     if (!image) throw new Error('微信读书公众号头像下载失败')
     const updated = await this.saveArchiveCoverBase64(archive.id, image, true)
-    if (!updated) throw new Error('公众号头像未写入本地馆藏')
+    if (!updated) throw new Error('公众号头像未写入本地藏书文献')
     return updated
   }
 
@@ -4032,13 +4164,14 @@ export class ReadingSpaceVaultStore {
     standaloneImportedObsidianCount?: number,
     weReadSecondsByDay: Record<string, number> = {},
   ): Promise<ReadingSpaceOverview> {
-    const [archives, highlights, quickNotes, synapse, mindMaps, activityDays, lookupMarks, pomodoroHistory] =
+    const [archives, highlights, quickNotes, synapse, mindMaps, visualCharts, activityDays, lookupMarks, pomodoroHistory] =
       await Promise.all([
         this.listArchives(),
         this.getAllHighlights(),
         this.listQuickNotes(),
         this.listSynapsePrompts(),
         this.listMindMaps(),
+        this.listVisualCharts(),
         this.getActivityDays(),
         this.listLookupMarks(),
         this.listPomodoroHistory(),
@@ -4049,23 +4182,32 @@ export class ReadingSpaceVaultStore {
       underline: 0,
       wavy: 0,
     }
-    const legacyDates = new Set(activityDays.filter((day) => day.highlightsCreated > (day.localHighlightsCreated ?? 0)).map((day) => day.date))
-    const verifiedLegacyCounts = new Map<string, number>()
+    const liveHighlightsByDate = new Map<string, number>()
     for (const h of highlights) {
       const s = h.style ?? 'highlight'
       byStyle[s] = (byStyle[s] ?? 0) + 1
-      if (!legacyDates.size || !isLocallyCreatedHighlight(h.sourceKind) || !Number.isFinite(h.created) || h.created <= 0) continue
+      if (!isLocallyCreatedHighlight(h.sourceKind) || !Number.isFinite(h.created) || h.created <= 0) continue
+      if (SEED_HIGHLIGHTS.some((seed) => seed.id === h.id)) continue
       const date = activityDate(h.created)
-      if (legacyDates.has(date) && !SEED_HIGHLIGHTS.some((seed) => seed.id === h.id)) {
-        verifiedLegacyCounts.set(date, (verifiedLegacyCounts.get(date) ?? 0) + 1)
-      }
+      liveHighlightsByDate.set(date, (liveHighlightsByDate.get(date) ?? 0) + 1)
     }
 
-    // space-seed: legacy totals lack per-card events. Surviving local creations can verify a count while recorded local events also cover cards deleted later.
-    const days = new Map(activityDays.map((day) => [day.date, {
-      ...day,
-      highlightsCreated: Math.max(day.localHighlightsCreated ?? 0, Math.min(day.highlightsCreated || 0, verifiedLegacyCounts.get(day.date) ?? 0)),
-    }]))
+    const days = new Map<string, ReadingActivityDay>()
+    for (const day of activityDays) {
+      days.set(day.date, {
+        date: day.date,
+        readingMinutes: day.readingMinutes || 0,
+        highlightsCreated: liveHighlightsByDate.get(day.date) ?? 0,
+        notesCreated: day.notesCreated || 0,
+        ...(day.checkedIn !== undefined ? { checkedIn: day.checkedIn } : {}),
+        ...(day.pomodorosCompleted !== undefined ? { pomodorosCompleted: day.pomodorosCompleted } : {}),
+      })
+    }
+    for (const [date, count] of liveHighlightsByDate.entries()) {
+      if (!days.has(date)) {
+        days.set(date, { date, readingMinutes: 0, highlightsCreated: count, notesCreated: 0 })
+      }
+    }
     for (const [date, seconds] of Object.entries(weReadSecondsByDay)) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(seconds) || seconds < 60) continue
       const day = days.get(date) ?? { date, readingMinutes: 0, highlightsCreated: 0, notesCreated: 0 }
@@ -4098,6 +4240,7 @@ export class ReadingSpaceVaultStore {
       pendingTodos: quickNotes.filter((q) => q.kind === 'todo' && !q.completed).length,
       totalSynapseItems: synapse.length,
       totalMindMaps: mindMaps.length,
+      totalVisualCharts: visualCharts.length,
       totalLookupMarks: lookupMarks.length,
       dueLookupMarks: lookupMarks.filter(
         (m) => (m.mastery ?? 'learning') !== 'mastered' || (typeof m.nextReviewAt === 'number' && m.nextReviewAt <= Date.now()),
@@ -4110,6 +4253,7 @@ export class ReadingSpaceVaultStore {
       reviewHighlight,
       recentQuickNotes: quickNotes.slice(0, 8),
       mindMaps,
+      visualCharts,
       bridge,
     }
   }

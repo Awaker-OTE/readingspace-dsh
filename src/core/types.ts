@@ -19,6 +19,7 @@ export type SpaceId =
   | 'highlights'
   | 'synapse'
   | 'mind'
+  | 'charts'
   | 'audio'
   | 'data'
   | 'settings'
@@ -583,6 +584,22 @@ export interface MindMapDoc {
   updatedAt: number
 }
 
+export type VisualChartKind = 'diagram' | 'comparison' | 'process' | 'chart' | 'summary' | 'interactive'
+
+export interface VisualChartDoc {
+  id: string
+  title: string
+  summary?: string
+  kind: VisualChartKind
+  widgetCode: string
+  tags: string[]
+  sessionId?: string
+  turn?: number
+  linkedArchiveId?: string
+  createdAt: number
+  updatedAt: number
+}
+
 // ── EPUB Structured Reader Payload ──
 
 export interface EpubTocItem {
@@ -717,8 +734,6 @@ export interface ReadingActivityDay {
   date: string
   readingMinutes: number
   highlightsCreated: number
-  /** Creation events recorded for new highlights made in ReadingSpace. */
-  localHighlightsCreated?: number
   notesCreated: number
   checkedIn?: boolean
   pomodorosCompleted?: number
@@ -737,6 +752,7 @@ export interface GlobalSearchResult {
   highlights: OptimizedHighlight[]
   quickNotes: QuickNoteRecord[]
   mindMaps: Array<{ docId: string; docTitle: string; nodeId: string; nodeText: string }>
+  visualCharts?: VisualChartDoc[]
 }
 
 // ── Opt-in External Ecosystem Connectors (Disabled by Default & 100% Generic for All Users!) ──
@@ -874,6 +890,7 @@ export interface ReadingSpaceOverview {
   pendingTodos: number
   totalSynapseItems: number
   totalMindMaps: number
+  totalVisualCharts?: number
   totalLookupMarks?: number
   dueLookupMarks?: number
   pomodoroHistory?: PomodoroHistoryEntry[]
@@ -884,6 +901,7 @@ export interface ReadingSpaceOverview {
   reviewHighlight: OptimizedHighlight | null
   recentQuickNotes: QuickNoteRecord[]
   mindMaps: MindMapDoc[]
+  visualCharts?: VisualChartDoc[]
   bridge: BridgeRuntimeStatus
 }
 

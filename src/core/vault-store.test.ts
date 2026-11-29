@@ -26,6 +26,7 @@ import { encodeQrSvgDataUrl, parseRawCookieString, WeReadSyncService } from '../
 import { CHAT_OPERATION_MENU_PROMPT, CHAT_SHORTCUT_SOURCE, DEFAULT_CHAT_ALIASES, DEFAULT_CHAT_PROMPTS, isChatOperationMenuRequest, isPanelPrompt, isReadingSpaceToolEnabled, matchChatAlias, normalizeChatIntegration, restoreChatPromptDefaults } from './chat-shortcuts.ts'
 import { isLookupMarkDue } from './lookup-review.ts'
 import { findGuideSections, readGuideSections } from './user-guide.ts'
+import { buildVisualReplySystemPrompt, extractStandaloneSvgFromWidget, sanitizeVisualWidgetHtml } from './visual-widget.ts'
 import { normalizeHighlightColor, parseWeReadExportText, ReadingSpaceVaultStore } from './vault-store.ts'
 
 test('chat shortcuts persist enabled prompts, keep custom entries on reset and match only the leading alias', async (t) => {
@@ -84,7 +85,15 @@ test('chat integration switches merge and persist independently and guard only t
   const bridge = new StandaloneBridgeController(config)
   await config.load()
   assert.deepEqual(config.getChatIntegration(), {
-    aliasesEnabled: true, slashCommandEnabled: true, panelsEnabled: true, toolsEnabled: true,
+    aliasesEnabled: true,
+    slashCommandEnabled: true,
+    panelsEnabled: true,
+    toolsEnabled: true,
+    visualReplyMode: 'on_demand',
+    visualReplyPlacement: 'turn_tail',
+    visualAutoOpenSidebar: true,
+    visualAutoOpenQuickHub: true,
+    visualShowHistory: true,
   })
   await Promise.all([
     handleInternalPanelApi(config, bridge, 'config.update', { chatIntegration: { aliasesEnabled: false, panelsEnabled: false } }),
@@ -93,7 +102,15 @@ test('chat integration switches merge and persist independently and guard only t
   const reopened = new ReadingSpaceConfigManager()
   assert.deepEqual((await reopened.load()).chatAliases, ['#我的书'])
   assert.deepEqual(reopened.getChatIntegration(), {
-    aliasesEnabled: false, slashCommandEnabled: false, panelsEnabled: false, toolsEnabled: true,
+    aliasesEnabled: false,
+    slashCommandEnabled: false,
+    panelsEnabled: false,
+    toolsEnabled: true,
+    visualReplyMode: 'on_demand',
+    visualReplyPlacement: 'turn_tail',
+    visualAutoOpenSidebar: true,
+    visualAutoOpenQuickHub: true,
+    visualShowHistory: true,
   })
   assert.equal(isReadingSpaceToolEnabled('rs_help', reopened.getChatIntegration()), true)
   assert.equal(isReadingSpaceToolEnabled('rs_prepare_action', reopened.getChatIntegration()), false)
@@ -404,7 +421,9 @@ test('local guide mirrors the bundled guide and uses the agreed issue status for
 
 test('bundled guide answers usage questions with matching steps and leaves unmatched questions unresolved', async () => {
   const guideUrl = new URL('../../assets/user-guide/guide.zh-CN.md', import.meta.url)
-  const sections = readGuideSections(await readFile(guideUrl, 'utf8'))
+  const guideMarkdown = await readFile(guideUrl, 'utf8')
+  assert.doesNotMatch(guideMarkdown, /待补实拍图/)
+  const sections = readGuideSections(guideMarkdown)
   assert.equal(new Set(sections.map(({ title }) => title)).size, sections.length)
   for (const section of sections) {
     assert.ok(section.keywords.length, section.title)
@@ -427,6 +446,10 @@ test('bundled guide answers usage questions with matching steps and leaves unmat
   assert.equal(lookup('怎么恢复默认简写')[0].title, '使用与修改对话简写')
   assert.equal(lookup('怎么打开操作清单')[0].title, '用 /rs 打开操作清单')
   assert.equal(lookup('怎么关闭 AI 工具')[0].title, '开关 DSH 对话集成')
+  assert.equal(lookup('怎么开启可视化回复设置')[0].title, '开关 DSH 对话集成')
+  assert.equal(lookup('怎么在侧栏查看对话图表')[0].title, '查看与切换对话可视化回复')
+  assert.equal(lookup('怎么收藏图表到可视化图表库')[0].title, '收藏与管理可视化图表库')
+  assert.match(lookup('可视化回复费多少 token')[0].markdown, /600～2,500 输出 Tokens/)
   assert.match(lookup('ReadingSpace 怎么导入本地 ＰＤＦ？')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
   assert.match(lookup('How do I import a local PDF in ReadingSpace?')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
   assert.match(lookup('微信读书怎么做增量同步？')[0].markdown, /「增量同步」/)
@@ -453,17 +476,44 @@ test('flashcards leave the due queue after grading and return at the saved revie
   assert.equal(isLookupMarkDue({ mastery: 'mastered' }, Date.now()), false)
 })
 
-test('WeRead imports leave goals unchanged and legacy card totals use verified local creations', async (t) => {
+test('Activity stats count only real reading minutes, track live local highlights on delete, and support safe reset', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'rs-weread-activity-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
+  const obsDir = await mkdtemp(join(tmpdir(), 'rs-obs-activity-guard-'))
+  await mkdir(join(obsDir, '.obsidian'), { recursive: true })
+  t.after(async () => {
+    await rm(directory, { recursive: true, force: true })
+    await rm(obsDir, { recursive: true, force: true })
+  })
   const config = new ReadingSpaceConfigManager({ standaloneLibraryPath: directory })
   const store = config.getStore()
   await store.initialize()
+
+  // Freshly seeded standalone library starts at 0 active days without fabricated 14-day history
+  const bridge = new StandaloneBridgeController(config)
+  const freshOverview = await store.getOverview(bridge.getStatus())
+  assert.deepEqual(await store.getActivityDays(), [])
+  assert.equal(freshOverview.streakDays, 0)
+  assert.deepEqual(freshOverview.activityDays, [])
+
+  // Importing/creating archives must NOT inject phantom focus minutes
+  await store.createOrUpdateArchiveDocument({
+    title: '入库不送时长验证',
+    content: '# 第一节\n只入库尚未阅读。',
+    itemType: 'article',
+  })
+  assert.equal((await store.getOverview(bridge.getStatus())).streakDays, 0)
+
+  // Manual check-in at 0 minutes lights up active day without adding fake minutes
+  await store.recordReadingActivity({ checkedIn: true })
+  const afterZeroCheckIn = await store.getOverview(bridge.getStatus())
+  assert.equal(afterZeroCheckIn.streakDays, 1)
+  assert.equal(afterZeroCheckIn.activityDays[0]?.readingMinutes, 0)
+  assert.equal(afterZeroCheckIn.activityDays[0]?.checkedIn, true)
+
   const initial = await store.recordReadingActivity({ readingMinutes: 199, checkedIn: true })
   const legacy = { date: initial.date, readingMinutes: 199, highlightsCreated: 492, notesCreated: 2, checkedIn: true }
   const path = join(directory, '.reading-space', 'metadata', 'reading-activity.json')
   await writeFile(path, JSON.stringify([legacy]), 'utf8')
-  const bridge = new StandaloneBridgeController(config)
   const today = async () => (await store.getOverview(bridge.getStatus())).activityDays.find((day) => day.date === legacy.date)
 
   const raw = '# 《导入的书》\n作者：演示作者\n## 第一章\n> 这条微信读书摘录应收录在馆藏。'
@@ -485,11 +535,32 @@ test('WeRead imports leave goals unchanged and legacy card totals use verified l
   await store.upsertHighlight({ ...card, content: '编辑已有摘录' })
   assert.equal((await today())?.highlightsCreated, 2)
   await store.deleteHighlight(prior.id)
+  assert.equal((await today())?.highlightsCreated, 1)
   await store.deleteHighlight(card.id)
   const verified = await today()
-  assert.equal(verified?.highlightsCreated, 1)
+  assert.equal(verified?.highlightsCreated, 0)
   assert.equal(verified?.readingMinutes, 199)
   assert.equal(verified?.checkedIn, true)
+
+  // External Obsidian vault safety guard rejects clearReadingActivity
+  const obsStore = new ReadingSpaceVaultStore(obsDir, { allowStandaloneSeed: false })
+  await assert.rejects(() => obsStore.clearReadingActivity(), /Obsidian/)
+
+  // Standalone reset clears activity log and optionally clears pomodoro history
+  await store.appendPomodoroHistory({ focusSeconds: 1500, noteName: '专注测试', phase: 'focus' })
+  await store.clearReadingActivity()
+  assert.deepEqual(await store.getActivityDays(), [])
+  assert.equal((await store.listPomodoroHistory()).length, 1)
+
+  await store.recordReadingActivity({ readingMinutes: 15, checkedIn: true })
+  const clearViaRpc = (await handleInternalPanelApi(
+    config,
+    bridge,
+    'activity.clear',
+    { includePomodoroHistory: true },
+  )) as { overview: { streakDays: number; pomodoroHistory: unknown[] } }
+  assert.equal(clearViaRpc.overview.streakDays, 0)
+  assert.equal(clearViaRpc.overview.pomodoroHistory.length, 0)
 })
 
 test('Standalone ReadingSpaceVaultStore powers all 9 unified spaces and opt-in Mode B sync', async () => {
@@ -1531,7 +1602,8 @@ test('Web extractor (WeChat / Xiaohongshu / share copy), highlight #tags & batch
       integrations: { didaAutoSync: true, didaSyncUpdates: true, didaSyncDelete: true },
     })
     assert.equal(savedCfg.navTabOrder?.[0], 'reader')
-    assert.equal(savedCfg.navTabOrder?.length, 9)
+    assert.equal(savedCfg.navTabOrder?.length, 10)
+    assert.ok(savedCfg.navTabOrder?.includes('charts'))
     assert.deepEqual(savedCfg.hiddenNavTabs, ['data'], 'settings tab must never be hidden')
     assert.deepEqual(savedCfg.toolbarHiddenItems?.['selection-toolbar'], ['copy', 'speak'])
     assert.equal(savedCfg.defaultMindCardStyle, 'filled-pill')
@@ -2843,4 +2915,188 @@ test('SynapseSpaceView & TodoReminderFields layout overflow guards and Synapse b
 
   // Chat turn action forms also constrain grid tracks so long archive/file titles never overflow
   assert.match(turnActionsSrc, /const FIELD_STYLE = \{ display: 'grid', gridTemplateColumns: 'minmax\(0, 1fr\)', gap: 4, minWidth: 0 \} as const/)
+})
+
+test('Visual Reply & Visual Charts: sanitizer, independent tool gating, standalone library CRUD, .obsidian guard, and 4-surface auto-open routing', async (t) => {
+  const standaloneDir = await mkdtemp(join(tmpdir(), 'rs-visual-charts-'))
+  const externalObsDir = await mkdtemp(join(tmpdir(), 'rs-visual-obs-guard-'))
+  await mkdir(join(externalObsDir, '.obsidian'), { recursive: true })
+  const originalHome = process.env.DSH_HOME
+  process.env.DSH_HOME = standaloneDir
+  t.after(async () => {
+    if (originalHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = originalHome
+    await rm(standaloneDir, { recursive: true, force: true })
+    await rm(externalObsDir, { recursive: true, force: true })
+  })
+
+  // 1. Whitelist sanitizer strips XSS vectors while keeping SVG, CSS variables, and radio-tab inputs
+  const dirtyMarkup = [
+    '<script>alert(1)</script>',
+    '<style>@import url("https://evil.example/a.css"); .box { background: var(--color-background-primary); width: expression(alert(1)); }</style>',
+    '<div onclick="steal()" style="color:var(--color-text-primary);background:url(https://evil.example/p.png)">',
+    '<input type="radio" name="tab" id="t1" checked><label for="t1">Tab 1</label>',
+    '<input type="password" name="secret">',
+    '<a href="javascript:alert(2)">Bad</a>',
+    '<a href="https://example.com/docs">Docs</a>',
+    '<svg viewBox="0 0 680 220" onload="hack()"><rect x="20" y="20" width="640" height="80" fill="var(--color-background-secondary)"/><image xlink:href="https://evil.example/t.svg"/></svg>',
+    '<iframe src="https://evil.example"></iframe>',
+    '</div>',
+  ].join('\n')
+  const sanitized = sanitizeVisualWidgetHtml(dirtyMarkup)
+  assert.equal(/<script|<iframe|onclick|onload|javascript:|@import|expression\(|evil\.example|type="password"/i.test(sanitized), false)
+  assert.match(sanitized, /<svg viewBox="0 0 680 220"/)
+  assert.match(sanitized, /<input type="radio" name="tab" id="t1" checked>/)
+  assert.match(sanitized, /href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer"/)
+  const exportedSvg = extractStandaloneSvgFromWidget(sanitized, '架构总览')
+  assert.match(exportedSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+
+  // 2. Prompt & tool gating: `rs_show_widget` follows `visualReplyMode` independently of library `toolsEnabled`
+  assert.equal(buildVisualReplySystemPrompt('off'), '')
+  assert.match(buildVisualReplySystemPrompt('on_demand'), /Smart On-Demand/)
+  assert.match(buildVisualReplySystemPrompt('always'), /Mandatory Every Turn/)
+
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: join(standaloneDir, 'readingspace') })
+  const bridge = new StandaloneBridgeController(cfg)
+  await cfg.load()
+  assert.equal(isReadingSpaceToolEnabled('rs_show_widget', cfg.getChatIntegration()), true)
+
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    chatIntegration: {
+      toolsEnabled: false,
+      visualReplyMode: 'always',
+      visualReplyPlacement: 'sidebar_tab',
+      visualAutoOpenSidebar: false,
+      visualAutoOpenQuickHub: true,
+      visualShowHistory: false,
+    },
+  })
+  assert.equal(isReadingSpaceToolEnabled('rs_overview', cfg.getChatIntegration()), false)
+  assert.equal(isReadingSpaceToolEnabled('rs_show_widget', cfg.getChatIntegration()), true)
+  assert.equal(cfg.getChatIntegration().visualReplyPlacement, 'sidebar_tab')
+  assert.equal(cfg.getChatIntegration().visualShowHistory, false)
+
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    chatIntegration: { visualReplyMode: 'off' },
+  })
+  assert.equal(isReadingSpaceToolEnabled('rs_show_widget', cfg.getChatIntegration()), false)
+
+  // 3. Visual Chart library CRUD, globalSearch, backup/restore, and external .obsidian safety guard
+  const obsStore = new ReadingSpaceVaultStore(externalObsDir)
+  await assert.rejects(
+    obsStore.saveVisualChart({ title: 'Forbidden', widgetCode: '<svg viewBox="0 0 680 120"></svg>' }),
+    /外部 Obsidian/,
+  )
+  await assert.rejects(obsStore.deleteVisualChart('vchart-any'), /外部 Obsidian/)
+
+  // Even when Obsidian mount mode is active, `visualCharts.*` RPC safely writes only to standalone DSH library
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    integrations: { obsidianEnabled: true, obsidianMode: 'mount', obsidianVaultPath: externalObsDir },
+  })
+  const savedRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.save', {
+    id: 'vchart-demo-1',
+    title: '三层插件架构对比',
+    summary: 'Core / Host / Client 职责边界',
+    kind: 'comparison',
+    widgetCode: '<svg viewBox="0 0 680 200"><text x="340" y="100">Architecture</text></svg>',
+    tags: ['#架构', 'DSH'],
+    sessionId: 'sess-101',
+    turn: 3,
+  })) as { chart: { id: string; tags: string[] }; visualCharts: unknown[]; overview: { totalVisualCharts?: number } }
+  assert.equal(savedRes.chart.id, 'vchart-demo-1')
+  assert.deepEqual(savedRes.chart.tags, ['架构', 'DSH'])
+  assert.equal(savedRes.overview.totalVisualCharts, 1)
+  assert.equal(existsSync(join(externalObsDir, '.reading-space', 'visual-charts')), false)
+
+  const searchHit = (await handleInternalPanelApi(cfg, bridge, 'search.global', { query: '三层插件' })) as {
+    visualCharts?: Array<{ id: string }>
+  }
+  assert.equal(searchHit.visualCharts?.length, 1)
+  assert.equal(searchHit.visualCharts?.[0]?.id, 'vchart-demo-1')
+
+  const delRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.delete', { chartId: 'vchart-demo-1' })) as {
+    deleted: boolean
+    visualCharts: unknown[]
+  }
+  assert.equal(delRes.deleted, true)
+  assert.equal(delRes.visualCharts.length, 0)
+
+  // 4. UiStore live vs historical auto-open anti-disturbance rules
+  const uiStore = new ReadingSpaceUiStore()
+  let sidebarOpenedWith: string | undefined
+  uiStore.registerOpenVisualChartsSidebarHandler((opts) => {
+    sidebarOpenedWith = opts?.focusChartId ?? 'opened'
+  })
+  uiStore.setActiveChatSessionId('sess-live')
+  uiStore.setChatIntegration(
+    normalizeChatIntegration({
+      visualReplyMode: 'on_demand',
+      visualReplyPlacement: 'sidebar_tab',
+      visualAutoOpenSidebar: true,
+      visualAutoOpenQuickHub: true,
+    }),
+  )
+
+  // Historical chart (created 10 minutes ago) must NOT auto-open sidebar when hydrating old session
+  uiStore.syncTurnVisualWidgets('sess-live', 1, [
+    {
+      id: 'vw-old',
+      title: '历史图表',
+      kind: 'diagram',
+      widgetCode: '<svg viewBox="0 0 680 180"></svg>',
+      seq: 2,
+      createdAt: Date.now() - 600_000,
+    },
+  ])
+  assert.equal(sidebarOpenedWith, undefined)
+  assert.equal(uiStore.getSnapshot().sessionVisualWidgets['sess-live']?.length, 1)
+
+  // Freshly generated live chart auto-opens `可视化图表` sidebar tab and focuses it
+  uiStore.syncTurnVisualWidgets('sess-live', 2, [
+    {
+      id: 'vw-fresh-1',
+      title: '实时新图表',
+      kind: 'process',
+      widgetCode: '<svg viewBox="0 0 680 180"></svg>',
+      seq: 5,
+      createdAt: Date.now(),
+    },
+  ])
+  assert.equal(sidebarOpenedWith, 'vw-fresh-1')
+
+  // Switching placement to `quick_hub` auto-opens RS Quick Hub on the `charts` tab for the next live chart
+  uiStore.setChatIntegration(
+    normalizeChatIntegration({
+      visualReplyMode: 'always',
+      visualReplyPlacement: 'quick_hub',
+      visualAutoOpenQuickHub: true,
+    }),
+  )
+  uiStore.setQuickHubOpen(false)
+  uiStore.syncTurnVisualWidgets('sess-live', 3, [
+    {
+      id: 'vw-fresh-2',
+      title: '快捷台图表',
+      kind: 'summary',
+      widgetCode: '<svg viewBox="0 0 680 180"></svg>',
+      seq: 9,
+      createdAt: Date.now(),
+    },
+  ])
+  assert.equal(uiStore.getSnapshot().quickHubOpen, true)
+  assert.equal(uiStore.getSnapshot().quickHubTab, 'charts')
+  assert.equal(uiStore.getSnapshot().quickHubFocusChartId, 'vw-fresh-2')
+
+  uiStore.navigateToVisualCharts({ subTab: 'saved', focusChartId: 'vchart-demo-1', tagFilter: '架构' })
+  assert.equal(uiStore.getSnapshot().activeSpace, 'charts')
+  assert.equal(uiStore.getSnapshot().chartsTarget?.subTab, 'saved')
+  assert.equal(uiStore.getSnapshot().chartsTarget?.focusChartId, 'vchart-demo-1')
+
+  const [settingsSrc, chartsSrc] = await Promise.all([
+    readFile(new URL('../client/spaces/ChatShortcutSettings.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../client/spaces/VisualChartsView.tsx', import.meta.url), 'utf8'),
+  ])
+  assert.match(settingsSrc, /额外 Token 消耗为 0/)
+  assert.match(settingsSrc, /600～2,500 输出 Tokens/)
+  assert.match(chartsSrc, /600～2,500 输出 Tokens/)
 })

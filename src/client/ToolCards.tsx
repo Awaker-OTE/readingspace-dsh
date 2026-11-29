@@ -21,12 +21,13 @@ export interface ReadingSpaceToolCardProps {
 
 const TOOL_TITLES: Record<string, string> = {
   rs_overview: 'ReadingSpace 个人知识空间总览',
-  rs_list_library: 'ReadingSpace 藏书架检索',
+  rs_list_library: 'ReadingSpace 藏书文献检索',
   rs_import_url: 'ReadingSpace 网页正文提取入库',
   rs_read_document: 'ReadingSpace 精读文献读取',
   rs_search_knowledge: 'ReadingSpace 全空间跨维检索',
   rs_save_card_or_note: 'ReadingSpace 洞见沉淀回写',
   rs_upsert_mindmap: 'ReadingSpace 思维导图构建',
+  rs_show_widget: 'ReadingSpace 可视化图表生成',
 }
 
 const noopSubscribe = () => () => {}
@@ -129,10 +130,10 @@ export function ReadingSpaceToolCard({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
               {(
                 [
-                  ['archive', '藏书', meta.totalArchives],
+                  ['archive', '藏书文献', meta.totalArchives],
                   ['highlights', '摘录卡', meta.totalHighlights],
                   ['synapse', '闪念/待办', meta.totalQuickNotes],
-                  ['mind', '脑图', meta.totalMindMaps],
+                  ['mind', '思维导图', meta.totalMindMaps],
                 ] as const
               ).map(([ic, lbl, val]) => (
                 <span
@@ -215,15 +216,15 @@ export function ReadingSpaceToolCard({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="查看脑图"
-                  title="查看脑图"
+                  aria-label="查看导图"
+                  title="查看导图"
                   onClick={() => onOpenMindMap(String(meta.id))}
                 >
                   <RsBtnLabel
                     mode={buttonDisplayMode}
                     iconStyle={iconStyle}
                     icon="mind"
-                    label="查看脑图"
+                    label="查看导图"
                     size={12}
                   />
                 </button>
@@ -234,6 +235,34 @@ export function ReadingSpaceToolCard({
           {toolName === 'rs_save_card_or_note' && meta.summary !== undefined && (
             <div style={{ fontSize: 12, color: 'var(--rs-accent)', fontWeight: 500 }}>{String(meta.summary)}</div>
           )}
+
+          {toolName === 'rs_show_widget' && (() => {
+            const vw = meta.readingSpaceVisualWidget as Record<string, unknown> | undefined
+            const chartTitle = String(vw?.title ?? args.title ?? '可视化回复')
+            const chartId = typeof vw?.id === 'string' ? vw.id : undefined
+            return (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已生成可视化图表《{chartTitle}》</span>
+                {uiStore && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    aria-label="侧栏查看图表"
+                    title="在右侧栏「可视化图表」Tab 中打开"
+                    onClick={() => uiStore.openVisualChartsSidebar({ focusChartId: chartId, subTab: 'session' })}
+                  >
+                    <RsBtnLabel
+                      mode={buttonDisplayMode}
+                      iconStyle={iconStyle}
+                      icon="charts"
+                      label="侧栏查看"
+                      size={12}
+                    />
+                  </button>
+                )}
+              </div>
+            )
+          })()}
         </div>
       )}
     </div>

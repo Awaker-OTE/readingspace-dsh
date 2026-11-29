@@ -66,7 +66,7 @@ const TEXT_FORMS = {
   'new-book': { button: '保存书稿', title: '书名', content: '正文', tags: true },
   'note-new': { button: '保存闪念', title: '标题（可选）', content: '闪念内容', tags: true },
   'todo-new': { button: '保存待办', title: '待办标题', content: '补充说明（可选）', tags: true },
-  'synapse-new': { button: '加入速记板', title: '标题（可选）', content: '速记内容', tags: true },
+  'synapse-new': { button: '加入速记', title: '标题（可选）', content: '速记内容', tags: true },
   'mind-new': { button: '新建导图', title: '导图名称' },
   'mind-generate': { button: '生成并保存导图', title: '导图名称', content: '用于提炼的文字' },
   'speak-text': { button: '开始朗读', title: '朗读标题（可选）', content: '要朗读的文字' },
@@ -160,7 +160,7 @@ function TextOperation({ kind, context, ui }: { kind: TextAction; context: Catal
       case 'synapse-new':
         await rsApi.upsertSynapse({ id: `chat-${id}`, title: heading || text.slice(0, 40), content: text, tags, selected: true })
         uiStore.bumpRefresh()
-        return { message: '已加入速记板', openLabel: '打开速记板', open: () => uiStore.openMiniPanel('synapse') }
+        return { message: '已加入速记', openLabel: '打开速记板', open: () => uiStore.openMiniPanel('synapse') }
       case 'mind-new':
         return openMind((await rsApi.saveMindMap({ id: `chat-map-${id}`, title: heading, root: { id: 'root', text: heading, children: [] } })).mindMap)
       case 'mind-generate':
@@ -341,10 +341,10 @@ function HighlightResult({ item, context, ui }: { item: OptimizedHighlight; cont
     <div style={ACTIONS}>
       <ActionButton ui={ui} label="打开出处" icon="reader" onClick={() => uiStore.openReaderInMiniPanel(item.archiveId || item.filePath, item.content, { fromChat: true, pageNumber: item.archiveId ? page : undefined })} />
       <ActionButton ui={ui} label="编辑摘录" icon="pencil" onClick={() => { uiStore.navigateToHighlights({ subView: 'cards', archiveId: item.archiveId ?? null, focusHighlightId: item.id, tagFilter: '' }); openWorkspace() }} />
-      <ActionButton ui={ui} label="入速记板" icon="synapse" disabled={task.busy} onClick={() => void task.run(async () => {
+      <ActionButton ui={ui} label="加入速记" icon="synapse" disabled={task.busy} onClick={() => void task.run(async () => {
         await rsApi.upsertSynapse({ id: `chat-highlight-${item.id}`, title, content: item.content, sourceRef: `highlight:${item.id}`, sourceTitle: item.sourceTitle, tags: item.tags, selected: true })
         uiStore.bumpRefresh()
-        return '已加入速记板'
+        return '已加入速记'
       })} />
       <ActionButton ui={ui} label="加入闪卡" icon="vocab" disabled={task.busy} onClick={() => void task.run(async () => {
         await rsApi.enrollHighlightAsFlashcard(item.id)
@@ -358,7 +358,7 @@ function HighlightResult({ item, context, ui }: { item: OptimizedHighlight; cont
 
 function KnowledgeLookup({ kind, ui, context }: { kind: 'global-search' | 'highlight-search' | 'mind-search'; ui: ButtonStyle; context: CatalogPanelContext }) {
   const { uiStore, openWorkspace } = context
-  const label = kind === 'highlight-search' ? '搜索摘录' : kind === 'mind-search' ? '搜索导图或节点' : '搜索 ReadingSpace 资料'
+  const label = kind === 'highlight-search' ? '搜索摘录' : kind === 'mind-search' ? '搜索导图或节点' : '搜索 ReadingSpace 知识库'
   async function load(query: string): Promise<GlobalSearchResult> {
     if (kind === 'highlight-search') {
       const { highlights } = await rsApi.listHighlights({ query, limit: 12 })

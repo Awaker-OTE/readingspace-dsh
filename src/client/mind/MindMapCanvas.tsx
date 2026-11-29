@@ -950,7 +950,7 @@ export function MindMapCanvas({
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast(`已将 ${chosenNodes.length} 个导图节点加入速记板`)
+    uiStore.showToast(`已将 ${chosenNodes.length} 个导图节点加入速记`)
   }
 
   // ── Export Suite (2x PNG, Vector SVG, Markdown Outline, Mermaid) ──
@@ -1748,15 +1748,15 @@ export function MindMapCanvas({
               type="button"
               className="rs-btn rs-btn-pill"
               onClick={() => void handlePushSelectedToSynapse()}
-              aria-label={`将选中的 ${selectedIds.length} 个节点加入速记板`}
-              title="将框选的多个节点推送至速记板"
+              aria-label={`将选中的 ${selectedIds.length} 个节点加入速记`}
+              title="将框选的多个节点加入速记板"
               style={{ padding: '4px 8px', fontSize: 11.5 }}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="synapse"
-                label={`已选 ${selectedIds.length} → 速记板`}
+                label={`已选 ${selectedIds.length} · 加入速记`}
                 size={11.5}
               />
             </button>

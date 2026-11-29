@@ -398,7 +398,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 const res = await rsApi.saveMindMap(activeMap)
                 onInsertToComposer({
                   id: `mind:${activeMap.id}`,
-                  label: `脑图 · ${activeMap.title.slice(0, 14)}`,
+                  label: `导图 · ${activeMap.title.slice(0, 14)}`,
                   serializedBlock: `<readingspace-mindmap id="${activeMap.id}" title="${activeMap.title}">\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`\n</readingspace-mindmap>\n${collabInstruction}\n（提示：你可直接调用 rs_upsert_mindmap 更新导图 ID "${activeMap.id}"，或输出 \`\`\`mermaid mindmap\`\`\` 代码块以便我一键并入画布）`,
                 })
               }}
@@ -1326,7 +1326,7 @@ export function SettingsSpaceView({
       a.download = `readingspace-library-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
       URL.revokeObjectURL(url)
-      uiStore.showToast('已导出完整资料库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件与封面)')
+      uiStore.showToast('已导出完整知识库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件与封面)')
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -1354,7 +1354,7 @@ export function SettingsSpaceView({
       uiStore.bumpRefresh()
       await onReloadOverview()
       uiStore.showToast(
-        `备份恢复完成（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 脑图 ${res.result.counts.mindMaps} 张`,
+        `备份恢复完成（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 导图 ${res.result.counts.mindMaps} 张`,
       )
     } catch (err) {
       uiStore.showToast(`导入备份失败：${err instanceof Error ? err.message : String(err)}`)
@@ -2166,13 +2166,13 @@ export function SettingsSpaceView({
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>「思维导图」自动生成脑图默认模型</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>「思维导图」自动生成导图默认模型</span>
                 <select
                   className="rs-input"
                   value={serializeRouteKey(config?.mindMapModelOverride ?? ui.mindMapModelOverride)}
                   onChange={(e) => {
                     const route = parseRouteKey(e.target.value)
-                    void patchConfig({ mindMapModelOverride: route }, '已更新「自动生成脑图」默认模型')
+                    void patchConfig({ mindMapModelOverride: route }, '已更新「自动生成导图」默认模型')
                   }}
                 >
                   <option value="">{defaultModelHint}</option>
@@ -2570,7 +2570,7 @@ export function SettingsSpaceView({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
-                思维导图 · 自动生成脑图提示词
+                思维导图 · 自动生成导图提示词
               </span>
               <textarea
                 rows={4}
@@ -3066,7 +3066,7 @@ export function SettingsSpaceView({
           <div>
             <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
               <SpaceIcon uiStore={uiStore} name="folder" size={15.5} />
-              <span>独立空间本地存储目录与完整资料库备份</span>
+              <span>独立空间本地存储目录与完整知识库备份</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
               默认统一存放于 <code>~/.dsh/readingspace</code>，所有书籍、PDF/EPUB/Markdown 原件、摘录卡片与导图均保存在本地
@@ -3104,9 +3104,9 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ flex: '1 1 260px' }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>导出资料库备份（可选包含全部书籍原件或仅轻量快照）</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>导出知识库备份（可选包含全部书籍原件或仅轻量快照）</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                完整包（<code>.zip</code>）包含全部已导入 PDF / EPUB / Markdown 书籍原件、封面与全量数据；轻量快照（<code>.json</code>）包含无上限的全量卡片、脑图、待办、查词与书目元数据
+                完整包（<code>.zip</code>）包含全部已导入 PDF / EPUB / Markdown 书籍原件、封面与全量数据；轻量快照（<code>.json</code>）包含无上限的全量卡片、导图、待办、查词与书目元数据
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -3114,7 +3114,7 @@ export function SettingsSpaceView({
                 type="button"
                 className="rs-btn rs-btn-primary"
                 disabled={exportingZip}
-                aria-label="导出完整资料库备份包 (.zip)"
+                aria-label="导出完整知识库备份包 (.zip)"
                 title="包含全部 PDF / EPUB / Markdown 书籍原件、封面与全量元数据"
                 onClick={() => void handleDownloadFullZipBackup()}
               >
@@ -3122,7 +3122,7 @@ export function SettingsSpaceView({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="download"
-                  label={exportingZip ? '正在打包…' : '导出完整资料库 (.zip 含书籍原件)'}
+                  label={exportingZip ? '正在打包…' : '导出完整知识库 (.zip 含书籍原件)'}
                   size={12.5}
                 />
               </button>
@@ -3156,7 +3156,7 @@ export function SettingsSpaceView({
             <div>
               <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <SpaceIcon uiStore={uiStore} name="archiveRestore" size={14} />
-                <span>导入全库备份（支持 .zip 完整资料库或 .json 数据快照）</span>
+                <span>导入全库备份（支持 .zip 完整知识库或 .json 数据快照）</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
                 {isStandalone

@@ -39,6 +39,8 @@ import {
   type SynapseConvertBehavior,
   type ToolbarId,
   type TtsEngineConfig,
+  type VisualChartDoc,
+  type VisualChartKind,
   type VocabMasteryLevel,
   type WebPageUpsertPayload,
 } from '../core/types.ts'
@@ -329,7 +331,16 @@ async function buildPanelOverview(
     ? undefined
     : await configMgr.getStandaloneStore().countImportedObsidianHighlights()
   const weReadActivity = isStandalone ? await wereadSync.readingActivity(store.getLibraryPath()) : {}
-  return store.getOverview(bridgeCtrl.getStatus(), isStandalone, standaloneImported, weReadActivity)
+  const overview = await store.getOverview(bridgeCtrl.getStatus(), isStandalone, standaloneImported, weReadActivity)
+  if (!isStandalone) {
+    const standaloneCharts = await configMgr.getStandaloneStore().listVisualCharts()
+    return {
+      ...overview,
+      totalVisualCharts: standaloneCharts.length,
+      visualCharts: standaloneCharts,
+    }
+  }
+  return overview
 }
 
 function resolveDidaProjectIdForRecord(qn: QuickNoteRecord, cfgProjectId?: string): string {
@@ -938,6 +949,18 @@ export async function handleInternalPanelApi(
       }
     }
 
+    case 'activity.clear': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('外部 Obsidian 库保护模式：禁止在此重置原库阅读统计与打卡记录')
+      }
+      await store.clearReadingActivity({
+        includePomodoroHistory: payload.includePomodoroHistory === true,
+      })
+      return {
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
     case 'archives.previewWeRead': {
       const rawText = String(payload.rawText ?? '')
       const preview = parseWeReadExportText(
@@ -1434,6 +1457,66 @@ export async function handleInternalPanelApi(
       }
     }
 
+    // ── Visual Charts Library (Always stored in standalone DSH space) ──
+    case 'visualCharts.list': {
+      const chartStore = configMgr.getStandaloneStore()
+      return { visualCharts: await chartStore.listVisualCharts() }
+    }
+
+    case 'visualCharts.save': {
+      const chartStore = configMgr.getStandaloneStore()
+      const title = String(payload.title ?? '').trim()
+      const widgetCode = String(payload.widgetCode ?? '').trim()
+      if (!title || !widgetCode) {
+        throw new Error('图表标题与内容不能为空')
+      }
+      const chart = await chartStore.saveVisualChart({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        title,
+        summary: typeof payload.summary === 'string' ? payload.summary : undefined,
+        kind: typeof payload.kind === 'string' ? (payload.kind as VisualChartKind) : undefined,
+        widgetCode,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
+        turn: typeof payload.turn === 'number' ? payload.turn : undefined,
+        linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+      })
+      return {
+        chart,
+        visualCharts: await chartStore.listVisualCharts(),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'visualCharts.delete': {
+      const chartStore = configMgr.getStandaloneStore()
+      const chartId = String(payload.chartId ?? payload.id ?? '').trim()
+      if (!chartId) throw new Error('chartId 不能为空')
+      const res = await chartStore.deleteVisualChart(chartId, { forbidExternalObsidianVault: true })
+      return {
+        ...res,
+        visualCharts: await chartStore.listVisualCharts(),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'visualCharts.batchDelete': {
+      const chartStore = configMgr.getStandaloneStore()
+      const ids = Array.isArray(payload.ids)
+        ? Array.from(new Set(payload.ids.map((x) => String(x ?? '').trim()).filter(Boolean)))
+        : []
+      let removedCount = 0
+      for (const id of ids) {
+        const res = await chartStore.deleteVisualChart(id, { forbidExternalObsidianVault: true })
+        if (res.deleted) removedCount += 1
+      }
+      return {
+        removedCount,
+        visualCharts: await chartStore.listVisualCharts(),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
     // ── Lookup, Search & Backup ──
     case 'lookup.term':
       return store.lookupTerm(String(payload.term ?? ''))
@@ -1446,8 +1529,21 @@ export async function handleInternalPanelApi(
       }
     }
 
-    case 'search.global':
-      return store.globalSearch(String(payload.query ?? ''))
+    case 'search.global': {
+      const res = await store.globalSearch(String(payload.query ?? ''))
+      if (!configMgr.isStandaloneMode()) {
+        const qLower = String(payload.query ?? '').trim().toLowerCase()
+        const standaloneCharts = await configMgr.getStandaloneStore().listVisualCharts()
+        res.visualCharts = standaloneCharts
+          .filter(
+            (c: VisualChartDoc) =>
+              qLower === '' ||
+              `${c.title}\n${c.summary ?? ''}\n${c.tags.join(' ')}`.toLowerCase().includes(qLower),
+          )
+          .slice(0, 20)
+      }
+      return res
+    }
 
     case 'data.exportBackup':
       return store.exportFullBackupBundle()

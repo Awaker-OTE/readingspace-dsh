@@ -42,7 +42,8 @@ import type {
   TtsProviderKind,
 } from '../core/types.ts'
 import { moveListItem } from '../core/list-order.ts'
-import type { ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
+import { normalizeChatIntegration, type ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
+import type { VisualReplyTurnPayload } from '../core/visual-widget.ts'
 import type { MiniPanelLayout } from './mini-panel-geometry.ts'
 import {
   CLIENT_DEFAULT_AI_PROMPTS,
@@ -592,6 +593,18 @@ export interface SynapseDeepLinkTarget {
   seq: number
 }
 
+export interface ChartsDeepLinkTarget {
+  subTab?: 'session' | 'saved'
+  focusChartId?: string
+  tagFilter?: string
+  seq: number
+}
+
+export interface SessionVisualWidgetItem extends VisualReplyTurnPayload {
+  sessionId: string
+  turn: number
+}
+
 export interface ReadingSpaceUiState {
   presentation: PresentationMode
   uiSkin: RsSkinId
@@ -635,6 +648,14 @@ export interface ReadingSpaceUiState {
   settingsTarget: SettingsDeepLinkTarget | null
   highlightsTarget: HighlightsDeepLinkTarget | null
   synapseTarget: SynapseDeepLinkTarget | null
+  chartsTarget: ChartsDeepLinkTarget | null
+
+  activeChatSessionId: string | null
+  sessionVisualWidgets: Record<string, SessionVisualWidgetItem[]>
+  quickHubOpen: boolean
+  quickHubPinned: boolean
+  quickHubTab: 'tools' | 'charts'
+  quickHubFocusChartId: string | null
 
   miniPanels: Record<MiniDockPanelId, MiniPanelSlotState>
   miniDockOrder: MiniDockPanelId[]
@@ -741,6 +762,13 @@ export class ReadingSpaceUiStore {
     settingsTarget: null,
     highlightsTarget: null,
     synapseTarget: null,
+    chartsTarget: null,
+    activeChatSessionId: null,
+    sessionVisualWidgets: {},
+    quickHubOpen: false,
+    quickHubPinned: false,
+    quickHubTab: 'tools',
+    quickHubFocusChartId: null,
     miniPanels: structuredClone(DEFAULT_MINI_PANELS),
     miniDockOrder: ['reader', 'mind', 'query', 'synapse', 'audio'],
     quickQuery: null,
@@ -789,6 +817,8 @@ export class ReadingSpaceUiStore {
   private hadActiveEdgeCompanion = false
   private readonly prefetchedBlobs = new Map<string, Promise<string>>()
   private onJumpToDshSessionHandler: ((sessionId: string, turn?: number) => void) | null = null
+  private onOpenVisualChartsSidebarHandler: ((opts?: { focusChartId?: string }) => void) | null = null
+  private readonly seenVisualWidgetIds = new Map<string, Set<string>>()
 
   getSnapshot = (): ReadingSpaceUiState => this.state
 
@@ -819,6 +849,130 @@ export class ReadingSpaceUiStore {
       this.onJumpToDshSessionHandler(sessionId, turn)
     } else {
       this.showToast(`请切回左侧会话列表查看会话 ${sessionId.slice(0, 8)}`)
+    }
+  }
+
+  registerOpenVisualChartsSidebarHandler(fn: (opts?: { focusChartId?: string }) => void): void {
+    this.onOpenVisualChartsSidebarHandler = fn
+  }
+
+  openVisualChartsSidebar = (opts?: { focusChartId?: string; subTab?: 'session' | 'saved' }): void => {
+    const seq = (this.state.chartsTarget?.seq ?? 0) + 1
+    this.emit({
+      chartsTarget: {
+        subTab: opts?.subTab ?? 'session',
+        focusChartId: opts?.focusChartId,
+        seq,
+      },
+    })
+    if (this.onOpenVisualChartsSidebarHandler) {
+      this.onOpenVisualChartsSidebarHandler({ focusChartId: opts?.focusChartId })
+    }
+  }
+
+  setActiveChatSessionId = (sessionId: string | undefined): void => {
+    const next = sessionId?.trim() || null
+    if (this.state.activeChatSessionId !== next) {
+      this.emit({ activeChatSessionId: next })
+    }
+  }
+
+  setQuickHubOpen = (open: boolean): void => {
+    if (this.state.quickHubOpen !== open) {
+      this.emit({ quickHubOpen: open })
+    }
+  }
+
+  setQuickHubPinned = (pinned: boolean): void => {
+    if (this.state.quickHubPinned !== pinned) {
+      this.emit({ quickHubPinned: pinned })
+    }
+  }
+
+  setQuickHubTab = (tab: 'tools' | 'charts', focusChartId?: string | null): void => {
+    this.emit({
+      quickHubTab: tab,
+      ...(focusChartId !== undefined ? { quickHubFocusChartId: focusChartId } : {}),
+    })
+  }
+
+  openQuickHubForChart = (focusChartId?: string): void => {
+    this.emit({
+      quickHubOpen: true,
+      quickHubTab: 'charts',
+      quickHubFocusChartId: focusChartId ?? null,
+    })
+  }
+
+  syncTurnVisualWidgets = (
+    sessionId: string,
+    turn: number,
+    widgets: readonly VisualReplyTurnPayload[],
+    options?: { allowAutoReveal?: boolean },
+  ): void => {
+    if (!sessionId) return
+    const prevList = this.state.sessionVisualWidgets[sessionId] ?? []
+    const otherTurns = prevList.filter((item) => item.turn !== turn)
+    const nextForTurn: SessionVisualWidgetItem[] = widgets.map((w) => ({
+      ...w,
+      sessionId,
+      turn,
+    }))
+    const merged = [...otherTurns, ...nextForTurn].sort((a, b) => a.turn - b.turn || a.seq - b.seq)
+
+    const sameLength = merged.length === prevList.length
+    const unchanged =
+      sameLength &&
+      merged.every(
+        (item, idx) =>
+          item.id === prevList[idx]?.id &&
+          item.seq === prevList[idx]?.seq &&
+          item.widgetCode === prevList[idx]?.widgetCode,
+      )
+
+    let seen = this.seenVisualWidgetIds.get(sessionId)
+    if (!seen) {
+      seen = new Set<string>()
+      this.seenVisualWidgetIds.set(sessionId, seen)
+    }
+    let newestLiveWidget: SessionVisualWidgetItem | undefined
+    const now = Date.now()
+    for (const item of nextForTurn) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        if (options?.allowAutoReveal !== false && now - item.createdAt < 45_000) {
+          newestLiveWidget = item
+        }
+      }
+    }
+
+    const patch: Partial<ReadingSpaceUiState> = {}
+    if (!unchanged) {
+      patch.sessionVisualWidgets = {
+        ...this.state.sessionVisualWidgets,
+        [sessionId]: merged,
+      }
+    }
+    if (this.state.activeChatSessionId === null) {
+      patch.activeChatSessionId = sessionId
+    }
+
+    if (newestLiveWidget && (this.state.activeChatSessionId ?? sessionId) === sessionId) {
+      const ci = normalizeChatIntegration(this.state.chatIntegration)
+      if (ci.visualReplyPlacement === 'sidebar_tab' && ci.visualAutoOpenSidebar) {
+        if (Object.keys(patch).length > 0) this.emit(patch)
+        this.openVisualChartsSidebar({ focusChartId: newestLiveWidget.id, subTab: 'session' })
+        return
+      }
+      if (ci.visualReplyPlacement === 'quick_hub' && ci.visualAutoOpenQuickHub) {
+        patch.quickHubOpen = true
+        patch.quickHubTab = 'charts'
+        patch.quickHubFocusChartId = newestLiveWidget.id
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      this.emit(patch)
     }
   }
 
@@ -1482,6 +1636,23 @@ export class ReadingSpaceUiStore {
       activeSpace: 'mind',
       selectedMindMapId: mindMapId,
       focusedMindNodeId: focusNodeId ?? null,
+    })
+  }
+
+  navigateToVisualCharts = (opts?: {
+    subTab?: 'session' | 'saved'
+    focusChartId?: string
+    tagFilter?: string
+  }): void => {
+    const seq = (this.state.chartsTarget?.seq ?? 0) + 1
+    this.emit({
+      activeSpace: 'charts',
+      chartsTarget: {
+        subTab: opts?.subTab,
+        focusChartId: opts?.focusChartId,
+        tagFilter: opts?.tagFilter,
+        seq,
+      },
     })
   }
 

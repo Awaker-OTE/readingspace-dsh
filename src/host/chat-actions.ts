@@ -102,7 +102,7 @@ export class ReadingSpaceChatActions {
     })
     const record = JSON.parse(raw) as StoredChatAction
     if (record.library !== this.config.getStore().getLibraryPath()) {
-      throw new Error('这条操作属于另一座 ReadingSpace 资料库，请切回原资料库或重新发起')
+      throw new Error('这条操作属于另一座 ReadingSpace 知识库，请切回原知识库或重新发起')
     }
     return record
   }
@@ -219,7 +219,7 @@ export class ReadingSpaceChatActions {
         ...(menuId ? { searchableArchives: true } : {}),
       }
     } else {
-      throw new Error('当前只支持导入 PDF、勾选摘录入速记板和设置阅读提醒')
+      throw new Error('当前只支持导入 PDF、勾选摘录加入速记和设置阅读提醒')
     }
     signal.throwIfAborted()
     const record = JSON.stringify({ action, files, library: store.getLibraryPath() })
@@ -307,7 +307,7 @@ export class ReadingSpaceChatActions {
       if (action.result) return action
       const ids: string[] = Array.isArray(submission.selectedIds) ? [...new Set(submission.selectedIds)] : []
       if (!ids.length || ids.some((id) => !action.excerpts.some((item) => item.id === id))) {
-        throw new Error('请勾选这条回答中要加入速记板的摘录')
+        throw new Error('请勾选这条回答中要加入速记的摘录')
       }
       const cards = (await store.getAllHighlights()).filter((card) => ids.includes(card.id))
       if (cards.length !== ids.length) throw new Error('有摘录已被删除，请重新查找后再保存')
