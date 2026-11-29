@@ -1,6 +1,6 @@
 {
   "name": "dsh-readingspace",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "ReadingSpace for DeepSeek Harness — standalone intelligent reading workspace (Archive, Reader, Three-State Cards, Synapse Staging, MindMap, Audio & Data) with optional ecosystem connectors.",
   "icon": "icon.svg",
   "type": "module",

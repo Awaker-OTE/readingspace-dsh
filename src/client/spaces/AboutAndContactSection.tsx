@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { RsBtnLabel, RsIcon, SpaceIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 
-const PLUGIN_VERSION = '0.3.0'
+const PLUGIN_VERSION = '0.4.0'
 const OFFICIAL_SITE_URL = 'https://readingspace.pages.dev'
 const GITHUB_REPO_URL = 'https://github.com/Awaker-OTE/readingspace-dsh'
 const GITHUB_ISSUES_URL = 'https://github.com/Awaker-OTE/readingspace-dsh/issues'

@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) | English
 
-**ReadingSpace** is an independent, native intelligent reading, reflection, and knowledge-creation workspace built for **DeepSeek Harness (`dsh`)** — unifying **Archive, Multi-Format Reader, Three-State Annotation Cards, Synapse Staging, MindMap, Audio Review, and Native Agent Tools** in one cohesive plugin (`v0.3.0`).
+**ReadingSpace** is an independent, native intelligent reading, reflection, and knowledge-creation workspace built for **DeepSeek Harness (`dsh`)** — unifying **Archive, Multi-Format Reader, Three-State Annotation Cards, Synapse Staging, MindMap, Audio Review, and Native Agent Tools** in one cohesive plugin (`v0.4.0`).
 
 ---
 
