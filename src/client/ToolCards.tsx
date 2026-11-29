@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { AnnotationStyle, HighlightColor } from '../core/types.ts'
-import { RsIcon } from './icons.tsx'
+import { RsBtnLabel, RsIcon } from './icons.tsx'
 import { annotationQuoteStyle, resolveColorToken, resolveStyleLabel } from './spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from './state.ts'
 import { ensureRsThemeStyles, useResolvedColorScheme } from './theme.tsx'
@@ -43,6 +43,11 @@ export function ReadingSpaceToolCard({
     uiStore ? uiStore.subscribe : noopSubscribe,
     () => (uiStore ? uiStore.getSnapshot().iconStyle : 'lucide'),
     () => (uiStore ? uiStore.getSnapshot().iconStyle : 'lucide'),
+  )
+  const buttonDisplayMode = useSyncExternalStore(
+    uiStore ? uiStore.subscribe : noopSubscribe,
+    () => (uiStore ? uiStore.getSnapshot().buttonDisplayMode : 'both'),
+    () => (uiStore ? uiStore.getSnapshot().buttonDisplayMode : 'both'),
   )
   const theme = useSyncExternalStore(
     uiStore ? uiStore.subscribe : noopSubscribe,
@@ -187,9 +192,17 @@ export function ReadingSpaceToolCard({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="在阅读器中打开"
+                  title="在阅读器中打开"
                   onClick={() => onOpenReader(String(meta.id || meta.notePath))}
                 >
-                  在阅读器中打开
+                  <RsBtnLabel
+                    mode={buttonDisplayMode}
+                    iconStyle={iconStyle}
+                    icon="reader"
+                    label="在阅读器中打开"
+                    size={12}
+                  />
                 </button>
               )}
             </div>
@@ -197,21 +210,29 @@ export function ReadingSpaceToolCard({
 
           {toolName === 'rs_upsert_mindmap' && meta.id !== undefined && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-              <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>✓ 已写入思维导图《{String(meta.title)}》</span>
+              <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已写入思维导图《{String(meta.title)}》</span>
               {onOpenMindMap && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="查看脑图"
+                  title="查看脑图"
                   onClick={() => onOpenMindMap(String(meta.id))}
                 >
-                  查看脑图
+                  <RsBtnLabel
+                    mode={buttonDisplayMode}
+                    iconStyle={iconStyle}
+                    icon="mind"
+                    label="查看脑图"
+                    size={12}
+                  />
                 </button>
               )}
             </div>
           )}
 
           {toolName === 'rs_save_card_or_note' && meta.summary !== undefined && (
-            <div style={{ fontSize: 12, color: 'var(--rs-accent)', fontWeight: 500 }}>✓ {String(meta.summary)}</div>
+            <div style={{ fontSize: 12, color: 'var(--rs-accent)', fontWeight: 500 }}>{String(meta.summary)}</div>
           )}
         </div>
       )}

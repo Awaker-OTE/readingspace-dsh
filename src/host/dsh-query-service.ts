@@ -9,6 +9,121 @@ import type {
 } from '../core/types.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
 
+function extractBalancedJsonObject(raw: string): string | null {
+  const stripped = raw
+    .replace(/^[\s\S]*?```(?:json)?\s*/i, (m) => (raw.includes('```') ? '' : m))
+    .replace(/\s*```[\s\S]*$/i, '')
+    .trim()
+
+  const src = stripped.includes('{') ? stripped : raw
+  const start = src.indexOf('{')
+  if (start < 0) return null
+
+  let depth = 0
+  let inStr = false
+  let escaped = false
+  for (let i = start; i < src.length; i++) {
+    const ch = src[i]
+    if (inStr) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inStr = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        return src.slice(start, i + 1)
+      }
+    }
+  }
+  const lastBrace = src.lastIndexOf('}')
+  return lastBrace > start ? src.slice(start, lastBrace + 1) : null
+}
+
+function repairCommonLlmJsonSyntax(candidate: string): string {
+  let out = ''
+  let inStr = false
+  let escaped = false
+  for (let i = 0; i < candidate.length; i++) {
+    const ch = candidate[i]
+    if (inStr) {
+      if (escaped) {
+        out += ch
+        escaped = false
+      } else if (ch === '\\') {
+        out += ch
+        escaped = true
+      } else if (ch === '"') {
+        out += ch
+        inStr = false
+      } else if (ch === '\n') {
+        out += '\\n'
+      } else if (ch === '\r') {
+        // skip CR
+      } else if (ch === '\t') {
+        out += '\\t'
+      } else {
+        out += ch
+      }
+    } else {
+      if (ch === '"') inStr = true
+      out += ch
+    }
+  }
+
+  out = out
+    .replace(/,\s*([\]}])/g, '$1')
+    .replace(/\}\s+(?=\{)/g, '}, ')
+    .replace(/\]\s+(?=\[|\{)/g, '], ')
+    .replace(/(true|false|null|\d+|")\s*\n\s*(?="[^"]+"\s*:)/g, '$1,\n')
+
+  return out
+}
+
+export function parseMindMapJsonResilient<T = Record<string, unknown>>(
+  rawText: string,
+  stepLabel = '生成思维导图',
+): T {
+  const trimmed = String(rawText || '').trim()
+  if (!trimmed) {
+    throw new Error(`${stepLabel}失败：输入内容为空（已有导图未受影响）`)
+  }
+
+  try {
+    return JSON.parse(trimmed) as T
+  } catch {
+    // Try balanced extraction + LLM syntax repair
+  }
+
+  const extracted = extractBalancedJsonObject(trimmed)
+  if (!extracted) {
+    throw new Error(`${stepLabel}失败：未找到有效的导图 JSON 对象结构，已有导图已安全保留，请重试`)
+  }
+
+  try {
+    return JSON.parse(extracted) as T
+  } catch {
+    try {
+      const repaired = repairCommonLlmJsonSyntax(extracted)
+      return JSON.parse(repaired) as T
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      throw new Error(
+        `${stepLabel}时导图 JSON 解析未通过（${detail}）。已有思维导图未受影响，请点击重试或切换更稳健的模型。`,
+      )
+    }
+  }
+}
+
 export interface DshLlmStreamChunk {
   type: string
   index?: number
@@ -144,12 +259,12 @@ export class DshNativeQueryRuntime {
     purpose: 'query' | 'mindmap' = 'query',
     templateId?: string,
   ): DshModelRoute {
-    if (explicitOverride?.provider && explicitOverride?.model) {
-      return { provider: explicitOverride.provider, model: explicitOverride.model }
-    }
     const cfg = configMgr.getConfig()
 
     if (purpose === 'mindmap') {
+      if (explicitOverride?.provider && explicitOverride?.model) {
+        return { provider: explicitOverride.provider, model: explicitOverride.model }
+      }
       if (cfg.mindMapModelOverride?.provider && cfg.mindMapModelOverride?.model) {
         return {
           provider: cfg.mindMapModelOverride.provider,
@@ -157,19 +272,34 @@ export class DshNativeQueryRuntime {
         }
       }
     } else {
-      // Master-Detail ("总—分") 2-Tier Routing:
-      // 1) Per-sub-feature independent override (`tpl.modelOverride`)
-      if (templateId) {
-        const tpl = cfg.quickTemplates.find((t) => t.id === templateId)
-        if (tpl?.modelOverride?.provider && tpl?.modelOverride?.model) {
-          return { provider: tpl.modelOverride.provider, model: tpl.modelOverride.model }
+      // Unified AI Lookup Model Switch (`cfg.quickQueryUnifiedModel === true`):
+      // Forces all AI Quick Query & Margin Card Explain actions onto Master Default (`quickQueryModelOverride` -> DSH default),
+      // while preserving saved per-template overrides in config so turning Unified OFF restores them!
+      if (cfg.quickQueryUnifiedModel) {
+        if (cfg.quickQueryModelOverride?.provider && cfg.quickQueryModelOverride?.model) {
+          return {
+            provider: cfg.quickQueryModelOverride.provider,
+            model: cfg.quickQueryModelOverride.model,
+          }
         }
-      }
-      // 2) Master default model for AI Lookup (`cfg.quickQueryModelOverride`)
-      if (cfg.quickQueryModelOverride?.provider && cfg.quickQueryModelOverride?.model) {
-        return {
-          provider: cfg.quickQueryModelOverride.provider,
-          model: cfg.quickQueryModelOverride.model,
+      } else {
+        if (explicitOverride?.provider && explicitOverride?.model) {
+          return { provider: explicitOverride.provider, model: explicitOverride.model }
+        }
+        // Master-Detail ("总—分") 2-Tier Routing:
+        // 1) Per-sub-feature independent override (`tpl.modelOverride`, including `card-explain`)
+        if (templateId) {
+          const tpl = cfg.quickTemplates.find((t) => t.id === templateId)
+          if (tpl?.modelOverride?.provider && tpl?.modelOverride?.model) {
+            return { provider: tpl.modelOverride.provider, model: tpl.modelOverride.model }
+          }
+        }
+        // 2) Master default model for AI Lookup (`cfg.quickQueryModelOverride`)
+        if (cfg.quickQueryModelOverride?.provider && cfg.quickQueryModelOverride?.model) {
+          return {
+            provider: cfg.quickQueryModelOverride.provider,
+            model: cfg.quickQueryModelOverride.model,
+          }
         }
       }
     }
@@ -446,28 +576,40 @@ export class DshNativeQueryRuntime {
       itemType?: string
       sourceText: string
       scopeLabel?: string
+      granularity?: 'concise' | 'detailed'
+      autoGroupFrames?: boolean
+      targetMindMapId?: string
+      targetParentNodeId?: string
       modelOverride?: DshModelRoute | null
     },
   ): Promise<MindMapDoc> {
     const cleanText = input.sourceText.trim().slice(0, 90_000)
     if (!cleanText) {
-      throw new Error('当前章节或页面暂无可提炼的正文文本')
+      throw new Error('当前所选范围暂无可提炼的正文或摘录文本')
     }
 
     const cfg = configMgr.getConfig()
     const scopeStr = input.scopeLabel ? `（${input.scopeLabel}）` : ''
     const customTemplate = cfg.aiPrompts?.mindMapAutoGenPrompt?.trim() || ''
+    const granularityHint =
+      input.granularity === 'detailed'
+        ? '\n【颗粒度要求】：详尽论据模式——包含 6 至 9 个一级主题，每个一级主题包含 3 至 6 个二级节点及必要的三级细节论据。'
+        : input.granularity === 'concise'
+          ? '\n【颗粒度要求】：精要骨架模式——提炼最核心的 4 至 6 个主干章节/命题，每支 2 至 3 个关键要点。'
+          : ''
 
-    const baseUserPrompt = customTemplate
-      ? customTemplate
-          .split('{bookTitle}')
-          .join(input.title)
-          .split('{scopeLabel}')
-          .join(scopeStr)
-          .split('{sourceText}')
-          .join(cleanText) +
-        (customTemplate.includes('{sourceText}') ? '' : `\n\n【原文内容】：\n${cleanText}`)
-      : `请根据以下《${input.title}》${scopeStr}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。\n\n【原文内容】：\n${cleanText}`
+    const baseUserPrompt =
+      (customTemplate
+        ? customTemplate
+            .split('{bookTitle}')
+            .join(input.title)
+            .split('{scopeLabel}')
+            .join(scopeStr)
+            .split('{sourceText}')
+            .join(cleanText) +
+          (customTemplate.includes('{sourceText}') ? '' : `\n\n【原文内容】：\n${cleanText}`)
+        : `请根据以下《${input.title}》${scopeStr}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。\n\n【原文内容】：\n${cleanText}`) +
+      granularityHint
 
     const jsonSchemaAppendix = `\n\n【严格输出协议（必须遵守）】
 仅输出可严格 JSON.parse 解析的纯 JSON 字符串，绝不包含 Markdown 代码块围栏：
@@ -496,14 +638,10 @@ export class DshNativeQueryRuntime {
         signal: controller.signal,
       })
 
-      const jsonMatch = fullText.match(/\{[\s\S]*\}/)
-      if (!jsonMatch) {
-        throw new Error('模型未返回有效导图 JSON 结构，请重试')
-      }
-      const parsed = JSON.parse(jsonMatch[0]) as {
+      const parsed = parseMindMapJsonResilient<{
         title?: string
         nodes?: Array<{ text?: string; content?: string; note?: string; children?: unknown[] }>
-      }
+      }>(fullText, '自动生成思维导图')
 
       const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : []
       if (rawNodes.length === 0) {
@@ -535,13 +673,66 @@ export class DshNativeQueryRuntime {
         return convertNode(n as Record<string, unknown>, color, dir)
       })
 
+      const collectSubtreeIds = (node: MindMapNode): string[] => {
+        const ids = [node.id]
+        for (const c of node.children) ids.push(...collectSubtreeIds(c))
+        return ids
+      }
+
+      const generatedFrames = input.autoGroupFrames
+        ? children.map((branch, idx) => ({
+            id: `gf-${randomUUID().slice(0, 7)}`,
+            title: branch.text.slice(0, 20),
+            nodeIds: collectSubtreeIds(branch),
+            color: BRANCH_PALETTE[idx % BRANCH_PALETTE.length],
+            padding: 14,
+          }))
+        : []
+
+      // Optional: mount extracted branches under an existing MindMap node (#19)
+      if (input.targetMindMapId) {
+        const existingMaps = await configMgr.getStore().listMindMaps()
+        const targetMap = existingMaps.find((m) => m.id === input.targetMindMapId)
+        if (targetMap) {
+          const branchWrapper: MindMapNode = {
+            id: `n-${randomUUID().slice(0, 7)}`,
+            text: parsed.title?.trim() || `${input.title}${input.scopeLabel ? ` · ${input.scopeLabel}` : ''}`,
+            color: '#2563eb',
+            linkedArchiveId: input.archiveId,
+            children: children.map((c) => ({ ...c, dir: undefined })),
+          }
+          const mountParentId = input.targetParentNodeId || 'root'
+          let mounted = false
+          const insertWalk = (cur: MindMapNode): boolean => {
+            if (cur.id === mountParentId) {
+              cur.children.push(...(mountParentId === 'root' ? children : [branchWrapper]))
+              mounted = true
+              return true
+            }
+            return cur.children.some(insertWalk)
+          }
+          if (!insertWalk(targetMap.root)) {
+            targetMap.root.children.push(...children)
+            mounted = true
+          }
+          if (mounted) {
+            return configMgr.getStore().saveMindMap({
+              ...targetMap,
+              groupFrames: [...(targetMap.groupFrames ?? []), ...generatedFrames],
+            })
+          }
+        }
+      }
+
       const mapTitle = `${input.title}${input.scopeLabel ? ` · ${input.scopeLabel}` : ''}`
       return configMgr.getStore().saveMindMap({
         title: parsed.title?.trim() || mapTitle,
-        description: `由 DSH 智能提炼自《${input.title}》`,
+        description: `由 DSH 智能提炼自《${input.title}》${scopeStr}`,
         linkedArchiveId: input.archiveId,
         connectorMode: 'rounded',
         arrangeMode: 'both',
+        cardStyle: cfg.defaultMindCardStyle ?? 'classic',
+        ...(generatedFrames.length > 0 ? { groupFrames: generatedFrames } : {}),
         root: {
           id: 'root',
           text: parsed.title?.trim() || input.title,

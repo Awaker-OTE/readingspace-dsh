@@ -1,10 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { CHAT_SHORTCUT_SOURCE, isChatOperationMenuRequest, matchChatAlias } from './core/chat-shortcuts.ts'
 import type { ReadingSpacePluginConfig } from './core/types.ts'
+import { ReadingSpaceChatActions, type ChatAttachmentReader, type ChatSessionQuery } from './host/chat-actions.ts'
 import {
   handleInternalPanelApi,
   handleReadingSpaceBridgeV1,
   readJsonBody,
   StandaloneBridgeController,
+  wereadSync,
   writeJson,
 } from './host/bridge-server.ts'
 import { ReadingSpaceConfigManager } from './host/config-manager.ts'
@@ -24,6 +27,17 @@ import { registerReadingSpaceTools } from './host/tools.ts'
 
 export const name = 'dsh-readingspace'
 
+interface ChatShortcutStep {
+  turn: number
+  signal: AbortSignal
+  messages: readonly {
+    source?: { kind?: string }
+    content: readonly { type: string; text?: string }[]
+  }[]
+}
+
+type ChatShortcutDecision = { kind: 'reject' } | { kind: 'enter'; messages: readonly unknown[] }
+
 /**
  * Minimal structural Cordis context face so this plugin works cleanly across
  * `desktop`, `web`, `headless`, `sdk`, and `acp` profiles without hard-blocking
@@ -34,15 +48,21 @@ export interface HostCordisContext {
   inject(deps: readonly string[], callback: (subCtx: HostCordisContext) => void): void
   provide?(serviceName: string, value: unknown): void
   get?(name: string): unknown
+  on?(event: 'agent/pre-step', listener: (
+    step: ChatShortcutStep,
+    next: () => Promise<ChatShortcutDecision>,
+  ) => Promise<ChatShortcutDecision>): void
   logger?: {
     info?(...args: unknown[]): void
     warn?(...args: unknown[]): void
     error?(...args: unknown[]): void
   }
   tools?: {
-    register(tool: unknown): () => void
+    register(tool: unknown, options?: { when: () => boolean | Promise<boolean> }): () => void
   }
   skills?: SkillsHostContext['skills']
+  attachments?: ChatAttachmentReader
+  sessionQuery?: ChatSessionQuery
   llm?: DshLlmServiceLike
   agentDefaultModel?: DshDefaultModelServiceLike
   webServer?: {
@@ -61,8 +81,15 @@ export interface HostCordisContext {
 export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpacePluginConfig>): void {
   const configMgr = new ReadingSpaceConfigManager(inlineConfig)
   const bridgeCtrl = new StandaloneBridgeController(configMgr)
+  const chatActions = new ReadingSpaceChatActions(configMgr)
   const queryRuntime = new DshNativeQueryRuntime()
-  const edgeCompanion = new EdgeVoiceCompanionHub()
+  const edgeCompanion = new EdgeVoiceCompanionHub(() => {
+    const cfg = configMgr.getConfig()
+    return {
+      buttonDisplayMode: cfg.buttonDisplayMode,
+      iconStyle: cfg.iconStyle,
+    }
+  })
 
   // Initialize configuration, vault store, and optional standalone 27124 bridge
   const initPromise = configMgr
@@ -71,6 +98,44 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     .catch((err) => {
       ctx.logger?.warn?.('[dsh-readingspace] initialization warning:', err)
     })
+
+  ctx.on?.('agent/pre-step', async (step, next) => {
+    const decision = await next()
+    if (decision.kind === 'reject') return decision
+    const message = [...step.messages].reverse().find(({ source }) => source?.kind === 'user')
+    if (!message) return decision
+    const text = message.content.flatMap(({ type, text }) => type === 'text' && text?.trim() ? [text] : []).join('\n\n')
+    if (!text) return decision
+    await initPromise
+    step.signal.throwIfAborted()
+    const { aliasesEnabled, panelsEnabled, toolsEnabled } = configMgr.getChatIntegration()
+    const request = aliasesEnabled ? matchChatAlias(text, configMgr.getConfig().chatAliases ?? []) : undefined
+    const wantsMenu = request === '' || isChatOperationMenuRequest(text)
+    if (!wantsMenu && request === undefined) return decision
+    const showMenu = wantsMenu && panelsEnabled
+    let hint: string
+    if (wantsMenu) {
+      hint = showMenu
+        ? '本轮回答末尾会显示 ReadingSpace 的操作清单。请用一句话引导用户在清单里点击操作，无需调用工具。'
+        : 'ReadingSpace 回答内操作面板已关闭。请用一句话提示用户可在「DSH 对话集成」重新开启，或在工作台手动操作。'
+    } else if (!toolsEnabled) {
+      hint = '用户使用了 ReadingSpace 对话简写，当前已关闭 AI 调用 ReadingSpace 工具。请提示用户可手动操作，勿用其他工具绕过此设置。'
+    } else {
+      hint = panelsEnabled
+        ? '用户使用了 ReadingSpace 对话简写，请用 ReadingSpace 工具处理简写后的请求。查手册或提示词用 rs_help；打开 PDF 导入、摘录选择或阅读提醒面板用 rs_prepare_action，交由用户在面板确认。'
+        : '用户使用了 ReadingSpace 对话简写，当前已关闭回答内操作面板。查询可用 ReadingSpace 工具后给文字结果；需要面板确认的操作请指引用户前往工作台。'
+    }
+    const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+    const context = createUserMessage({
+      content: [{ type: 'text', text: hint }],
+      source: {
+        kind: CHAT_SHORTCUT_SOURCE,
+        form: 'instructions',
+        ...(showMenu ? { readingSpaceMenuTurn: step.turn } : {}),
+      },
+    })
+    return { ...decision, messages: [...decision.messages, context] }
+  })
 
   ctx.effect(() => {
     return () => {
@@ -102,8 +167,18 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
   // 1. Register `rs_*` tools in every profile that carries `tools` (web, desktop, headless, sdk, acp)
   ctx.inject(['tools'], (toolsCtx) => {
     if (!toolsCtx.tools) return
-    const dispose = registerReadingSpaceTools({ tools: toolsCtx.tools }, configMgr, bridgeCtrl)
+    const dispose = registerReadingSpaceTools({ tools: toolsCtx.tools }, configMgr, bridgeCtrl, chatActions, initPromise)
     toolsCtx.effect(() => dispose, 'dsh-readingspace: tools')
+  })
+
+  ctx.inject(['sessionQuery'], (sessionCtx) => {
+    chatActions.sessionQuery = sessionCtx.sessionQuery
+    sessionCtx.effect(() => () => { chatActions.sessionQuery = undefined }, 'dsh-readingspace: chat session query')
+  })
+
+  ctx.inject(['attachments'], (attachmentCtx) => {
+    chatActions.attachments = attachmentCtx.attachments
+    attachmentCtx.effect(() => () => { chatActions.attachments = undefined }, 'dsh-readingspace: chat file attachments')
   })
 
   // 2. Register bundled `readingspace-companion` skill when `skills` service is active
@@ -142,6 +217,19 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
       return false
     }
 
+    webCtx.effect(() => {
+      let stop: (() => void) | undefined
+      let disposed = false
+      void initPromise.then(() => {
+        if (!disposed) stop = wereadSync.startAutoSync(() => configMgr.isStandaloneMode()
+          ? configMgr.getStandaloneStore() : null)
+      })
+      return () => {
+        disposed = true
+        stop?.()
+      }
+    }, 'dsh-readingspace: scheduled WeRead sync')
+
     bridgeCtrl.setDshRouteActive(true)
     webCtx.effect(() => {
       return () => {
@@ -179,15 +267,18 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
             })
             try {
               const body = await readJsonBody(req)
-              const value = await handleInternalPanelApi(
-                configMgr,
-                bridgeCtrl,
-                method,
-                body,
-                queryRuntime,
-                edgeCompanion,
-                reqAbort.signal,
-              )
+              const value = method === 'chatActions.get' ? await chatActions.get(body.id)
+                : method === 'chatActions.apply' ? await chatActions.apply(body.id, body, reqAbort.signal)
+                : method === 'chatActions.prepare' ? await chatActions.prepareFromMenu(body, reqAbort.signal)
+                : await handleInternalPanelApi(
+                    configMgr,
+                    bridgeCtrl,
+                    method,
+                    body,
+                    queryRuntime,
+                    edgeCompanion,
+                    reqAbort.signal,
+                  )
               writeJson(res, 200, { ok: true, value })
             } catch (error) {
               const err = error as { statusCode?: number; message?: string }
@@ -231,7 +322,7 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
               return
             }
             await initPromise
-            await handleRawContentRoute(configMgr, req, res)
+            await handleRawContentRoute(configMgr, req, res, chatActions)
           },
         }),
       'dsh-readingspace: /readingspace/raw routes',

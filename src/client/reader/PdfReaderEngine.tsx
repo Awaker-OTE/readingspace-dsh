@@ -8,7 +8,7 @@ import type {
   PdfNormalizedRect,
 } from '../../core/types.ts'
 import { resolveBundledAssetUrl, resolveRawFileUrl, rsApi } from '../api.ts'
-import { RsIcon } from '../icons.tsx'
+import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { SelectionToolbar, type RectLike } from './SelectionToolbar.tsx'
@@ -497,6 +497,8 @@ export function PdfReaderEngine({
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const loadedArchiveId = useRef<string>()
+  const appliedPageTarget = useRef<typeof ui.readerPageTarget>(null)
   const pageTextsRef = useRef<Map<number, string>>(new Map())
   const onExtractedBookTextRef = useRef(onExtractedBookText)
   onExtractedBookTextRef.current = onExtractedBookText
@@ -540,6 +542,7 @@ export function PdfReaderEngine({
           }
         }
         if (cancelled) return
+        loadedArchiveId.current = archive.id
         setPdfDoc(doc)
         setNumPages(doc.numPages)
 
@@ -571,6 +574,20 @@ export function PdfReaderEngine({
       cancelled = true
     }
   }, [archive.id])
+
+  useEffect(() => {
+    const target = ui.readerPageTarget
+    const scroll = scrollRef.current
+    if (!target || target === appliedPageTarget.current || !scroll || !pdfDoc || numPages < 1 ||
+      target.archiveId !== archive.id || loadedArchiveId.current !== archive.id) return
+    const page = Math.min(numPages, target.pageNumber)
+    const pageEl = scroll.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`)
+    if (!pageEl) return
+    appliedPageTarget.current = target
+    setCurrentPage(page)
+    setPageInput(String(page))
+    scroll.scrollTop += pageEl.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 18
+  }, [archive.id, numPages, pdfDoc, ui.readerPageTarget])
 
   const jumpToPage = useCallback(
     (p: number) => {
@@ -632,6 +649,8 @@ export function PdfReaderEngine({
               key={i}
               type="button"
               className="rs-btn rs-btn-ghost"
+              aria-label={`${o.title} 第 ${o.page} 页`}
+              title={`${o.title} (P.${o.page})`}
               onClick={() => jumpToPage(o.page)}
               style={{
                 justifyContent: 'space-between',
@@ -639,7 +658,13 @@ export function PdfReaderEngine({
                 textAlign: 'left',
               }}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.title}</span>
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+                iconStyle={ui.iconStyle}
+                icon="fileText"
+                label={o.title}
+                size={11.5}
+              />
               <span className="rs-num" style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
                 {o.page}
               </span>
@@ -678,10 +703,18 @@ export function PdfReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={currentPage <= 1}
+              aria-label="上一页"
+              title="上一页"
               onClick={() => jumpToPage(currentPage - 1)}
               style={{ padding: '3px 7px' }}
             >
-              ‹
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="chevronLeft"
+                label="上页"
+                size={11.5}
+              />
             </button>
             <input
               type="text"
@@ -700,10 +733,19 @@ export function PdfReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={currentPage >= numPages}
+              aria-label="下一页"
+              title="下一页"
               onClick={() => jumpToPage(currentPage + 1)}
               style={{ padding: '3px 7px' }}
             >
-              ›
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="chevronRight"
+                label="下页"
+                size={11.5}
+                iconPosition="right"
+              />
             </button>
           </div>
 
@@ -712,20 +754,28 @@ export function PdfReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               data-active={cropMode ? 'true' : 'false'}
+              aria-label={cropMode ? '退出框选' : '框选图表或公式'}
               onClick={() => setCropMode((v) => !v)}
               title="开启后在 PDF 页面拖拽拉框即可截取公式、图表或扫描页区域存为摘录卡片"
             >
-              <RsIcon name="crop" mode={ui.iconStyle} size={12} />
-              <span>{cropMode ? '退出框选' : '框选图表/公式'}</span>
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="crop"
+                label={cropMode ? '退出框选' : '框选图表/公式'}
+                size={12}
+              />
             </button>
 
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
+              aria-label="缩小页面"
+              title="缩小页面"
               onClick={() => setScale((s) => Math.max(0.75, Number((s - 0.15).toFixed(2))))}
-              style={{ padding: '4px 6px' }}
+              style={{ padding: '4px 6px', fontSize: 11 }}
             >
-              <RsIcon name="zoomOut" mode={ui.iconStyle} size={13} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label="缩小" size={13} />
             </button>
             <span className="rs-num" style={{ fontSize: 11.5, minWidth: 40, textAlign: 'center' }}>
               {Math.round(scale * 100)}%
@@ -733,10 +783,12 @@ export function PdfReaderEngine({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
+              aria-label="放大页面"
+              title="放大页面"
               onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
-              style={{ padding: '4px 6px' }}
+              style={{ padding: '4px 6px', fontSize: 11 }}
             >
-              <RsIcon name="zoomIn" mode={ui.iconStyle} size={13} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={13} />
             </button>
           </div>
         </div>
@@ -925,6 +977,22 @@ export function PdfReaderEngine({
               ? `该摘录已在脑图中，已为你闪烁定位`
               : `已加入脑图《${attached.mindMap.title}》`,
           )
+        }}
+        onClipSelection={async (text) => {
+          const pageNo = toolbarState?.pageNumber ?? currentPage
+          const imgMd = toolbarState?.meta?.cropImageDataUrl
+            ? `\n\n![PDF 截图](${toolbarState.meta.cropImageDataUrl})`
+            : ''
+          const { archive: clipped } = await rsApi.createArchive({
+            title: `PDF 剪藏 · 《${title.slice(0, 16)}》P.${pageNo}`,
+            author: archive.author || title,
+            itemType: 'article',
+            content: `> 摘自《${title}》· 第 ${pageNo} 页\n\n${text}${imgMd}`,
+            tags: ['PDF剪藏'],
+          })
+          setToolbarState(null)
+          await onReloadOverview()
+          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({

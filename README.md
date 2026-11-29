@@ -25,6 +25,10 @@
 
 ---
 
+## 在 DSH 查操作
+
+在启用了 ReadingSpace 工具的 DSH 会话中，直接问「ReadingSpace 怎么导入本地 PDF？」。DSH 会查安装包内的手册，给出操作步骤与图文预览。[操作手册](assets/user-guide/guide.zh-CN.md)
+
 ## 环境要求
 
 - **Node.js** `>= 20`
@@ -77,6 +81,6 @@ node scripts/install-local.mjs --uninstall
 
 ---
 
-## 开源协议
+## 许可协议（Source-Available）
 
-本项目基于 [MIT](./LICENSE) 协议开源 © 2026 AwakerOTE。
+本项目采用 [ReadingSpace Source-Available License](./LICENSE)（源码公开可用协议）发布 © 2026 AwakerOTE：允许个人阅读、学习与非商业学术研究免费下载安装及安全审阅；未经书面许可，严禁任何商业用途、换皮改版与二次打包分发。

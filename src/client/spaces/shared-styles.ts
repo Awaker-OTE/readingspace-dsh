@@ -7,37 +7,9 @@ import type {
   HighlightPaletteItem,
 } from '../../core/types.ts'
 
-export const BUILTIN_HIGHLIGHT_COLORS: readonly BuiltinHighlightColor[] = [
-  'yellow',
-  'green',
-  'purple',
-  'blue',
-  'red',
-]
+import { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE, normalizeHighlightPalette } from '../../core/highlight-palette.ts'
 
-export const DEFAULT_COLOR_LABELS: ColorLabelsConfig = {
-  yellow: '核心命题',
-  green: '关键论据',
-  purple: '存疑思辨',
-  blue: '概念方法',
-  red: '重点警示',
-}
-
-export const BUILTIN_FALLBACK_HEX: Record<BuiltinHighlightColor, string> = {
-  yellow: '#CA8A04',
-  green: '#16A34A',
-  purple: '#7C3AED',
-  blue: '#2563EB',
-  red: '#DC2626',
-}
-
-export const DEFAULT_HIGHLIGHT_PALETTE: HighlightPaletteItem[] = [
-  { id: 'yellow', label: DEFAULT_COLOR_LABELS.yellow, hex: BUILTIN_FALLBACK_HEX.yellow, builtin: true },
-  { id: 'green', label: DEFAULT_COLOR_LABELS.green, hex: BUILTIN_FALLBACK_HEX.green, builtin: true },
-  { id: 'purple', label: DEFAULT_COLOR_LABELS.purple, hex: BUILTIN_FALLBACK_HEX.purple, builtin: true },
-  { id: 'blue', label: DEFAULT_COLOR_LABELS.blue, hex: BUILTIN_FALLBACK_HEX.blue, builtin: true },
-  { id: 'red', label: DEFAULT_COLOR_LABELS.red, hex: BUILTIN_FALLBACK_HEX.red, builtin: true },
-]
+export { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE }
 
 export const PRESET_CUSTOM_PALETTE_SWATCHES: ReadonlyArray<{ hex: string; suggestedLabel: string }> = [
   { hex: '#0d9488', suggestedLabel: '金句摘抄' },
@@ -97,49 +69,13 @@ export function setRuntimeHighlightPalette(
   if (fallbackLabels) {
     setRuntimeColorLabels(fallbackLabels)
   }
-  if (!Array.isArray(palette) || palette.length === 0) {
-    runtimePalette = BUILTIN_HIGHLIGHT_COLORS.map((id) => ({
-      id,
-      label: COLOR_TOKENS[id].label,
-      hex: BUILTIN_FALLBACK_HEX[id],
-      builtin: true,
-    }))
-    return runtimePalette.map((p) => ({ ...p }))
+  const labels: Partial<ColorLabelsConfig> = {}
+  for (const id of BUILTIN_HIGHLIGHT_COLORS) labels[id] = COLOR_TOKENS[id].label
+  runtimePalette = normalizeHighlightPalette(palette, labels)
+  for (const item of runtimePalette) {
+    if (Object.hasOwn(COLOR_TOKENS, item.id)) COLOR_TOKENS[item.id as BuiltinHighlightColor].label = item.label
   }
-
-  const next: HighlightPaletteItem[] = []
-  for (const id of BUILTIN_HIGHLIGHT_COLORS) {
-    const found = palette.find((p) => p?.id === id)
-    const label = found?.label?.trim() || COLOR_TOKENS[id].label || DEFAULT_COLOR_LABELS[id]
-    COLOR_TOKENS[id].label = label
-    next.push({
-      id,
-      label,
-      hex: BUILTIN_FALLBACK_HEX[id],
-      builtin: true,
-    })
-  }
-  for (const item of palette) {
-    if (!item || typeof item.id !== 'string' || item.id in COLOR_TOKENS) continue
-    const m = item.id.trim().toLowerCase().match(/^c-(#[0-9a-f]{6})$/)
-    const hexFromField =
-      typeof item.hex === 'string' && /^#[0-9a-f]{6}$/i.test(item.hex.trim())
-        ? item.hex.trim().toLowerCase()
-        : null
-    const cleanHex = m ? m[1] : hexFromField
-    if (!cleanHex) continue
-    const id = `c-${cleanHex}` as HighlightColor
-    if (next.some((x) => x.id === id)) continue
-    next.push({
-      id,
-      label: item.label?.trim() || '自定义标注',
-      hex: cleanHex,
-      builtin: false,
-    })
-    if (next.length >= 12) break
-  }
-  runtimePalette = next
-  return runtimePalette.map((p) => ({ ...p }))
+  return runtimePalette.map((item) => ({ ...item }))
 }
 
 export function getRuntimeHighlightPalette(): HighlightPaletteItem[] {
@@ -327,4 +263,10 @@ export const uiPillBtn: React.CSSProperties = {
   fontWeight: 500,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
+}
+
+export function primaryModifierLabel(): '⌘' | 'Ctrl' {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
+    ? '⌘'
+    : 'Ctrl'
 }

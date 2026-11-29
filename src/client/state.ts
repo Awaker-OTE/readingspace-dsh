@@ -9,14 +9,18 @@ import type {
   AiPromptsConfig,
   BuiltinHighlightColor,
   ButtonDisplayMode,
+  SelectionToolbarRows,
   ColorLabelsConfig,
   DshConfiguredModelOption,
   DshModelRoute,
   EdgeCompanionStatus,
+  HeatmapPaletteId,
   HighlightAnchorMeta,
   HighlightPaletteItem,
+  HomeWidgetLayoutItem,
   IconStyle,
   MindCardStyle,
+  MiniDockChatCorner,
   MiniDockPanelId,
   QuickNoteRecord,
   QuickQueryEngineMode,
@@ -28,20 +32,29 @@ import type {
   ReaderTypographyPrefs,
   ReadingGoalsConfig,
   RsColorMode,
+  RsSkinId,
   RsThemeId,
+  SettingsTabId,
   SpaceId,
+  SynapseConvertBehavior,
   ToolbarId,
   TtsEngineConfig,
+  TtsProviderKind,
 } from '../core/types.ts'
+import { moveListItem } from '../core/list-order.ts'
+import type { ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
+import type { MiniPanelLayout } from './mini-panel-geometry.ts'
 import {
   CLIENT_DEFAULT_AI_PROMPTS,
   CLIENT_DEFAULT_COLOR_LABELS,
+  CLIENT_DEFAULT_HOME_WIDGETS,
   CLIENT_DEFAULT_NAV_TAB_ORDER,
   CLIENT_DEFAULT_QUICK_TEMPLATES,
   CLIENT_DEFAULT_TTS_CONFIG,
   CLIENT_DEFAULT_TTS_VOICES,
   fetchSynthesizedTtsBlob,
   normalizeClientHiddenNavTabs,
+  normalizeClientHomeWidgets,
   normalizeClientNavTabOrder,
   rsApi,
 } from './api.ts'
@@ -57,17 +70,30 @@ const ICON_STYLE_STORAGE_KEY = 'dsh-readingspace:icon-style:v1'
 const BTN_DISPLAY_STORAGE_KEY = 'dsh-readingspace:btn-display:v1'
 const COLOR_LABELS_STORAGE_KEY = 'dsh-readingspace:color-labels:v1'
 const PALETTE_STORAGE_KEY = 'dsh-readingspace:highlight-palette:v1'
+const SKIN_STORAGE_KEY = 'dsh-readingspace:ui-skin:v1'
 const THEME_STORAGE_KEY = 'dsh-readingspace:theme:v1'
 const COLOR_MODE_STORAGE_KEY = 'dsh-readingspace:color-mode:v1'
+const HEATMAP_PALETTE_STORAGE_KEY = 'dsh-readingspace:heatmap-palette:v1'
 const NAV_ORDER_STORAGE_KEY = 'dsh-readingspace:nav-order:v1'
 const NAV_HIDDEN_STORAGE_KEY = 'dsh-readingspace:nav-hidden:v1'
 const TOOLBAR_HIDDEN_STORAGE_KEY = 'dsh-readingspace:toolbar-hidden:v1'
 const MIND_CARD_STYLE_STORAGE_KEY = 'dsh-readingspace:mind-card-style:v1'
+const HOME_WIDGETS_STORAGE_KEY = 'dsh-readingspace:home-widgets:v1'
+const SYNAPSE_CONVERT_STORAGE_KEY = 'dsh-readingspace:synapse-convert:v1'
+const MINIDOCK_CORNER_STORAGE_KEY = 'dsh-readingspace:minidock-corner:v1'
+const MINIPANEL_POS_STORAGE_KEY = 'dsh-readingspace:minipanel-pos:v1'
+const POMODORO_SOUND_STORAGE_KEY = 'dsh-readingspace:pomodoro-sound:v1'
 const READER_PREFS_STORAGE_KEY = 'dsh-readingspace:reader-prefs:v1'
 const READING_GOALS_STORAGE_KEY = 'dsh-readingspace:reading-goals:v1'
 const POMODORO_TODAY_STORAGE_KEY = 'dsh-readingspace:pomodoro-today:v1'
 
 export type PomodoroPhase = 'focus' | 'shortBreak' | 'longBreak'
+
+export function canUseLocalEdgeCompanion(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel') return false
+  return /Electron\//i.test(navigator.userAgent) || ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+}
 
 export interface PomodoroRuntimeState {
   phase: PomodoroPhase
@@ -75,6 +101,8 @@ export interface PomodoroRuntimeState {
   totalSeconds: number
   running: boolean
   completedToday: number
+  boundArchiveId?: string | null
+  boundArchiveTitle?: string | null
 }
 
 export const DEFAULT_READER_TYPOGRAPHY_PREFS: ReaderTypographyPrefs = {
@@ -247,6 +275,100 @@ function readCachedMindCardStyle(): MindCardStyle {
   return 'classic'
 }
 
+function readCachedHomeWidgets(): HomeWidgetLayoutItem[] {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(HOME_WIDGETS_STORAGE_KEY)
+      if (raw) return normalizeClientHomeWidgets(JSON.parse(raw))
+    }
+  } catch {
+    /* ignore */
+  }
+  return CLIENT_DEFAULT_HOME_WIDGETS.map((w) => ({ ...w }))
+}
+
+function readCachedSynapseConvert(): SynapseConvertBehavior {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(SYNAPSE_CONVERT_STORAGE_KEY)
+      if (v === 'move' || v === 'keep' || v === 'ask') return v
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'ask'
+}
+
+function readCachedMiniDockCorner(): MiniDockChatCorner {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(MINIDOCK_CORNER_STORAGE_KEY)
+      if (v === 'bottom-right' || v === 'top-right' || v === 'bottom-left' || v === 'top-left') return v
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'bottom-right'
+}
+
+function readCachedMiniPanelPositions(): Partial<Record<MiniDockPanelId, MiniPanelLayout>> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(MINIPANEL_POS_STORAGE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') return parsed as Partial<Record<MiniDockPanelId, MiniPanelLayout>>
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return {}
+}
+
+function readCachedPomodoroSound(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(POMODORO_SOUND_STORAGE_KEY)
+      if (v === 'false') return false
+      if (v === 'true') return true
+    }
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+
+function playGentlePomodoroChime(): void {
+  try {
+    if (typeof window === 'undefined') return
+    const Ctx =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctx) return
+    const ctx = new Ctx()
+    const notes = [523.25, 659.25, 783.99]
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      const start = ctx.currentTime + i * 0.14
+      gain.gain.setValueAtTime(0.0001, start)
+      gain.gain.exponentialRampToValueAtTime(0.12, start + 0.03)
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.45)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start(start)
+      osc.stop(start + 0.48)
+    })
+    setTimeout(() => {
+      void ctx.close().catch(() => {})
+    }, 1200)
+  } catch {
+    /* ignore */
+  }
+}
+
 function readCachedIconStyle(): IconStyle {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -312,11 +434,31 @@ function readCachedHighlightPalette(fallbackLabels: ColorLabelsConfig): Highligh
   return setRuntimeHighlightPalette(DEFAULT_HIGHLIGHT_PALETTE, fallbackLabels)
 }
 
+function readCachedSkin(): RsSkinId {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(SKIN_STORAGE_KEY)
+      if (v === 'classic' || v === 'nebula' || v === 'feather') return v
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'classic'
+}
+
 function readCachedTheme(): RsThemeId {
   try {
     if (typeof localStorage !== 'undefined') {
       const v = localStorage.getItem(THEME_STORAGE_KEY)
-      if (v === 'editorial-ink' || v === 'linear-slate' || v === 'warm-craft' || v === 'violet-ink') {
+      if (
+        v === 'editorial-ink' ||
+        v === 'linear-slate' ||
+        v === 'warm-craft' ||
+        v === 'violet-ink' ||
+        v === 'emerald-mint' ||
+        v === 'yunmoor-blue' ||
+        v === 'amber-gilt'
+      ) {
         return v
       }
     }
@@ -324,6 +466,27 @@ function readCachedTheme(): RsThemeId {
     /* ignore */
   }
   return 'editorial-ink'
+}
+
+function readCachedHeatmapPalette(): HeatmapPaletteId {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(HEATMAP_PALETTE_STORAGE_KEY)
+      if (
+        v === 'forest' ||
+        v === 'ocean' ||
+        v === 'amber' ||
+        v === 'twilight' ||
+        v === 'coral' ||
+        v === 'theme'
+      ) {
+        return v
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'forest'
 }
 
 function readCachedColorMode(): RsColorMode {
@@ -347,6 +510,10 @@ export interface AudioTrack {
   sentences?: string[]
   /** Optional transient TTS config override for instant voice preview in Settings before Save */
   ttsConfigOverride?: Partial<TtsEngineConfig>
+  /** True for one-shot voice previews or word pronunciations: never enters queue and never auto-continues queue */
+  ephemeral?: boolean
+  /** Optional direct pronunciation MP3 URL (e.g. Youdao dictvoice); falls back to TTS if blocked/unavailable */
+  directAudioUrl?: string
 }
 
 export interface MiniPanelSlotState {
@@ -404,22 +571,54 @@ export function splitTextIntoReadableSentences(rawText: string): string[] {
   return sentences
 }
 
+export interface SettingsDeepLinkTarget {
+  tab: SettingsTabId
+  ttsSubTab?: TtsProviderKind
+  focusSection?: 'dida' | 'obsidian' | 'tts-https' | 'web-mn' | 'chat-integration' | 'chat-prompts' | 'ai-models' | 'selection-toolbar' | 'highlight-palette'
+  seq: number
+}
+
+export interface HighlightsDeepLinkTarget {
+  subView?: 'cards' | 'vocab'
+  tagFilter?: string
+  focusHighlightId?: string
+  archiveId?: string | null
+  seq: number
+}
+
+export interface SynapseDeepLinkTarget {
+  kind?: 'note' | 'todo'
+  focusNoteId?: string
+  seq: number
+}
+
 export interface ReadingSpaceUiState {
   presentation: PresentationMode
+  uiSkin: RsSkinId
   theme: RsThemeId
   colorMode: RsColorMode
+  heatmapPalette: HeatmapPaletteId
   iconStyle: IconStyle
   buttonDisplayMode: ButtonDisplayMode
+  chatIntegration: ChatIntegrationSettings | null
+  selectionToolbarRows: SelectionToolbarRows
   navTabOrder: SpaceId[]
   hiddenNavTabs: SpaceId[]
   toolbarHiddenItems: Partial<Record<ToolbarId, string[]>>
   defaultMindCardStyle: MindCardStyle
+  homeWidgets: HomeWidgetLayoutItem[]
+  synapseConvertBehavior: SynapseConvertBehavior
+  miniDockChatCorner: MiniDockChatCorner
+  miniPanelPositions: Partial<Record<MiniDockPanelId, MiniPanelLayout>>
+  pomodoroSoundEnabled: boolean
+  floatingPomodoroOpen: boolean
   colorLabels: ColorLabelsConfig
   highlightPalette: HighlightPaletteItem[]
   activeSpace: SpaceId
 
   readerTarget: string | null
   readerFocusQuote: string | null
+  readerPageTarget: { archiveId: string; pageNumber: number } | null
   readerPrefs: ReaderTypographyPrefs
 
   readingGoals: ReadingGoalsConfig
@@ -430,6 +629,12 @@ export interface ReadingSpaceUiState {
 
   highlightArchiveFilter: string | null
   archiveQuickModal: 'none' | 'url' | 'create' | 'weread'
+  archiveWeReadImport: { tab: 'qr' | 'paste'; text?: string } | null
+  archiveBatchRequested: boolean
+  backupRestoreRequested: boolean
+  settingsTarget: SettingsDeepLinkTarget | null
+  highlightsTarget: HighlightsDeepLinkTarget | null
+  synapseTarget: SynapseDeepLinkTarget | null
 
   miniPanels: Record<MiniDockPanelId, MiniPanelSlotState>
   miniDockOrder: MiniDockPanelId[]
@@ -437,9 +642,10 @@ export interface ReadingSpaceUiState {
   quickQuery: QuickQueryLaunchContext | null
   quickTemplates: QuickQueryTemplate[]
 
-  // DSH Configured AI Models & Global Prompts (4 Independent Routes)
+  // DSH Configured AI Models & Global Prompts (4 Independent Routes + Unified Toggle)
   dshModels: DshConfiguredModelOption[]
   dshDefaultRoute: DshModelRoute | null
+  quickQueryUnifiedModel: boolean
   quickExplainModelOverride: DshModelRoute | null
   quickTranslateModelOverride: DshModelRoute | null
   quickQueryModelOverride: DshModelRoute | null
@@ -464,6 +670,8 @@ export interface ReadingSpaceUiState {
   ttsConfig: TtsEngineConfig
   ttsVoices: Array<{ id: string; name: string; lang: 'zh' | 'en'; gender: 'female' | 'male'; natural?: boolean }>
   edgeCompanion: EdgeCompanionStatus | null
+  edgeDisconnectedNotice: boolean
+  audioQueueAutoContinue: boolean
   audioQueue: AudioTrack[]
   currentTrackIndex: number
   isPlaying: boolean
@@ -486,19 +694,30 @@ const DEFAULT_MINI_PANELS: Record<MiniDockPanelId, MiniPanelSlotState> = {
 export class ReadingSpaceUiStore {
   private state: ReadingSpaceUiState = {
     presentation: 'workspace',
+    uiSkin: readCachedSkin(),
     theme: readCachedTheme(),
     colorMode: readCachedColorMode(),
+    heatmapPalette: readCachedHeatmapPalette(),
     iconStyle: readCachedIconStyle(),
     buttonDisplayMode: readCachedButtonDisplayMode(),
+    chatIntegration: null,
+    selectionToolbarRows: 'auto',
     navTabOrder: readCachedNavOrder(),
     hiddenNavTabs: readCachedHiddenNavTabs(),
     toolbarHiddenItems: readCachedToolbarHidden(),
     defaultMindCardStyle: readCachedMindCardStyle(),
+    homeWidgets: readCachedHomeWidgets(),
+    synapseConvertBehavior: readCachedSynapseConvert(),
+    miniDockChatCorner: readCachedMiniDockCorner(),
+    miniPanelPositions: readCachedMiniPanelPositions(),
+    pomodoroSoundEnabled: readCachedPomodoroSound(),
+    floatingPomodoroOpen: false,
     colorLabels: readCachedColorLabels(),
     highlightPalette: readCachedHighlightPalette(readCachedColorLabels()),
     activeSpace: 'home',
     readerTarget: 'arc-smart-reading',
     readerFocusQuote: null,
+    readerPageTarget: null,
     readerPrefs: readCachedReaderPrefs(),
     readingGoals: readCachedReadingGoals(),
     pomodoro: (() => {
@@ -516,12 +735,19 @@ export class ReadingSpaceUiStore {
     focusedMindNodeId: null,
     highlightArchiveFilter: null,
     archiveQuickModal: 'none',
+    archiveWeReadImport: null,
+    archiveBatchRequested: false,
+    backupRestoreRequested: false,
+    settingsTarget: null,
+    highlightsTarget: null,
+    synapseTarget: null,
     miniPanels: structuredClone(DEFAULT_MINI_PANELS),
     miniDockOrder: ['reader', 'mind', 'query', 'synapse', 'audio'],
     quickQuery: null,
     quickTemplates: CLIENT_DEFAULT_QUICK_TEMPLATES.map((t) => ({ ...t })),
     dshModels: [],
     dshDefaultRoute: null,
+    quickQueryUnifiedModel: false,
     quickExplainModelOverride: null,
     quickTranslateModelOverride: null,
     quickQueryModelOverride: null,
@@ -540,6 +766,8 @@ export class ReadingSpaceUiStore {
     ttsConfig: { ...CLIENT_DEFAULT_TTS_CONFIG },
     ttsVoices: CLIENT_DEFAULT_TTS_VOICES.map((v) => ({ ...v })),
     edgeCompanion: null,
+    edgeDisconnectedNotice: false,
+    audioQueueAutoContinue: false,
     audioQueue: [],
     currentTrackIndex: 0,
     isPlaying: false,
@@ -557,6 +785,8 @@ export class ReadingSpaceUiStore {
   private htmlAudio: HTMLAudioElement | null = null
   private audioAbort: AbortController | null = null
   private playbackToken = 0
+  private selectionRowsSave = Promise.resolve()
+  private hadActiveEdgeCompanion = false
   private readonly prefetchedBlobs = new Map<string, Promise<string>>()
   private onJumpToDshSessionHandler: ((sessionId: string, turn?: number) => void) | null = null
 
@@ -613,9 +843,33 @@ export class ReadingSpaceUiStore {
     })
   }
 
+  setUiSkin = (skin: RsSkinId, autoMatchTheme = false): RsThemeId => {
+    const valid: RsSkinId = skin === 'nebula' || skin === 'feather' ? skin : 'classic'
+    const recommendedTheme: RsThemeId =
+      valid === 'nebula' ? 'emerald-mint' : valid === 'feather' ? 'yunmoor-blue' : 'editorial-ink'
+    const nextTheme = autoMatchTheme ? recommendedTheme : this.state.theme
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SKIN_STORAGE_KEY, valid)
+        if (autoMatchTheme) localStorage.setItem(THEME_STORAGE_KEY, nextTheme)
+      }
+    } catch {
+      /* ignore */
+    }
+    if (this.state.uiSkin !== valid || this.state.theme !== nextTheme) {
+      this.emit({ uiSkin: valid, theme: nextTheme })
+    }
+    return nextTheme
+  }
+
   setTheme = (theme: RsThemeId): void => {
     const valid: RsThemeId =
-      theme === 'linear-slate' || theme === 'warm-craft' || theme === 'violet-ink'
+      theme === 'linear-slate' ||
+      theme === 'warm-craft' ||
+      theme === 'violet-ink' ||
+      theme === 'emerald-mint' ||
+      theme === 'yunmoor-blue' ||
+      theme === 'amber-gilt'
         ? theme
         : 'editorial-ink'
     try {
@@ -624,6 +878,28 @@ export class ReadingSpaceUiStore {
       /* ignore */
     }
     if (this.state.theme !== valid) this.emit({ theme: valid })
+  }
+
+  setHeatmapPalette = (palette: HeatmapPaletteId, persist = true): void => {
+    const valid: HeatmapPaletteId =
+      palette === 'ocean' ||
+      palette === 'amber' ||
+      palette === 'twilight' ||
+      palette === 'coral' ||
+      palette === 'theme'
+        ? palette
+        : 'forest'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(HEATMAP_PALETTE_STORAGE_KEY, valid)
+      }
+    } catch {
+      /* ignore */
+    }
+    if (this.state.heatmapPalette !== valid) this.emit({ heatmapPalette: valid })
+    if (persist) {
+      void rsApi.updateConfig({ heatmapPalette: valid }).catch(() => {})
+    }
   }
 
   setColorMode = (colorMode: RsColorMode): void => {
@@ -646,6 +922,10 @@ export class ReadingSpaceUiStore {
     if (this.state.iconStyle !== normalized) this.emit({ iconStyle: normalized })
   }
 
+  setChatIntegration = (chatIntegration: ChatIntegrationSettings): void => {
+    this.emit({ chatIntegration })
+  }
+
   setButtonDisplayMode = (mode: ButtonDisplayMode): void => {
     const valid: ButtonDisplayMode = mode === 'icon' || mode === 'text' ? mode : 'both'
     try {
@@ -654,6 +934,19 @@ export class ReadingSpaceUiStore {
       /* ignore */
     }
     if (this.state.buttonDisplayMode !== valid) this.emit({ buttonDisplayMode: valid })
+  }
+
+  setSelectionToolbarRows = (selectionToolbarRows: SelectionToolbarRows = 'auto'): void => {
+    if (this.state.selectionToolbarRows !== selectionToolbarRows) this.emit({ selectionToolbarRows })
+  }
+
+  saveSelectionToolbarRows = (rows: SelectionToolbarRows): void => {
+    this.selectionRowsSave = this.selectionRowsSave.then(async () => {
+      const { config } = await rsApi.updateConfig({ selectionToolbarRows: rows })
+      this.setSelectionToolbarRows(config.selectionToolbarRows)
+    }).catch((error: unknown) => {
+      this.showToast(error instanceof Error ? error.message : '划词工具栏设置保存失败')
+    })
   }
 
   setNavTabsConfig = (
@@ -735,6 +1028,94 @@ export class ReadingSpaceUiStore {
     }
   }
 
+  setHomeWidgets = (widgets: HomeWidgetLayoutItem[], persist = true): void => {
+    const normalized = normalizeClientHomeWidgets(widgets)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(HOME_WIDGETS_STORAGE_KEY, JSON.stringify(normalized))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ homeWidgets: normalized })
+    if (persist) {
+      void rsApi.updateConfig({ homeWidgets: normalized }).catch(() => {})
+    }
+  }
+
+  setSynapseConvertBehavior = (behavior: SynapseConvertBehavior, persist = true): void => {
+    const valid: SynapseConvertBehavior = behavior === 'move' || behavior === 'keep' ? behavior : 'ask'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SYNAPSE_CONVERT_STORAGE_KEY, valid)
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ synapseConvertBehavior: valid })
+    if (persist) {
+      void rsApi.updateConfig({ synapseConvertBehavior: valid }).catch(() => {})
+    }
+  }
+
+  setMiniDockChatCorner = (corner: MiniDockChatCorner, persist = true): void => {
+    const valid: MiniDockChatCorner =
+      corner === 'top-right' || corner === 'bottom-left' || corner === 'top-left' ? corner : 'bottom-right'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(MINIDOCK_CORNER_STORAGE_KEY, valid)
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ miniDockChatCorner: valid })
+    if (persist) {
+      void rsApi.updateConfig({ miniDockChatCorner: valid }).catch(() => {})
+    }
+  }
+
+  setMiniPanelPosition = (id: MiniDockPanelId, pos: MiniPanelLayout | null): void => {
+    const next = { ...(this.state.miniPanelPositions ?? {}) }
+    if (pos) next[id] = { ...next[id], ...pos }
+    else delete next[id]
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(MINIPANEL_POS_STORAGE_KEY, JSON.stringify(next))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ miniPanelPositions: next })
+  }
+
+  setPomodoroSoundEnabled = (enabled: boolean, persist = true): void => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(POMODORO_SOUND_STORAGE_KEY, String(Boolean(enabled)))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ pomodoroSoundEnabled: Boolean(enabled) })
+    if (persist) {
+      void rsApi.updateConfig({ pomodoroSoundEnabled: Boolean(enabled) }).catch(() => {})
+    }
+  }
+
+  setFloatingPomodoroOpen = (open: boolean): void => {
+    this.emit({ floatingPomodoroOpen: Boolean(open) })
+  }
+
+  bindPomodoroArchive = (archiveId: string | null, title?: string | null): void => {
+    this.emit({
+      pomodoro: {
+        ...this.state.pomodoro,
+        boundArchiveId: archiveId || null,
+        boundArchiveTitle: title || null,
+      },
+    })
+  }
+
   setDidaQuickFlags = (patch: {
     didaAutoSync?: boolean
     didaSyncUpdates?: boolean
@@ -795,10 +1176,35 @@ export class ReadingSpaceUiStore {
   }
 
   setEdgeCompanionStatus = (status: EdgeCompanionStatus | null): void => {
+    const wasActivated = this.hadActiveEdgeCompanion || Boolean(this.state.edgeCompanion?.activated)
+    if (status?.activated) {
+      this.hadActiveEdgeCompanion = true
+      this.emit({
+        edgeCompanion: status,
+        edgeDisconnectedNotice: false,
+        ...(status.voices?.length ? { ttsVoices: status.voices } : {}),
+      })
+      return
+    }
+    if (wasActivated && status && !status.activated && (this.state.ttsConfig?.provider ?? 'edge') === 'edge') {
+      this.hadActiveEdgeCompanion = false
+      this.emit({
+        edgeCompanion: status,
+        edgeDisconnectedNotice: true,
+      })
+      this.showToast('Edge 神经语音服务已断开连接（可能关闭了 Edge 浏览器或服务标签页），请点击重连恢复')
+      return
+    }
     this.emit({
       edgeCompanion: status,
       ...(status?.voices?.length ? { ttsVoices: status.voices } : {}),
     })
+  }
+
+  dismissEdgeDisconnectedNotice = (): void => {
+    if (this.state.edgeDisconnectedNotice) {
+      this.emit({ edgeDisconnectedNotice: false })
+    }
   }
 
   refreshEdgeCompanionStatus = async (ensure = false): Promise<EdgeCompanionStatus | null> => {
@@ -812,6 +1218,10 @@ export class ReadingSpaceUiStore {
   }
 
   openEdgeCompanionInBrowser = async (): Promise<EdgeCompanionStatus | null> => {
+    if (!canUseLocalEdgeCompanion()) {
+      this.showToast('当前 Web 端无法打开本机 Edge 伴随页，可切换为系统本地语音或 AI 语音 API')
+      return null
+    }
     try {
       const res = await rsApi.openEdgeCompanion()
       this.setEdgeCompanionStatus(res.status)
@@ -835,11 +1245,13 @@ export class ReadingSpaceUiStore {
     extras?: {
       dshModels?: DshConfiguredModelOption[]
       dshDefaultRoute?: DshModelRoute | null
+      quickQueryUnifiedModel?: boolean
       quickExplainModelOverride?: DshModelRoute | null
       quickTranslateModelOverride?: DshModelRoute | null
       quickQueryModelOverride?: DshModelRoute | null
       mindMapModelOverride?: DshModelRoute | null
       aiPrompts?: Partial<AiPromptsConfig> | null
+      audioQueueAutoContinue?: boolean
       didaEnabled?: boolean
       didaAutoSync?: boolean
       didaSyncUpdates?: boolean
@@ -848,6 +1260,12 @@ export class ReadingSpaceUiStore {
       hiddenNavTabs?: SpaceId[]
       toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
       defaultMindCardStyle?: MindCardStyle
+      homeWidgets?: HomeWidgetLayoutItem[]
+      synapseConvertBehavior?: SynapseConvertBehavior
+      miniDockChatCorner?: MiniDockChatCorner
+      pomodoroSoundEnabled?: boolean
+      uiSkin?: RsSkinId
+      heatmapPalette?: HeatmapPaletteId
     },
   ): void => {
     const mergedTts: TtsEngineConfig = {
@@ -870,6 +1288,9 @@ export class ReadingSpaceUiStore {
       ...(Array.isArray(ttsVoices) && ttsVoices.length > 0 ? { ttsVoices } : {}),
       ...(extras?.dshModels ? { dshModels: extras.dshModels } : {}),
       ...(extras?.dshDefaultRoute !== undefined ? { dshDefaultRoute: extras.dshDefaultRoute } : {}),
+      ...(extras?.quickQueryUnifiedModel !== undefined
+        ? { quickQueryUnifiedModel: Boolean(extras.quickQueryUnifiedModel) }
+        : {}),
       ...(extras?.quickExplainModelOverride !== undefined
         ? { quickExplainModelOverride: extras.quickExplainModelOverride }
         : {}),
@@ -885,6 +1306,9 @@ export class ReadingSpaceUiStore {
       ...(extras?.aiPrompts
         ? { aiPrompts: { ...this.state.aiPrompts, ...extras.aiPrompts } }
         : {}),
+      ...(extras?.audioQueueAutoContinue !== undefined
+        ? { audioQueueAutoContinue: Boolean(extras.audioQueueAutoContinue) }
+        : {}),
       ...(extras?.didaEnabled !== undefined ? { didaEnabled: extras.didaEnabled } : {}),
       ...(extras?.didaAutoSync !== undefined ? { didaAutoSync: extras.didaAutoSync } : {}),
       ...(extras?.didaSyncUpdates !== undefined ? { didaSyncUpdates: extras.didaSyncUpdates } : {}),
@@ -893,7 +1317,23 @@ export class ReadingSpaceUiStore {
       ...(extras?.hiddenNavTabs ? { hiddenNavTabs: normalizeClientHiddenNavTabs(extras.hiddenNavTabs) } : {}),
       ...(extras?.toolbarHiddenItems ? { toolbarHiddenItems: extras.toolbarHiddenItems } : {}),
       ...(extras?.defaultMindCardStyle ? { defaultMindCardStyle: extras.defaultMindCardStyle } : {}),
+      ...(extras?.homeWidgets ? { homeWidgets: normalizeClientHomeWidgets(extras.homeWidgets) } : {}),
+      ...(extras?.synapseConvertBehavior ? { synapseConvertBehavior: extras.synapseConvertBehavior } : {}),
+      ...(extras?.miniDockChatCorner ? { miniDockChatCorner: extras.miniDockChatCorner } : {}),
+      ...(extras?.pomodoroSoundEnabled !== undefined
+        ? { pomodoroSoundEnabled: Boolean(extras.pomodoroSoundEnabled) }
+        : {}),
+      ...(extras?.uiSkin ? { uiSkin: extras.uiSkin } : {}),
+      ...(extras?.heatmapPalette ? { heatmapPalette: extras.heatmapPalette } : {}),
     })
+  }
+
+  setQuickQueryUnifiedModelLocal = (enabled: boolean): void => {
+    this.emit({ quickQueryUnifiedModel: Boolean(enabled) })
+  }
+
+  setAudioQueueAutoContinueLocal = (enabled: boolean): void => {
+    this.emit({ audioQueueAutoContinue: Boolean(enabled) })
   }
 
   setQuickQueryModelOverrideLocal = (route: DshModelRoute | null): void => {
@@ -918,10 +1358,11 @@ export class ReadingSpaceUiStore {
     return next
   }
 
-  openArchiveImportModal = (modal: 'url' | 'create' | 'weread' = 'url'): void => {
+  openArchiveImportModal = (modal: 'url' | 'create' | 'weread' = 'url', weRead?: ReadingSpaceUiState['archiveWeReadImport']): void => {
     this.emit({
       activeSpace: 'archive',
       archiveQuickModal: modal,
+      archiveWeReadImport: modal === 'weread' ? weRead ?? null : null,
     })
   }
 
@@ -970,9 +1411,15 @@ export class ReadingSpaceUiStore {
 
   consumeArchiveQuickModal = (): void => {
     if (this.state.archiveQuickModal !== 'none') {
-      this.emit({ archiveQuickModal: 'none' })
+      this.emit({ archiveQuickModal: 'none', archiveWeReadImport: null })
     }
   }
+
+  openArchiveBatch = (): void => this.emit({ activeSpace: 'archive', archiveBatchRequested: true })
+  consumeArchiveBatch = (): void => this.emit({ archiveBatchRequested: false })
+
+  openBackupRestore = (): void => this.emit({ activeSpace: 'data', backupRestoreRequested: true })
+  consumeBackupRestore = (): void => this.emit({ backupRestoreRequested: false })
 
   navigateToReader = (target: string, focusQuote?: string): void => {
     if (target.startsWith('dsh-session://')) {
@@ -984,13 +1431,49 @@ export class ReadingSpaceUiStore {
       activeSpace: 'reader',
       readerTarget: target,
       readerFocusQuote: focusQuote ?? null,
+      readerPageTarget: null,
     })
   }
 
   navigateToBookHighlights = (archiveId: string | null): void => {
+    const seq = (this.state.highlightsTarget?.seq ?? 0) + 1
     this.emit({
       activeSpace: 'highlights',
       highlightArchiveFilter: archiveId,
+      highlightsTarget: { subView: 'cards', archiveId, tagFilter: '', seq },
+    })
+  }
+
+  navigateToHighlights = (opts: {
+    subView?: 'cards' | 'vocab'
+    tagFilter?: string
+    focusHighlightId?: string
+    archiveId?: string | null
+  }): void => {
+    const seq = (this.state.highlightsTarget?.seq ?? 0) + 1
+    this.emit({
+      activeSpace: 'highlights',
+      ...(opts.archiveId !== undefined ? { highlightArchiveFilter: opts.archiveId } : {}),
+      highlightsTarget: { ...opts, seq },
+    })
+  }
+
+  navigateToSettings = (
+    tab: SettingsTabId,
+    opts?: Pick<SettingsDeepLinkTarget, 'ttsSubTab' | 'focusSection'>,
+  ): void => {
+    const seq = (this.state.settingsTarget?.seq ?? 0) + 1
+    this.emit({
+      activeSpace: 'settings',
+      settingsTarget: { tab, ...opts, seq },
+    })
+  }
+
+  navigateToQuickNote = (focusNoteId: string, kind?: 'note' | 'todo'): void => {
+    const seq = (this.state.synapseTarget?.seq ?? 0) + 1
+    this.emit({
+      activeSpace: 'synapse',
+      synapseTarget: { focusNoteId, kind, seq },
     })
   }
 
@@ -1071,19 +1554,24 @@ export class ReadingSpaceUiStore {
     })
   }
 
-  openReaderInMiniPanel = (target: string, focusQuote?: string): void => {
+  openReaderInMiniPanel = (target: string, focusQuote?: string, options?: { pageNumber?: number; fromChat?: boolean }): void => {
     if (target.startsWith('dsh-session://')) {
       const sid = target.slice('dsh-session://'.length).split('#')[0]
       this.jumpToDshSession(sid)
       return
     }
-    if (this.state.activeSpace === 'reader') {
-      this.emit({ readerTarget: target, readerFocusQuote: focusQuote ?? null })
+    const pageNumber = options?.pageNumber
+    const readerPageTarget = typeof pageNumber === 'number' && Number.isSafeInteger(pageNumber) && pageNumber > 0
+      ? { archiveId: target, pageNumber }
+      : null
+    if (this.state.activeSpace === 'reader' && !options?.fromChat) {
+      this.emit({ readerTarget: target, readerFocusQuote: focusQuote ?? null, readerPageTarget })
       return
     }
     this.emit({
       readerTarget: target,
       readerFocusQuote: focusQuote ?? null,
+      readerPageTarget,
       miniPanels: {
         ...this.state.miniPanels,
         reader: { ...this.state.miniPanels.reader, open: true, collapsed: false },
@@ -1224,8 +1712,12 @@ export class ReadingSpaceUiStore {
         }
         const nextPhase: PomodoroPhase = nextCount % 4 === 0 ? 'longBreak' : 'shortBreak'
         const breakMins = nextPhase === 'longBreak' ? goals.longBreakMinutes : goals.shortBreakMinutes
+        if (this.state.pomodoroSoundEnabled) {
+          playGentlePomodoroChime()
+        }
         this.emit({
           pomodoro: {
+            ...p,
             phase: nextPhase,
             secondsLeft: breakMins * 60,
             totalSeconds: breakMins * 60,
@@ -1233,16 +1725,27 @@ export class ReadingSpaceUiStore {
             completedToday: nextCount,
           },
         })
-        void rsApi
-          .recordActivity({
+        void Promise.all([
+          rsApi.recordActivity({
             readingMinutes: goals.focusMinutes,
             pomodorosCompleted: 1,
             checkedIn: true,
-          })
+          }),
+          rsApi.appendPomodoroHistory({
+            focusSeconds: goals.focusMinutes * 60,
+            archiveId: p.boundArchiveId || undefined,
+            noteName: p.boundArchiveTitle || undefined,
+            rotten: false,
+            phase: 'focus',
+          }),
+        ])
           .then(() => this.bumpRefresh())
           .catch(() => {})
         this.showToast(`已完成 1 个番茄专注（+${goals.focusMinutes} 分钟）！休息一下吧`)
       } else {
+        if (this.state.pomodoroSoundEnabled) {
+          playGentlePomodoroChime()
+        }
         this.emit({
           pomodoro: {
             ...p,
@@ -1278,12 +1781,90 @@ export class ReadingSpaceUiStore {
   }
 
   resetPomodoro = (): void => {
-    this.switchPomodoroPhase(this.state.pomodoro.phase)
+    const cur = this.state.pomodoro
+    const elapsed = Math.max(0, cur.totalSeconds - cur.secondsLeft)
+    if (cur.phase === 'focus' && elapsed >= 60) {
+      void rsApi
+        .appendPomodoroHistory({
+          focusSeconds: elapsed,
+          archiveId: cur.boundArchiveId || undefined,
+          noteName: cur.boundArchiveTitle || undefined,
+          rotten: true,
+          phase: 'focus',
+        })
+        .then(() => this.bumpRefresh())
+        .catch(() => {})
+    }
+    this.switchPomodoroPhase(cur.phase)
   }
 
   // ── Dual-Channel Neural Speech & Cloud AI TTS Player (`Edge TTS` + `HTTPS` + Honest Fallback) ──
 
-  playTrackNow = (rawTrack: AudioTrack): void => {
+  /**
+   * One-shot short audio playback for Settings voice preview & Dictionary/Vocab word pronunciation:
+   * - NEVER modifies `audioQueue`
+   * - NEVER opens the mini audio dock
+   * - Stops immediately after finishing the preview/word, NEVER auto-continuing any queued chapters!
+   */
+  playOneShotPreview = (rawTrack: AudioTrack): void => {
+    const sentences = rawTrack.sentences?.length
+      ? rawTrack.sentences
+      : splitTextIntoReadableSentences(rawTrack.text)
+    if (sentences.length === 0 && !rawTrack.directAudioUrl) {
+      this.showToast('暂无可试听的文本')
+      return
+    }
+    const oneShotTrack: AudioTrack = {
+      ...rawTrack,
+      sentences: sentences.length > 0 ? sentences : [rawTrack.text.trim() || rawTrack.title],
+      ephemeral: true,
+    }
+
+    if (oneShotTrack.directAudioUrl && typeof Audio !== 'undefined') {
+      this.stopActiveAudioOutput()
+      const token = ++this.playbackToken
+      this.emit({
+        isPlaying: true,
+        isLoadingAudio: false,
+        activeSpokenSentence: oneShotTrack.sentences?.[0] ?? oneShotTrack.text,
+      })
+      try {
+        const audio = new Audio(oneShotTrack.directAudioUrl)
+        this.htmlAudio = audio
+        audio.onended = () => {
+          if (token === this.playbackToken) {
+            this.emit({ isPlaying: false, isLoadingAudio: false, activeSpokenSentence: null })
+          }
+        }
+        audio.onerror = () => {
+          if (token === this.playbackToken) {
+            void this.playSentenceAt({ ...oneShotTrack, directAudioUrl: undefined }, 0)
+          }
+        }
+        void audio.play().catch(() => {
+          if (token === this.playbackToken) {
+            void this.playSentenceAt({ ...oneShotTrack, directAudioUrl: undefined }, 0)
+          }
+        })
+        return
+      } catch {
+        // fall through to TTS synthesis
+      }
+    }
+
+    this.emit({
+      isPlaying: true,
+      ttsFallbackActive: false,
+      activeSpokenSentence: oneShotTrack.sentences?.[0] ?? null,
+    })
+    void this.playSentenceAt(oneShotTrack, 0)
+  }
+
+  playTrackNow = (rawTrack: AudioTrack, revealMini = true): void => {
+    if (rawTrack.ephemeral) {
+      this.playOneShotPreview(rawTrack)
+      return
+    }
     const sentences = rawTrack.sentences?.length
       ? rawTrack.sentences
       : splitTextIntoReadableSentences(rawTrack.text)
@@ -1303,7 +1884,7 @@ export class ReadingSpaceUiStore {
     }
 
     const shouldRevealMiniAudio =
-      this.state.activeSpace !== 'audio' && this.state.activeSpace !== 'settings'
+      revealMini && this.state.activeSpace !== 'audio' && this.state.activeSpace !== 'settings'
     this.emit({
       audioQueue: nextQueue,
       currentTrackIndex: nextIdx,
@@ -1400,6 +1981,40 @@ export class ReadingSpaceUiStore {
     void this.playSentenceAt(track, 0)
   }
 
+  reorderAudioQueue = (fromId: string, toId: string): void => {
+    const { audioQueue, currentTrackIndex } = this.state
+    const from = audioQueue.findIndex((track) => track.id === fromId)
+    const to = audioQueue.findIndex((track) => track.id === toId)
+    const next = moveListItem(audioQueue, from, to)
+    if (next === audioQueue) return
+    const currentTrack = audioQueue[currentTrackIndex]
+    this.emit({
+      audioQueue: next,
+      currentTrackIndex: currentTrack ? next.indexOf(currentTrack) : 0,
+    })
+  }
+
+  removeAudioTrack = (id: string): void => {
+    const { audioQueue, currentTrackIndex } = this.state
+    const index = audioQueue.findIndex((track) => track.id === id)
+    if (index < 0) return
+    const nextQueue = audioQueue.filter((track) => track.id !== id)
+    if (index !== currentTrackIndex) {
+      this.emit({ audioQueue: nextQueue, currentTrackIndex: currentTrackIndex - Number(index < currentTrackIndex) })
+      return
+    }
+    this.stopActiveAudioOutput()
+    this.emit({
+      audioQueue: nextQueue,
+      currentTrackIndex: Math.max(0, Math.min(index, nextQueue.length - 1)),
+      currentSentenceIndex: 0,
+      isPlaying: false,
+      isLoadingAudio: false,
+      ttsFallbackActive: false,
+      activeSpokenSentence: null,
+    })
+  }
+
   clearAudioQueue = (): void => {
     this.stopActiveAudioOutput()
     this.emit({
@@ -1489,12 +2104,14 @@ export class ReadingSpaceUiStore {
     const sentences = track.sentences ?? splitTextIntoReadableSentences(track.text)
 
     if (index >= sentences.length) {
-      const nextTrackIdx = this.state.currentTrackIndex + 1
-      if (nextTrackIdx < this.state.audioQueue.length) {
-        this.selectQueueIndex(nextTrackIdx)
-      } else {
-        this.emit({ isPlaying: false, isLoadingAudio: false, activeSpokenSentence: null })
+      if (!track.ephemeral && this.state.audioQueueAutoContinue) {
+        const nextTrackIdx = this.state.currentTrackIndex + 1
+        if (nextTrackIdx < this.state.audioQueue.length) {
+          this.selectQueueIndex(nextTrackIdx)
+          return
+        }
       }
+      this.emit({ isPlaying: false, isLoadingAudio: false, activeSpokenSentence: null })
       return
     }
 

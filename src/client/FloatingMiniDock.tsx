@@ -5,13 +5,15 @@ import type {
   EpubBookSummary,
   LookupMarkRecord,
   MindMapDoc,
+  MiniDockChatCorner,
   MiniDockPanelId,
   OptimizedHighlight,
   SpaceId,
   SynapsePromptItem,
 } from '../core/types.ts'
 import { rsApi } from './api.ts'
-import { RsIcon, type RsIconName } from './icons.tsx'
+import { RsBtnLabel, RsIcon, type RsIconName } from './icons.tsx'
+import { resizeMiniPanel, type MiniPanelLayout, type MiniPanelResizeEdge } from './mini-panel-geometry.ts'
 import { MindMapCanvas } from './mind/MindMapCanvas.tsx'
 import { EpubReaderEngine } from './reader/EpubReaderEngine.tsx'
 import { MarkdownReaderEngine } from './reader/MarkdownReaderEngine.tsx'
@@ -19,6 +21,13 @@ import { PdfReaderEngine } from './reader/PdfReaderEngine.tsx'
 import { QuickQueryPanelBody } from './reader/QuickQueryFloatingWindow.tsx'
 import { SynapsePromptBoard } from './spaces/HighlightAndSynapseViews.tsx'
 import type { ReadingSpaceUiStore } from './state.ts'
+
+const MINI_PANEL_EDGES = [
+  ['left', '左侧'],
+  ['right', '右侧'],
+  ['bottom-left', '左下角'],
+  ['bottom-right', '右下角'],
+] as const
 
 const MINI_PANEL_META: Record<
   MiniDockPanelId,
@@ -265,11 +274,17 @@ function MiniMindBody({
             className="rs-btn rs-btn-pill"
             disabled={generating}
             onClick={() => void handleAutoGenFromReader()}
+            aria-label="自动生成导图"
             title="根据当前阅读文章自动提炼结构导图"
             style={{ padding: '4px 8px', fontSize: 11 }}
           >
-            <RsIcon name="sparkles" mode={ui.iconStyle} size={11.5} />
-            <span>{generating ? '生成中…' : '自动生成'}</span>
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="wand"
+              label={generating ? '生成中…' : '自动生成'}
+              size={11.5}
+            />
           </button>
         )}
       </div>
@@ -437,37 +452,47 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               disabled={ui.currentTrackIndex <= 0}
               onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex - 1)}
               style={{ padding: '4px 6px', fontSize: 10.5 }}
+              aria-label="上一章"
               title="上一章 / 上一曲"
             >
-              上章
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label="上章" size={11} />
             </button>
           )}
           <button
             type="button"
             className="rs-btn rs-btn-pill"
             onClick={() => uiStore.stepSentence(-1)}
-            style={{ padding: '4px 7px' }}
+            style={{ padding: '4px 7px', fontSize: 11 }}
+            aria-label="上一句"
             title="上一句"
           >
-            <RsIcon name="skipBack" mode={ui.iconStyle} size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipBack" label="上句" size={12} />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-primary"
             onClick={uiStore.togglePlayPause}
+            aria-label={ui.isPlaying ? '暂停' : '播放'}
+            title={ui.isPlaying ? '暂停' : '播放'}
             style={{ padding: '5px 11px', fontSize: 11.5 }}
           >
-            <RsIcon name={ui.isPlaying ? 'pause' : 'play'} mode={ui.iconStyle} size={12} />
-            <span>{ui.isPlaying ? '暂停' : '播放'}</span>
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon={ui.isPlaying ? 'pause' : 'play'}
+              label={ui.isPlaying ? '暂停' : '播放'}
+              size={12}
+            />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-pill"
             onClick={() => uiStore.stepSentence(1)}
-            style={{ padding: '4px 7px' }}
+            style={{ padding: '4px 7px', fontSize: 11 }}
+            aria-label="下一句"
             title="下一句"
           >
-            <RsIcon name="skipForward" mode={ui.iconStyle} size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipForward" label="下句" size={12} />
           </button>
           {ui.audioQueue.length > 1 && (
             <button
@@ -476,9 +501,17 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               disabled={ui.currentTrackIndex + 1 >= ui.audioQueue.length}
               onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex + 1)}
               style={{ padding: '4px 6px', fontSize: 10.5 }}
+              aria-label="下一章"
               title="下一章 / 下一曲"
             >
-              下章
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="chevronRight"
+                label="下章"
+                size={11}
+                iconPosition="right"
+              />
             </button>
           )}
         </div>
@@ -490,10 +523,12 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               type="button"
               className="rs-segmented-item rs-num"
               data-active={ui.speechRate === r ? 'true' : 'false'}
+              aria-label={`倍速 ${r}x`}
+              title={`切换朗读倍速为 ${r}x`}
               onClick={() => uiStore.setSpeechRate(r)}
               style={{ padding: '2px 5px', fontSize: 10.5 }}
             >
-              {r}x
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gauge" label={`${r}x`} size={10} />
             </button>
           ))}
         </div>
@@ -513,6 +548,301 @@ export interface FloatingMiniDockProps {
   ) => void
 }
 
+/**
+ * Embedded Topbar Tray for `ReadingSpaceWorkbench` (#16):
+ * Absorbs open mini-window capsules cleanly into the workbench topbar so they NEVER collide with or cover the space navigation bar!
+ */
+export function WorkbenchMiniDockTray({
+  uiStore,
+  compact,
+}: {
+  uiStore: ReadingSpaceUiStore
+  compact?: boolean
+}) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [trayMenuOpen, setTrayMenuOpen] = useState(false)
+  const trayRef = useRef<HTMLDivElement | null>(null)
+
+  const visibleIds = ui.miniDockOrder.filter((id) => {
+    const slot = ui.miniPanels[id]
+    if (!slot?.open) return false
+    if (MINI_PANEL_META[id].matchingSpace === ui.activeSpace) return false
+    return true
+  })
+
+  useEffect(() => {
+    if (!trayMenuOpen || typeof document === 'undefined') return
+    const onDown = (e: MouseEvent) => {
+      if (trayRef.current && !trayRef.current.contains(e.target as Node)) {
+        setTrayMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [trayMenuOpen])
+
+  if (visibleIds.length === 0) return null
+
+  const collapseIntoDropdown = Boolean(compact) || visibleIds.length > 2
+  const trayStyle = {
+    flexShrink: 0,
+    marginLeft: 2,
+    paddingLeft: 7,
+    borderLeft: '1px solid var(--rs-border-strong)',
+  }
+
+  if (collapseIntoDropdown) {
+    return (
+      <div ref={trayRef} className="rs-window-no-drag" style={{ ...trayStyle, position: 'relative' }}>
+        <button
+          type="button"
+          className="rs-btn rs-btn-secondary"
+          aria-label={`迷你浮窗托盘 (${visibleIds.length})`}
+          title="展开或管理已开启的迷你浮窗"
+          onClick={() => setTrayMenuOpen((v) => !v)}
+          style={{ padding: compact ? '5px 7px' : '6px 9px', fontSize: 12 }}
+        >
+          <RsBtnLabel
+            mode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            icon="layout"
+            label={`浮窗 (${visibleIds.length})`}
+            size={13}
+          />
+        </button>
+
+        {trayMenuOpen && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 'calc(100% + 6px)',
+              left: 7,
+              width: 'min(215px, calc(100vw - 24px))',
+              padding: 8,
+              borderRadius: 'var(--rs-radius-card)',
+              background: 'var(--rs-surface)',
+              border: '1px solid var(--rs-border-strong)',
+              boxShadow: 'var(--rs-shadow-pop)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              zIndex: 130,
+            }}
+          >
+            <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', padding: '2px 4px', fontWeight: 600 }}>
+              运行中的迷你浮窗
+            </div>
+            {visibleIds.map((id) => {
+              const slot = ui.miniPanels[id]
+              const meta = MINI_PANEL_META[id]
+              return (
+                <div
+                  key={id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '5px 7px',
+                    borderRadius: 7,
+                    background: slot.collapsed ? 'var(--rs-surface-subtle)' : 'var(--rs-accent-soft)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label={slot.collapsed ? `展开${meta.shortTitle}` : `折叠${meta.shortTitle}`}
+                    title={slot.collapsed ? '点击展开浮窗' : '点击折叠收起'}
+                    onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--rs-ink-1)',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon={meta.icon} label={meta.shortTitle} size={12.5} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label={`关闭${meta.shortTitle}`}
+                    title="关闭此浮窗"
+                    onClick={() => uiStore.closeMiniPanel(id)}
+                    style={{ padding: '2px 5px', fontSize: 11 }}
+                  >
+                    <RsIcon name="close" mode={ui.iconStyle} size={11} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="rs-window-no-drag" style={{ ...trayStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+      {visibleIds.map((id) => {
+        const slot = ui.miniPanels[id]
+        const meta = MINI_PANEL_META[id]
+        return (
+          <div
+            key={id}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+            }}
+          >
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              aria-label={slot.collapsed ? `展开${meta.shortTitle}浮窗` : `折叠${meta.shortTitle}浮窗`}
+              title={slot.collapsed ? `展开「${meta.shortTitle}」浮窗` : `折叠「${meta.shortTitle}」到顶栏托盘`}
+              onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
+              style={{ paddingInline: 8, borderColor: slot.collapsed ? undefined : 'var(--rs-accent)' }}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={meta.icon} label={meta.shortTitle} size={12} />
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-ghost"
+              aria-label={`关闭${meta.shortTitle}浮窗`}
+              title="关闭此浮窗"
+              onClick={() => uiStore.closeMiniPanel(id)}
+              style={{ paddingInline: 4 }}
+            >
+              <RsIcon name="close" mode={ui.iconStyle} size={11} />
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * Standalone Draggable Mini Pomodoro Clock (`#13` Item 2):
+ * Can be pinned onto the screen from either Home or the DSH Chat `RS 快捷台` popover!
+ */
+export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
+
+  useEffect(() => {
+    if (!ui.floatingPomodoroOpen || typeof window === 'undefined') return
+    const onMove = (e: MouseEvent) => {
+      if (!dragRef.current) return
+      setPos({
+        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+      })
+    }
+    const onUp = () => {
+      dragRef.current = null
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [ui.floatingPomodoroOpen])
+
+  if (!ui.floatingPomodoroOpen) return null
+
+  const pom = ui.pomodoro
+  const mm = String(Math.floor(Math.max(0, pom.secondsLeft) / 60)).padStart(2, '0')
+  const ss = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
+  const phaseLabel = pom.phase === 'focus' ? '专注' : pom.phase === 'shortBreak' ? '小憩' : '长休'
+
+  return (
+    <div
+      data-rs-ignore-anchor="true"
+      onMouseDown={(e) => {
+        if ((e.target as HTMLElement).closest('button')) return
+        dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y }
+      }}
+      style={{
+        position: 'fixed',
+        right: 22,
+        bottom: 72,
+        transform: `translate(${pos.x}px, ${pos.y}px)`,
+        zIndex: 10320,
+        padding: '10px 13px',
+        borderRadius: 14,
+        background: 'var(--rs-surface, #1c1b20)',
+        color: 'var(--rs-ink-1, #f5f5f4)',
+        border: '1.5px solid var(--rs-accent, #2563eb)',
+        boxShadow: '0 14px 36px rgba(0, 0, 0, 0.24)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        cursor: 'grab',
+        userSelect: 'none',
+        WebkitAppRegion: 'no-drag',
+      } as React.CSSProperties}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3, #9ca3af)', fontWeight: 600 }}>
+          番茄时钟 · {phaseLabel}
+        </span>
+        <span className="rs-num" style={{ fontSize: 19, fontWeight: 700, letterSpacing: '0.02em' }}>
+          {mm}:{ss}
+        </span>
+      </div>
+
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <button
+          type="button"
+          className="rs-btn rs-btn-primary"
+          aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+          title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+          onClick={uiStore.togglePomodoroRunning}
+          style={{ padding: '4px 9px', fontSize: 11.5 }}
+        >
+          <RsBtnLabel
+            mode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            icon={pom.running ? 'pause' : 'play'}
+            label={pom.running ? '暂停' : '开始'}
+            size={11.5}
+          />
+        </button>
+        <button
+          type="button"
+          className="rs-btn rs-btn-ghost"
+          aria-label="重置番茄时钟"
+          title="重置当前阶段倒计时"
+          onClick={uiStore.resetPomodoro}
+          style={{ padding: '4px 6px', fontSize: 11 }}
+        >
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="重置" size={11.5} />
+        </button>
+        <button
+          type="button"
+          className="rs-btn rs-btn-ghost"
+          aria-label="关闭悬浮番茄小钟"
+          title="收起悬浮小钟（后台继续计时）"
+          onClick={() => uiStore.setFloatingPomodoroOpen(false)}
+          style={{ padding: '4px 6px', fontSize: 11 }}
+        >
+          <RsIcon name="close" mode={ui.iconStyle} size={12} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function FloatingMiniDock({
   uiStore,
   insideWorkbench,
@@ -521,8 +851,7 @@ export function FloatingMiniDock({
   onInsertToComposer,
 }: FloatingMiniDockProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
-  const [dragOffsets, setDragOffsets] = useState<Partial<Record<MiniDockPanelId, { x: number; y: number }>>>({})
-  const [panelSizes, setPanelSizes] = useState<Partial<Record<MiniDockPanelId, { w: number; h: number }>>>({})
+  const [draft, setDraft] = useState<{ id: MiniDockPanelId; layout: MiniPanelLayout } | null>(null)
   const [chatSafeTop, setChatSafeTop] = useState<number>(62)
   const dragRef = useRef<{
     id: MiniDockPanelId
@@ -530,37 +859,28 @@ export function FloatingMiniDock({
     startY: number
     origX: number
     origY: number
+    next?: MiniPanelLayout
   } | null>(null)
   const resizeRef = useRef<{
-    id: MiniDockPanelId
+    pointerId: number
     startX: number
     startY: number
-    origW: number
-    origH: number
+    resize: (dx: number, dy: number) => MiniPanelLayout
+    next?: MiniPanelLayout
   } | null>(null)
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (resizeRef.current) {
-        const { id, startX, startY, origW, origH } = resizeRef.current
-        const nextW = Math.max(300, Math.min(860, origW + (e.clientX - startX)))
-        const nextH = Math.max(210, Math.min(780, origH + (e.clientY - startY)))
-        setPanelSizes((prev) => ({
-          ...prev,
-          [id]: { w: nextW, h: nextH },
-        }))
-        return
-      }
       if (!dragRef.current) return
       const { id, startX, startY, origX, origY } = dragRef.current
-      setDragOffsets((prev) => ({
-        ...prev,
-        [id]: { x: origX + (e.clientX - startX), y: origY + (e.clientY - startY) },
-      }))
+      const nextPos = { x: origX + (e.clientX - startX), y: origY + (e.clientY - startY) }
+      dragRef.current.next = nextPos
+      setDraft({ id, layout: { ...uiStore.getSnapshot().miniPanelPositions[id], ...nextPos } })
     }
     const onUp = () => {
+      if (dragRef.current?.next) uiStore.setMiniPanelPosition(dragRef.current.id, dragRef.current.next)
+      if (dragRef.current) setDraft(null)
       dragRef.current = null
-      resizeRef.current = null
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('mousemove', onMove)
@@ -571,7 +891,24 @@ export function FloatingMiniDock({
       }
     }
     return undefined
-  }, [])
+  }, [uiStore])
+
+  const createResize = (handle: HTMLElement, edge: MiniPanelResizeEdge, layout: MiniPanelLayout) => {
+    const frame = handle.parentElement!
+    const rect = frame.getBoundingClientRect()
+    const clip = insideWorkbench ? frame.closest('[data-rs-workbench]')?.getBoundingClientRect() : undefined
+    const bounds = {
+      left: Math.max(0, clip?.left ?? 0) + 4,
+      right: Math.min(window.innerWidth, clip?.right ?? window.innerWidth) - 4,
+      top: Math.max(0, clip?.top ?? 0),
+      bottom: Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight) - 4,
+    }
+    const slotHeight = layout.slotHeight ?? frame.parentElement?.getBoundingClientRect().height ?? rect.height
+    return (dx: number, dy: number): MiniPanelLayout => {
+      const next = resizeMiniPanel(rect, bounds, edge, dx, dy)
+      return { x: layout.x + next.dx, y: layout.y, width: next.width, height: next.height, slotHeight }
+    }
+  }
 
   useEffect(() => {
     if (insideWorkbench || typeof document === 'undefined' || typeof window === 'undefined') return
@@ -601,138 +938,187 @@ export function FloatingMiniDock({
   if (visibleIds.length === 0) return null
 
   const expandedIds = visibleIds.filter((id) => !ui.miniPanels[id].collapsed)
+  // Inside workbench, collapsed capsules live inside `WorkbenchMiniDockTray` in the topbar, so if nothing is expanded we render nothing here!
+  if (insideWorkbench && expandedIds.length === 0) return null
+
   const noDragRegionStyle = { WebkitAppRegion: 'no-drag' } as React.CSSProperties
+  const chatCorner: MiniDockChatCorner = ui.miniDockChatCorner ?? 'bottom-right'
+  const isBottomCorner = !insideWorkbench && (chatCorner === 'bottom-right' || chatCorner === 'bottom-left')
+  const isLeftCorner = !insideWorkbench && (chatCorner === 'bottom-left' || chatCorner === 'top-left')
+
+  const cycleCorner = () => {
+    const order: MiniDockChatCorner[] = ['bottom-right', 'top-right', 'bottom-left', 'top-left']
+    const next = order[(order.indexOf(chatCorner) + 1) % order.length]
+    uiStore.setMiniDockChatCorner(next, true)
+    const labelMap: Record<MiniDockChatCorner, string> = {
+      'bottom-right': '右下角',
+      'top-right': '右上角',
+      'bottom-left': '左下角',
+      'top-left': '左上角',
+    }
+    uiStore.showToast(`迷你浮窗停靠位置已切换至：${labelMap[next]}`)
+  }
 
   return (
     <div
       data-rs-ignore-anchor="true"
       style={{
         position: insideWorkbench ? 'absolute' : 'fixed',
-        top: insideWorkbench ? 54 : chatSafeTop,
-        right: 16,
-        left: 16,
+        top: insideWorkbench ? 56 : isBottomCorner ? undefined : chatSafeTop,
+        bottom: isBottomCorner ? 18 : undefined,
+        right: isLeftCorner ? undefined : 16,
+        left: isLeftCorner ? 16 : insideWorkbench ? 16 : undefined,
         zIndex: insideWorkbench ? 85 : 10250,
         pointerEvents: 'none',
+        maxWidth: 'calc(100vw - 32px)',
         display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'flex-end',
+        flexDirection: isBottomCorner ? 'column-reverse' : 'column',
+        alignItems: isLeftCorner ? 'flex-start' : 'flex-end',
         gap: 8,
       }}
     >
-      {/* Top-Row Horizontal Capsule Bar (Explicit `no-drag` so Electron titlebar drag region never swallows clicks!) */}
-      <div
-        style={{
-          ...noDragRegionStyle,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'flex-end',
-          flexWrap: 'wrap',
-          gap: 7,
-          pointerEvents: 'auto',
-        }}
-      >
-        {visibleIds.map((id) => {
-          const slot = ui.miniPanels[id]
-          const meta = MINI_PANEL_META[id]
-          const badge =
-            id === 'synapse' && ui.synapseStagingBadge > 0
-              ? ui.synapseStagingBadge
-              : id === 'audio' && ui.isPlaying
-                ? '播报中'
-                : null
+      {/* Dock Capsules ONLY on standalone DSH Chat page (insideWorkbench uses topbar `WorkbenchMiniDockTray`!) */}
+      {!insideWorkbench && (
+        <div
+          style={{
+            ...noDragRegionStyle,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: isLeftCorner ? 'flex-start' : 'flex-end',
+            flexWrap: 'wrap',
+            gap: 6,
+            pointerEvents: 'auto',
+          }}
+        >
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
+            aria-label="切换迷你浮窗停靠角"
+            title="点击切换迷你浮窗停靠角（右下 / 右上 / 左下 / 左上）"
+            onClick={cycleCorner}
+            style={{
+              ...noDragRegionStyle,
+              height: 30,
+              padding: '0 8px',
+              background: 'var(--rs-surface)',
+              border: '1px solid var(--rs-border-strong)',
+              boxShadow: 'var(--rs-shadow-card)',
+              fontSize: 11,
+            }}
+          >
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label="停靠角" size={11.5} />
+          </button>
 
-          return (
-            <div
-              key={id}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
-              style={{
-                ...noDragRegionStyle,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                height: 32,
-                padding: '0 6px 0 4px',
-                borderRadius: 999,
-                background: 'var(--rs-surface)',
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-                border: slot.collapsed
-                  ? '1px solid var(--rs-border-strong)'
-                  : '1.5px solid var(--rs-accent)',
-                boxShadow: 'var(--rs-shadow-card)',
-                fontSize: 12,
-                cursor: 'pointer',
-                pointerEvents: 'auto',
-              }}
-            >
-              <button
-                type="button"
+          {visibleIds.map((id) => {
+            const slot = ui.miniPanels[id]
+            const meta = MINI_PANEL_META[id]
+            const badge =
+              id === 'synapse' && ui.synapseStagingBadge > 0
+                ? ui.synapseStagingBadge
+                : id === 'audio' && ui.isPlaying
+                  ? '播报中'
+                  : null
+
+            return (
+              <div
+                key={id}
                 onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  uiStore.toggleMiniPanelCollapsed(id)
-                }}
+                onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
                 style={{
                   ...noDragRegionStyle,
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 6,
-                  height: '100%',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--rs-ink-1)',
-                  fontWeight: 600,
+                  gap: 4,
+                  height: 32,
+                  padding: '0 6px 0 4px',
+                  borderRadius: 999,
+                  background: 'var(--rs-surface)',
+                  backdropFilter: 'blur(16px)',
+                  WebkitBackdropFilter: 'blur(16px)',
+                  border: slot.collapsed
+                    ? '1px solid var(--rs-border-strong)'
+                    : '1.5px solid var(--rs-accent)',
+                  boxShadow: 'var(--rs-shadow-card)',
                   fontSize: 12,
                   cursor: 'pointer',
-                  padding: '0 6px',
-                  borderRadius: 999,
-                  fontFamily: 'inherit',
                   pointerEvents: 'auto',
                 }}
-                title={slot.collapsed ? '点击展开小浮窗' : '点击折叠为顶排胶囊'}
               >
-                <RsIcon name={meta.icon} mode={ui.iconStyle} size={13} />
-                <span>{meta.shortTitle}</span>
-                {badge !== null && (
-                  <span
-                    className="rs-num"
-                    style={{
-                      padding: '1px 6px',
-                      borderRadius: 999,
-                      fontSize: 10,
-                      background: 'var(--rs-accent-soft)',
-                      color: 'var(--rs-accent)',
-                    }}
-                  >
-                    {badge}
-                  </span>
-                )}
-                <RsIcon
-                  name={slot.collapsed ? 'chevronDown' : 'minus'}
-                  mode={ui.iconStyle}
-                  size={11.5}
-                  style={{ color: 'var(--rs-ink-3)' }}
-                />
-              </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    uiStore.toggleMiniPanelCollapsed(id)
+                  }}
+                  style={{
+                    ...noDragRegionStyle,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    height: '100%',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--rs-ink-1)',
+                    fontWeight: 600,
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: '0 6px',
+                    borderRadius: 999,
+                    fontFamily: 'inherit',
+                    pointerEvents: 'auto',
+                  }}
+                  aria-label={meta.shortTitle}
+                  title={slot.collapsed ? `展开「${meta.shortTitle}」小浮窗` : `折叠「${meta.shortTitle}」为胶囊`}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon={meta.icon}
+                    label={meta.shortTitle}
+                    size={13}
+                  />
+                  {badge !== null && ui.buttonDisplayMode !== 'icon' && (
+                    <span
+                      className="rs-num"
+                      style={{
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        fontSize: 10,
+                        background: 'var(--rs-accent-soft)',
+                        color: 'var(--rs-accent)',
+                      }}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                  <RsIcon
+                    name={slot.collapsed ? 'chevronUp' : 'minus'}
+                    mode={ui.iconStyle}
+                    size={11.5}
+                    style={{ color: 'var(--rs-ink-3)' }}
+                  />
+                </button>
 
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  uiStore.closeMiniPanel(id)
-                }}
-                title="关闭小浮窗"
-                style={{ ...noDragRegionStyle, padding: '3px 5px', borderRadius: 999, cursor: 'pointer' }}
-              >
-                <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
-              </button>
-            </div>
-          )
-        })}
-      </div>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    uiStore.closeMiniPanel(id)
+                  }}
+                  aria-label={`关闭${meta.shortTitle}小浮窗`}
+                  title="关闭小浮窗"
+                  style={{ ...noDragRegionStyle, padding: '3px 5px', borderRadius: 999, cursor: 'pointer', fontSize: 11 }}
+                >
+                  <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {/* Side-by-Side / Draggable & Resizable Expanded Mini-Window Cards */}
       {expandedIds.length > 0 && (
@@ -749,22 +1135,30 @@ export function FloatingMiniDock({
           {expandedIds.map((id) => {
             const slot = ui.miniPanels[id]
             const meta = MINI_PANEL_META[id]
-            const offset = dragOffsets[id] ?? { x: 0, y: 0 }
-            const customSize = panelSizes[id]
-            const effectiveW = customSize?.w ?? meta.defaultWidth
-            const effectiveH = customSize?.h ?? meta.defaultHeight
+            const layout = (draft?.id === id ? draft.layout : ui.miniPanelPositions[id]) ?? { x: 0, y: 0 }
             const canSwapRole = Boolean(meta.matchingSpace)
 
             return (
+              <div key={id} style={{
+                flex: 'none',
+                width: `min(${meta.defaultWidth}px, 100%)`,
+                height: layout.slotHeight,
+                maxWidth: '100%',
+                position: 'relative',
+                zIndex: draft?.id === id ? 20 : undefined,
+              }}>
               <section
-                key={id}
+                className="rs-mini-panel-card"
+                data-rs-mini-panel={id}
+                aria-label={meta.title}
                 style={{
                   ...noDragRegionStyle,
                   position: 'relative',
-                  width: `min(${effectiveW}px, calc(100vw - 36px))`,
-                  height: id === 'audio' && !customSize ? undefined : effectiveH,
+                  boxSizing: 'border-box',
+                  width: layout.width ? `min(${layout.width}px, calc(100vw - 16px))` : '100%',
+                  height: layout.height ?? (id === 'audio' ? undefined : meta.defaultHeight),
                   maxHeight: 'calc(100vh - 120px)',
-                  transform: `translate(${offset.x}px, ${offset.y}px)`,
+                  transform: `translate(${layout.x}px, ${layout.y}px)`,
                   pointerEvents: 'auto',
                   display: 'flex',
                   flexDirection: 'column',
@@ -776,14 +1170,15 @@ export function FloatingMiniDock({
                 }}
               >
                 <header
+                  className="rs-mini-panel-header"
                   onMouseDown={(e) => {
-                    if ((e.target as HTMLElement).closest('button, select, input')) return
+                    if (e.button !== 0 || (e.target as HTMLElement).closest('button, select, input')) return
                     dragRef.current = {
                       id,
                       startX: e.clientX,
                       startY: e.clientY,
-                      origX: offset.x,
-                      origY: offset.y,
+                      origX: layout.x,
+                      origY: layout.y,
                     }
                   }}
                   style={{
@@ -800,9 +1195,9 @@ export function FloatingMiniDock({
                     flexShrink: 0,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontWeight: 600, fontSize: 12.5 }}>
                     <RsIcon name={meta.icon} mode={ui.iconStyle} size={13.5} />
-                    <span>{meta.title}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta.title}</span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -818,6 +1213,7 @@ export function FloatingMiniDock({
                             onPromoteToFullWorkspace(meta.matchingSpace)
                           }
                         }}
+                        aria-label="设为主视图"
                         title={
                           insideWorkbench
                             ? '主辅界面互换：将此浮窗设为主视图，原主视图退为顶排小浮窗'
@@ -825,8 +1221,13 @@ export function FloatingMiniDock({
                         }
                         style={{ padding: '3px 8px', fontSize: 11 }}
                       >
-                        <RsIcon name="swap" mode={ui.iconStyle} size={11.5} />
-                        <span>设为主视图</span>
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="swap"
+                          label="设为主视图"
+                          size={11.5}
+                        />
                       </button>
                     )}
 
@@ -836,13 +1237,21 @@ export function FloatingMiniDock({
                         className="rs-btn rs-btn-ghost"
                         data-active={slot.pinned ? 'true' : 'false'}
                         onClick={() => uiStore.toggleMiniPanelPinned('query')}
+                        aria-label={slot.pinned ? '取消钉住速查窗' : '钉住速查窗'}
                         title={slot.pinned ? '已钉住：划选新词将自动刷新查询' : '钉住速查窗：实现点到哪查到哪'}
                         style={{
                           padding: '3px 6px',
+                          fontSize: 11,
                           color: slot.pinned ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
                         }}
                       >
-                        <RsIcon name="pin" mode={ui.iconStyle} size={12} />
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="pin"
+                          label={slot.pinned ? '已钉住' : '钉住'}
+                          size={12}
+                        />
                       </button>
                     )}
 
@@ -850,18 +1259,20 @@ export function FloatingMiniDock({
                       type="button"
                       className="rs-btn rs-btn-ghost"
                       onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
+                      aria-label="折叠浮窗"
                       title="折叠回顶排胶囊"
-                      style={{ padding: '3px 6px' }}
+                      style={{ padding: '3px 6px', fontSize: 11 }}
                     >
-                      <RsIcon name="minus" mode={ui.iconStyle} size={12.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="minus" label="折叠" size={12.5} />
                     </button>
 
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
                       onClick={() => uiStore.closeMiniPanel(id)}
+                      aria-label="关闭小浮窗"
                       title="关闭小浮窗"
-                      style={{ padding: '3px 6px' }}
+                      style={{ padding: '3px 6px', fontSize: 11 }}
                     >
                       <RsIcon name="close" mode={ui.iconStyle} size={12.5} />
                     </button>
@@ -894,40 +1305,54 @@ export function FloatingMiniDock({
                   {id === 'audio' && <MiniAudioBody uiStore={uiStore} />}
                 </div>
 
-                {/* Bottom-Right Corner Resize Grip */}
-                <div
-                  title="拖拽缩放浮窗大小"
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    resizeRef.current = {
-                      id,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      origW: effectiveW,
-                      origH: effectiveH,
-                    }
-                  }}
-                  style={{
-                    position: 'absolute',
-                    right: 0,
-                    bottom: 0,
-                    width: 15,
-                    height: 15,
-                    cursor: 'nwse-resize',
-                    zIndex: 10,
-                    display: 'flex',
-                    alignItems: 'flex-end',
-                    justifyContent: 'flex-end',
-                    padding: 3,
-                    opacity: 0.45,
-                  }}
-                >
-                  <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <path d="M9 1L1 9M9 5L5 9" />
-                  </svg>
-                </div>
+                {MINI_PANEL_EDGES.map(([edge, description]) => (
+                  <button key={edge} type="button" className="rs-mini-resize"
+                    data-edge={edge}
+                    aria-label={`从${description}调整${meta.title}大小`}
+                    title={`拖动${description}调整大小，也可用方向键`}
+                    onPointerDown={(event) => {
+                      if (event.button !== 0 || resizeRef.current) return
+                      event.stopPropagation()
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                      resizeRef.current = {
+                        pointerId: event.pointerId,
+                        startX: event.clientX,
+                        startY: event.clientY,
+                        resize: createResize(event.currentTarget, edge, layout),
+                      }
+                    }}
+                    onPointerMove={(event) => {
+                      const gesture = resizeRef.current
+                      if (!gesture || gesture.pointerId !== event.pointerId) return
+                      gesture.next = gesture.resize(event.clientX - gesture.startX, event.clientY - gesture.startY)
+                      setDraft({ id, layout: gesture.next })
+                    }}
+                    onPointerUp={(event) => {
+                      const gesture = resizeRef.current
+                      if (!gesture || gesture.pointerId !== event.pointerId) return
+                      if (gesture.next) uiStore.setMiniPanelPosition(id, gesture.next)
+                      resizeRef.current = null
+                      setDraft(null)
+                    }}
+                    onLostPointerCapture={(event) => {
+                      if (resizeRef.current?.pointerId !== event.pointerId) return
+                      resizeRef.current = null
+                      setDraft(null)
+                    }}
+                    onKeyDown={(event) => {
+                      const dx = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0
+                      const dy = edge.startsWith('bottom-')
+                        ? event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0
+                        : 0
+                      if (!dx && !dy) return
+                      event.preventDefault()
+                      event.stopPropagation()
+                      uiStore.setMiniPanelPosition(id, createResize(event.currentTarget, edge, layout)(dx, dy))
+                    }}
+                  />
+                ))}
               </section>
+              </div>
             )
           })}
         </div>

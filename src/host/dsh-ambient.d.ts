@@ -1,6 +1,7 @@
 declare module '@deepseek-ai/dsh-tools' {
   export interface ToolRunContext {
     readonly callId: string
+    readonly rootCallId?: string
     readonly name: string
     readonly arguments: unknown
     readonly signal: AbortSignal
@@ -21,7 +22,7 @@ declare module '@deepseek-ai/dsh-tools' {
       render: (args: TArgs, value: TOut) => Array<{ type: 'text'; text: string }>
     }
     execute: (args: TArgs, exec: ToolRunContext) => Promise<TOut> | TOut
-  }): unknown
+  }): { readonly name: string; execute(args: unknown, exec: ToolRunContext): Promise<unknown> }
 }
 
 declare module '@deepseek-ai/dsh-skill' {

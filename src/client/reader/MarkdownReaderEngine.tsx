@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   AnnotationStyle,
   ArchiveItem,
@@ -10,6 +10,7 @@ import type {
   ReaderTypographyPrefs,
 } from '../../core/types.ts'
 import { resolveRawFileUrl, rsApi } from '../api.ts'
+import { RsBtnLabel } from '../icons.tsx'
 import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
 import { DEFAULT_READER_TYPOGRAPHY_PREFS, type ReadingSpaceUiStore } from '../state.ts'
 import {
@@ -76,6 +77,7 @@ export function MarkdownReaderEngine({
   onReloadOverview,
   onInsertReference,
 }: MarkdownReaderEngineProps) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scrollWrapRef = useRef<HTMLDivElement | null>(null)
   const proseRef = useRef<HTMLDivElement | null>(null)
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -328,6 +330,8 @@ export function MarkdownReaderEngine({
               key={item.id}
               type="button"
               className="rs-btn rs-btn-ghost"
+              aria-label={item.text}
+              title={item.text}
               onClick={() => {
                 const el = proseRef.current?.querySelector(`#${CSS.escape(item.id)}`)
                 el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -342,7 +346,13 @@ export function MarkdownReaderEngine({
                 textOverflow: 'ellipsis',
               }}
             >
-              {item.text}
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+                iconStyle={ui.iconStyle}
+                icon="fileText"
+                label={item.text}
+                size={11.5}
+              />
             </button>
           ))}
         </aside>
@@ -380,19 +390,36 @@ export function MarkdownReaderEngine({
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
+                aria-label="上一页"
+                title="上一页"
                 onClick={() => stepColumnPage(-1)}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                上一页
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="chevronLeft"
+                  label="上一页"
+                  size={11}
+                />
               </button>
               <span className="rs-num">第 {columnPage + 1} 屏</span>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
+                aria-label="下一页"
+                title="下一页"
                 onClick={() => stepColumnPage(1)}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                下一页
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="chevronRight"
+                  label="下一页"
+                  size={11}
+                  iconPosition="right"
+                />
               </button>
             </div>
           </div>
@@ -592,6 +619,19 @@ export function MarkdownReaderEngine({
               ? `该摘录已在脑图《${attached.mindMap.title}》中，已为你闪烁定位`
               : `已加入脑图《${attached.mindMap.title}》`,
           )
+        }}
+        onClipSelection={async (text) => {
+          const { archive: clipped } = await rsApi.createArchive({
+            title: `书摘剪藏 · 《${title.slice(0, 18)}》`,
+            author: archive?.author || title,
+            itemType: 'article',
+            content: `> 摘自《${title}》\n\n${text}`,
+            tags: ['文献剪藏'],
+          })
+          setToolbarState(null)
+          window.getSelection()?.removeAllRanges()
+          await onReloadOverview()
+          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({

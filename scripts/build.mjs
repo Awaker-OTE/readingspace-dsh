@@ -71,7 +71,7 @@ async function main() {
           resolve(specifier, context, nextResolve) {
             if (specifier.startsWith('@deepseek-ai/')) {
               return {
-                url: 'data:text/javascript,export const BUNDLED_SKILL_RANK = 50; export const defineTool = (x) => x; export default {};',
+                url: 'data:text/javascript,export const BUNDLED_SKILL_RANK = 50; export const defineTool = (x) => x; export const createUserMessage = (x) => x; export default {};',
                 shortCircuit: true,
               };
             }

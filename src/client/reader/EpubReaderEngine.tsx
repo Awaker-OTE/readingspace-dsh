@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   AnnotationStyle,
   ArchiveItem,
@@ -11,6 +11,7 @@ import type {
   ReaderTypographyPrefs,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
+import { RsBtnLabel } from '../icons.tsx'
 import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
 import { DEFAULT_READER_TYPOGRAPHY_PREFS, type ReadingSpaceUiStore } from '../state.ts'
 import {
@@ -66,6 +67,7 @@ export function EpubReaderEngine({
   onChapterPlainTextLoaded,
   onInsertReference,
 }: EpubReaderEngineProps) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [chapterIndex, setChapterIndex] = useState<number>(
     archive.lastLocation?.chapterIndex ?? 0,
   )
@@ -267,6 +269,8 @@ export function EpubReaderEngine({
           type="button"
           className="rs-btn rs-btn-ghost"
           data-active={item.chapterIndex === chapterIndex ? 'true' : 'false'}
+          aria-label={item.label}
+          title={item.label}
           onClick={() => setChapterIndex(item.chapterIndex)}
           style={{
             width: '100%',
@@ -280,7 +284,13 @@ export function EpubReaderEngine({
             textOverflow: 'ellipsis',
           }}
         >
-          {item.label}
+          <RsBtnLabel
+            mode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            icon="fileText"
+            label={item.label}
+            size={11.5}
+          />
         </button>
         {item.children && item.children.length > 0 && renderTocTree(item.children, depth + 1)}
       </div>
@@ -347,6 +357,8 @@ export function EpubReaderEngine({
                   key={ch.id}
                   type="button"
                   className="rs-btn rs-btn-ghost"
+                  aria-label={ch.title}
+                  title={ch.title}
                   onClick={() => setChapterIndex(ch.index)}
                   style={{
                     justifyContent: 'flex-start',
@@ -355,7 +367,13 @@ export function EpubReaderEngine({
                     color: ch.index === chapterIndex ? 'var(--rs-accent)' : 'var(--rs-ink-2)',
                   }}
                 >
-                  {ch.title}
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+                    iconStyle={ui.iconStyle}
+                    icon="fileText"
+                    label={ch.title}
+                    size={11.5}
+                  />
                 </button>
               ))}
         </aside>
@@ -392,10 +410,18 @@ export function EpubReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={chapterIndex <= 0}
+              aria-label="上一章"
+              title="上一章"
               onClick={() => setChapterIndex((c) => Math.max(0, c - 1))}
               style={{ padding: '3px 8px' }}
             >
-              ‹ 上一章
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="chevronLeft"
+                label="上一章"
+                size={11.5}
+              />
             </button>
             <span
               style={{
@@ -416,10 +442,19 @@ export function EpubReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={chapterIndex + 1 >= totalChapters}
+              aria-label="下一章"
+              title="下一章"
               onClick={() => setChapterIndex((c) => Math.min(totalChapters - 1, c + 1))}
               style={{ padding: '3px 8px' }}
             >
-              下一章 ›
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="chevronRight"
+                label="下一章"
+                size={11.5}
+                iconPosition="right"
+              />
             </button>
           </div>
 
@@ -429,19 +464,35 @@ export function EpubReaderEngine({
                 type="button"
                 className="rs-segmented-item"
                 data-active={pagingMode === 'scroll' ? 'true' : 'false'}
+                aria-label="纵向滚动"
+                title="纵向滚动阅读"
                 onClick={() => setPagingMode('scroll')}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                纵向滚动
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="arrowDown"
+                  label="纵向滚动"
+                  size={11}
+                />
               </button>
               <button
                 type="button"
                 className="rs-segmented-item"
                 data-active={pagingMode === 'columns' ? 'true' : 'false'}
+                aria-label="双栏翻页"
+                title="双栏翻页阅读"
                 onClick={() => setPagingMode('columns')}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                双栏翻页
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="columns"
+                  label="双栏翻页"
+                  size={11}
+                />
               </button>
             </div>
             {pagingMode === 'columns' && (
@@ -449,18 +500,35 @@ export function EpubReaderEngine({
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
+                  aria-label="上一页"
+                  title="上一页"
                   onClick={() => stepColumnPage(-1)}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
-                  上一页
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="chevronLeft"
+                    label="上一页"
+                    size={11.5}
+                  />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
+                  aria-label="下一页"
+                  title="下一页"
                   onClick={() => stepColumnPage(1)}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
-                  下一页
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="chevronRight"
+                    label="下一页"
+                    size={11.5}
+                    iconPosition="right"
+                  />
                 </button>
               </div>
             )}
@@ -621,6 +689,19 @@ export function EpubReaderEngine({
               ? `该摘录已在脑图中，已为你闪烁定位`
               : `已加入脑图《${attached.mindMap.title}》`,
           )
+        }}
+        onClipSelection={async (text) => {
+          const { archive: clipped } = await rsApi.createArchive({
+            title: `书摘剪藏 · 《${title.slice(0, 18)}》`,
+            author: archive.author || title,
+            itemType: 'article',
+            content: `> 摘自《${title}》· ${chapterData?.chapterTitle || `第 ${chapterIndex + 1} 章`}\n\n${text}`,
+            tags: ['文献剪藏'],
+          })
+          window.getSelection()?.removeAllRanges()
+          setToolbarState(null)
+          await onReloadOverview()
+          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({

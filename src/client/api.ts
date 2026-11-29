@@ -1,8 +1,12 @@
+import type { ChatAction, ChatActionSubmission } from '../core/chat-actions.ts'
+import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
 import type {
   AiPromptsConfig,
   AnnotationStyle,
   ArchiveItem,
   ArchiveItemType,
+  BackupImportResult,
+  BackupRestoreMode,
   BridgeRuntimeStatus,
   ButtonDisplayMode,
   ColorLabelsConfig,
@@ -13,10 +17,14 @@ import type {
   EdgeCompanionStatus,
   EpubBookSummary,
   GlobalSearchResult,
+  HeatmapPaletteId,
   HighlightAnchorMeta,
   HighlightColor,
   HighlightPaletteItem,
   HighlightSourceKind,
+  HomeWidgetId,
+  HomeWidgetLayoutItem,
+  HomeWidgetSize,
   IconStyle,
   IntegrationsConfig,
   LookupMarkRecord,
@@ -28,7 +36,11 @@ import type {
   MindMapDoc,
   MindMapNode,
   MindRelationship,
+  MiniDockChatCorner,
+  OnlineDictionaryResult,
+  OnlineDictionarySourceId,
   OptimizedHighlight,
+  PomodoroHistoryEntry,
   QuickNoteRecord,
   QuickQueryEngineMode,
   QuickQueryTemplate,
@@ -37,8 +49,10 @@ import type {
   ReadingSpacePluginConfig,
   ReadingStatus,
   RsColorMode,
+  RsSkinId,
   RsThemeId,
   SpaceId,
+  SynapseConvertBehavior,
   SynapsePromptItem,
   TodoPriorityLevel,
   TodoRecurrenceRule,
@@ -46,8 +60,17 @@ import type {
   TtsCloudPresetId,
   TtsEngineConfig,
   VocabMasteryLevel,
+  WeReadAuthSessionInfo,
   WeReadImportPreview,
   WeReadImportResult,
+  WeReadQrLoginState,
+  WeReadRemoteBookItem,
+  WeReadRemoteBookPreview,
+  WeReadSyncJob,
+  WeReadSyncJobStatus,
+  WeReadSyncMode,
+  WeReadSyncOptions,
+  WeReadSyncStatus,
 } from '../core/types.ts'
 import { setRuntimeHighlightPalette } from './spaces/shared-styles.ts'
 
@@ -222,6 +245,49 @@ export function normalizeClientHiddenNavTabs(raw: unknown): SpaceId[] {
   )
 }
 
+export const CLIENT_DEFAULT_HOME_WIDGETS: HomeWidgetLayoutItem[] = [
+  { id: 'stats-overview', visible: true, size: 'L' },
+  { id: 'pomodoro-clock', visible: true, size: 'M' },
+  { id: 'daily-goals', visible: true, size: 'M' },
+  { id: 'pomodoro-board', visible: true, size: 'M' },
+  { id: 'vocab-flashcard', visible: true, size: 'M' },
+  { id: 'recent-reading', visible: true, size: 'M' },
+  { id: 'daily-review', visible: true, size: 'M' },
+  { id: 'quick-capture', visible: true, size: 'M' },
+  { id: 'mini-audio', visible: true, size: 'M' },
+  { id: 'synapse-preview', visible: false, size: 'M' },
+  { id: 'mind-tags', visible: false, size: 'M' },
+  { id: 'activity-heatmap', visible: true, size: 'L' },
+]
+
+const CLIENT_VALID_WIDGET_IDS = new Set<HomeWidgetId>(CLIENT_DEFAULT_HOME_WIDGETS.map((w) => w.id))
+
+export function normalizeClientHomeWidgets(raw: unknown): HomeWidgetLayoutItem[] {
+  const out: HomeWidgetLayoutItem[] = []
+  const seen = new Set<HomeWidgetId>()
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue
+      const r = item as Partial<HomeWidgetLayoutItem>
+      if (typeof r.id !== 'string' || !CLIENT_VALID_WIDGET_IDS.has(r.id as HomeWidgetId)) continue
+      const id = r.id as HomeWidgetId
+      if (seen.has(id)) continue
+      seen.add(id)
+      const def = CLIENT_DEFAULT_HOME_WIDGETS.find((d) => d.id === id)!
+      const size: HomeWidgetSize = r.size === 'S' || r.size === 'M' || r.size === 'L' ? r.size : def.size
+      out.push({
+        id,
+        visible: typeof r.visible === 'boolean' ? r.visible : def.visible,
+        size,
+      })
+    }
+  }
+  for (const def of CLIENT_DEFAULT_HOME_WIDGETS) {
+    if (!seen.has(def.id)) out.push({ ...def })
+  }
+  return out
+}
+
 export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
   {
     id: 'quick-explain',
@@ -252,7 +318,7 @@ export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
     id: 'quick-translate',
     label: '快捷翻译',
     shortLabel: '快译',
-    icon: 'globe',
+    icon: 'translate',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
@@ -270,7 +336,7 @@ export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
     id: 'word-detail',
     label: '单词详解',
     shortLabel: '词典',
-    icon: 'reader',
+    icon: 'dictionary',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
@@ -286,7 +352,7 @@ export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
     id: 'syntax-tree',
     label: '句法拆解',
     shortLabel: '句法',
-    icon: 'mind',
+    icon: 'syntax',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
@@ -307,6 +373,23 @@ export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
     builtin: true,
     enabled: true,
     prompt: `请围绕选段“{selectedText}”，结合我知识库中的相关摘录卡片与闪念速记进行交叉印证、对比与批判性延伸。`,
+  },
+  {
+    id: 'card-explain',
+    label: '批注解释',
+    shortLabel: '批注解释',
+    icon: 'messageSquare',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    hiddenInCapsule: true,
+    prompt: `你是一名深度阅读批注导师。请针对下面这张阅读器页边批注卡的原句给出精炼、有洞察力的解读（用于直接保存为卡片 AI 批注）：
+- **核心论点**：用一句话提炼该标注句的关键命题或隐含前提
+- **深度阐释**：结合书籍语境补充机制解释、反例边界或实践启示（2-3 句，直接输出干货）
+
+【所属文献】《{bookTitle}》({location})
+【标注原句】
+{selectedText}`,
   },
 ]
 
@@ -361,43 +444,78 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
   const legacyExplainRoute = normalizeRoute(r.quickExplainModelOverride)
   const legacyTranslateRoute = normalizeRoute(r.quickTranslateModelOverride)
 
-  const normalizedTemplates =
-    Array.isArray(r.quickTemplates) && r.quickTemplates.length > 0
-      ? r.quickTemplates.map((t) => {
-          const ownOverride = normalizeRoute(t.modelOverride)
-          const migratedOverride =
-            ownOverride ??
-            (t.id === 'quick-explain'
-              ? legacyExplainRoute
-              : t.id === 'quick-translate'
-                ? legacyTranslateRoute
-                : null)
-          return {
-            ...t,
-            shortLabel:
-              t.id === 'quick-translate' && t.shortLabel === '翻译'
-                ? '快译'
-                : t.id === 'knowledge-link' && t.shortLabel === '关联(Agent)'
-                  ? '关联'
-                  : t.shortLabel,
-            modelOverride: migratedOverride,
-          }
-        })
-      : CLIENT_DEFAULT_QUICK_TEMPLATES.map((t) => ({ ...t }))
+  const normalizedTemplates = (() => {
+    const mapped =
+      Array.isArray(r.quickTemplates) && r.quickTemplates.length > 0
+        ? r.quickTemplates.map((t) => {
+            const ownOverride = normalizeRoute(t.modelOverride)
+            const migratedOverride =
+              ownOverride ??
+              (t.id === 'quick-explain'
+                ? legacyExplainRoute
+                : t.id === 'quick-translate'
+                  ? legacyTranslateRoute
+                  : null)
+            const upgradedIcon =
+              t.id === 'quick-translate' && (!t.icon || t.icon === 'globe')
+                ? 'translate'
+                : t.id === 'word-detail' && (!t.icon || t.icon === 'reader')
+                  ? 'dictionary'
+                  : t.icon
+            return {
+              ...t,
+              icon: upgradedIcon,
+              ...(t.hiddenInCapsule || t.id === 'card-explain' ? { hiddenInCapsule: true } : {}),
+              shortLabel:
+                t.id === 'quick-translate' && t.shortLabel === '翻译'
+                  ? '快译'
+                  : t.id === 'knowledge-link' && t.shortLabel === '关联(Agent)'
+                    ? '关联'
+                    : t.shortLabel,
+              modelOverride: migratedOverride,
+            }
+          })
+        : CLIENT_DEFAULT_QUICK_TEMPLATES.map((t) => ({ ...t }))
+    for (const builtinTpl of CLIENT_DEFAULT_QUICK_TEMPLATES) {
+      if (builtinTpl.id === 'card-explain' && !mapped.some((x) => x.id === 'card-explain')) {
+        mapped.push({ ...builtinTpl, modelOverride: null })
+      }
+    }
+    return mapped
+  })()
 
   return {
     standaloneLibraryPath: typeof r.standaloneLibraryPath === 'string' ? r.standaloneLibraryPath : '',
+    chatAliases: normalizeChatAliases(r.chatAliases),
+    chatPrompts: normalizeChatPrompts(r.chatPrompts),
+    chatIntegration: normalizeChatIntegration(r.chatIntegration),
     defaultPresentation: r.defaultPresentation === 'companion' ? 'companion' : 'workspace',
+    uiSkin: r.uiSkin === 'nebula' || r.uiSkin === 'feather' ? r.uiSkin : 'classic',
     theme:
-      r.theme === 'linear-slate' || r.theme === 'warm-craft' || r.theme === 'violet-ink'
+      r.theme === 'linear-slate' ||
+      r.theme === 'warm-craft' ||
+      r.theme === 'violet-ink' ||
+      r.theme === 'emerald-mint' ||
+      r.theme === 'yunmoor-blue' ||
+      r.theme === 'amber-gilt'
         ? r.theme
         : 'editorial-ink',
     colorMode: r.colorMode === 'light' || r.colorMode === 'dark' ? r.colorMode : 'auto',
+    heatmapPalette:
+      r.heatmapPalette === 'ocean' ||
+      r.heatmapPalette === 'amber' ||
+      r.heatmapPalette === 'twilight' ||
+      r.heatmapPalette === 'coral' ||
+      r.heatmapPalette === 'theme'
+        ? r.heatmapPalette
+        : 'forest',
     iconStyle: r.iconStyle === 'emoji' ? 'emoji' : 'lucide',
     buttonDisplayMode:
       r.buttonDisplayMode === 'icon' || r.buttonDisplayMode === 'text' ? r.buttonDisplayMode : 'both',
     navTabOrder: normalizeClientNavTabOrder(r.navTabOrder),
     hiddenNavTabs: normalizeClientHiddenNavTabs(r.hiddenNavTabs),
+    selectionToolbarRows: r.selectionToolbarRows === 1 || r.selectionToolbarRows === 2 || r.selectionToolbarRows === 3
+      ? r.selectionToolbarRows : 'auto',
     toolbarHiddenItems:
       r.toolbarHiddenItems && typeof r.toolbarHiddenItems === 'object'
         ? (r.toolbarHiddenItems as Partial<Record<ToolbarId, string[]>>)
@@ -409,9 +527,20 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
       r.defaultMindCardStyle === 'compact'
         ? r.defaultMindCardStyle
         : 'classic',
+    homeWidgets: normalizeClientHomeWidgets(r.homeWidgets),
+    synapseConvertBehavior:
+      r.synapseConvertBehavior === 'move' || r.synapseConvertBehavior === 'keep' ? r.synapseConvertBehavior : 'ask',
+    miniDockChatCorner:
+      r.miniDockChatCorner === 'top-right' ||
+      r.miniDockChatCorner === 'bottom-left' ||
+      r.miniDockChatCorner === 'top-left'
+        ? r.miniDockChatCorner
+        : 'bottom-right',
+    pomodoroSoundEnabled: r.pomodoroSoundEnabled !== false,
     colorLabels: normalizedLabels,
     highlightPalette: normalizedPalette,
     ttsRate: typeof r.ttsRate === 'number' && Number.isFinite(r.ttsRate) ? r.ttsRate : 1.0,
+    audioQueueAutoContinue: Boolean(r.audioQueueAutoContinue),
     tts: {
       provider:
         rawTts.provider === 'https' || rawTts.provider === 'browser' || rawTts.provider === 'edge'
@@ -436,6 +565,7 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
         typeof rawTts.httpsVoice === 'string' && rawTts.httpsVoice ? rawTts.httpsVoice : 'zh-CN-XiaoxiaoNeural',
     },
     quickTemplates: normalizedTemplates,
+    quickQueryUnifiedModel: Boolean(r.quickQueryUnifiedModel),
     quickExplainModelOverride: null,
     quickTranslateModelOverride: null,
     quickQueryModelOverride: normalizeRoute(r.quickQueryModelOverride),
@@ -540,6 +670,10 @@ export async function callReadingSpaceApi<T>(
     body: JSON.stringify(payload),
     signal,
   })
+  return readingSpaceApiValue<T>(res, method)
+}
+
+async function readingSpaceApiValue<T>(res: Response, method: string): Promise<T> {
   const json = (await res.json()) as {
     ok?: boolean
     value?: T
@@ -549,6 +683,24 @@ export async function callReadingSpaceApi<T>(
     throw new Error(json?.error?.message || `ReadingSpace API "${method}" failed (${res.status})`)
   }
   return json.value as T
+}
+
+export async function uploadChatPdf(
+  id: string,
+  file: File,
+  submission: Extract<ChatActionSubmission, { kind: 'import_pdf' }>,
+): Promise<ChatAction> {
+  const url = new URL(resolvePluginSubUrl('raw/chat-pdf'))
+  url.searchParams.set('id', id)
+  url.searchParams.set('name', file.name)
+  url.searchParams.set('title', submission.title)
+  for (const tag of submission.tags) url.searchParams.append('tag', tag)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/pdf' },
+    body: file,
+  })
+  return readingSpaceApiValue<ChatAction>(res, 'chat-pdf')
 }
 
 export interface StreamQuickQueryRequest {
@@ -661,6 +813,14 @@ export async function fetchSynthesizedTtsBlob(
 }
 
 export const rsApi = {
+  chatShortcuts: async (signal?: AbortSignal) => {
+    const value = await callReadingSpaceApi<{ chatAliases?: unknown; chatPrompts?: unknown; chatIntegration?: unknown }>('config.chatShortcuts', {}, signal)
+    return {
+      chatAliases: normalizeChatAliases(value.chatAliases),
+      chatPrompts: normalizeChatPrompts(value.chatPrompts),
+      chatIntegration: normalizeChatIntegration(value.chatIntegration),
+    }
+  },
   overview: async (signal?: AbortSignal) => {
     const raw = await callReadingSpaceApi<{
       overview: ReadingSpaceOverview
@@ -698,8 +858,8 @@ export const rsApi = {
     }
   },
 
-  listArchives: async (params?: { status?: ReadingStatus | 'all'; itemType?: ArchiveItemType | 'all'; query?: string }) => {
-    const res = await callReadingSpaceApi<{ archives?: ArchiveItem[] }>('archives.list', params ?? {})
+  listArchives: async (params?: { status?: ReadingStatus | 'all'; itemType?: ArchiveItemType | 'all'; query?: string }, signal?: AbortSignal) => {
+    const res = await callReadingSpaceApi<{ archives?: ArchiveItem[] }>('archives.list', params ?? {}, signal)
     const archives = (Array.isArray(res?.archives) ? res.archives : []).map((a) => ({
       ...a,
       itemType: inferItemTypeFromPath(a.notePath, a.itemType),
@@ -727,8 +887,8 @@ export const rsApi = {
     tags?: string[]
   }) => callReadingSpaceApi<{ archive: ArchiveItem }>('archives.importBinary', params),
 
-  importUrl: (url: string, title?: string) =>
-    callReadingSpaceApi<{ archive: ArchiveItem }>('archives.importUrl', { url, title }),
+  importUrl: (url: string, title?: string, tags?: string[]) =>
+    callReadingSpaceApi<{ archive: ArchiveItem }>('archives.importUrl', { url, title, tags }),
 
   saveArchiveCover: (archiveId: string, base64Data: string) =>
     callReadingSpaceApi<{ archive: ArchiveItem | null }>('archives.saveCover', { archiveId, base64Data }),
@@ -737,6 +897,21 @@ export const rsApi = {
     callReadingSpaceApi<{ deleted: boolean; removedId: string; overview: ReadingSpaceOverview }>('archives.delete', {
       archiveId,
     }),
+
+  batchDeleteArchives: (ids: string[]) =>
+    callReadingSpaceApi<{ removedCount: number; removedIds: string[]; overview: ReadingSpaceOverview }>(
+      'archives.batchDelete',
+      { ids },
+    ),
+
+  batchUpdateArchivesStatus: (ids: string[], readingStatus: ReadingStatus) =>
+    callReadingSpaceApi<{ updatedCount: number; overview: ReadingSpaceOverview }>(
+      'archives.batchUpdateStatus',
+      { ids, readingStatus },
+    ),
+
+  updateArchiveTags: (ids: string[], patch: { add?: string[]; remove?: string[] }) =>
+    callReadingSpaceApi<{ updatedCount: number }>('archives.updateTags', { ids, ...patch }),
 
   updateProgress: (
     archiveId: string,
@@ -828,6 +1003,42 @@ export const rsApi = {
   deleteLookupMark: (id: string, filePath?: string) =>
     callReadingSpaceApi<{ marks: LookupMarkRecord[] }>('lookupMarks.delete', { id, filePath }),
 
+  enrollHighlightAsFlashcard: (highlightId: string) =>
+    callReadingSpaceApi<{
+      mark: LookupMarkRecord
+      alreadyExists: boolean
+      marks: LookupMarkRecord[]
+      overview: ReadingSpaceOverview
+    }>('lookupMarks.enrollHighlight', { highlightId }),
+
+  listPomodoroHistory: async () => {
+    const res = await callReadingSpaceApi<{ history?: PomodoroHistoryEntry[] }>('pomodoro.historyList')
+    return { history: Array.isArray(res?.history) ? res.history : [] }
+  },
+
+  appendPomodoroHistory: (params: {
+    focusSeconds: number
+    endedAt?: number
+    archiveId?: string
+    notePath?: string
+    noteName?: string
+    rotten?: boolean
+    phase?: 'focus' | 'shortBreak' | 'longBreak'
+  }) =>
+    callReadingSpaceApi<{
+      entry: PomodoroHistoryEntry
+      history: PomodoroHistoryEntry[]
+      overview: ReadingSpaceOverview
+    }>('pomodoro.historyAppend', params),
+
+  deletePomodoroHistory: (id: string) =>
+    callReadingSpaceApi<{ history: PomodoroHistoryEntry[]; overview: ReadingSpaceOverview }>('pomodoro.historyDelete', {
+      id,
+    }),
+
+  clearPomodoroHistory: () =>
+    callReadingSpaceApi<{ history: PomodoroHistoryEntry[]; overview: ReadingSpaceOverview }>('pomodoro.historyClear'),
+
   listHighlights: async (params?: {
     query?: string
     archiveId?: string
@@ -918,12 +1129,48 @@ export const rsApi = {
       overrideAuthor,
     }),
 
-  importWeRead: (rawText: string, overrideTitle?: string, overrideAuthor?: string) =>
+  importWeRead: (rawText: string, overrideTitle?: string, overrideAuthor?: string, tags?: string[]) =>
     callReadingSpaceApi<{ result: WeReadImportResult; overview: ReadingSpaceOverview }>('archives.importWeRead', {
       rawText,
       overrideTitle,
       overrideAuthor,
+      tags,
     }),
+
+  wereadSessionStatus: () =>
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }>('weread.sessionStatus'),
+
+  wereadRecheckAuthorization: () =>
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }>('weread.recheckAuthorization'),
+
+  wereadUpdateSettings: (patch: Partial<WeReadSyncOptions>) =>
+    callReadingSpaceApi<{ sync: WeReadSyncStatus }>('weread.settings', patch),
+
+  wereadStartQrLogin: () =>
+    callReadingSpaceApi<{ qrState: WeReadQrLoginState }>('weread.startQrLogin'),
+
+  wereadPollQrLogin: (uid: string) =>
+    callReadingSpaceApi<{ qrState: WeReadQrLoginState }>('weread.pollQrLogin', { uid }),
+
+  wereadSaveCookie: (cookie: string) =>
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo }>('weread.saveCookie', { cookie }),
+
+  wereadLogout: () =>
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo }>('weread.logout'),
+
+  wereadListNotebooks: () =>
+    callReadingSpaceApi<{ books: WeReadRemoteBookItem[] }>('weread.notebooks'),
+
+  wereadPreviewBook: (bookId: string, meta?: WeReadRemoteBookItem) =>
+    callReadingSpaceApi<{ preview: WeReadRemoteBookPreview }>('weread.bookPreview', { bookId, meta }),
+
+  wereadGetSyncJob: (signal?: AbortSignal) =>
+    callReadingSpaceApi<WeReadSyncJobStatus>('weread.syncJob', {}, signal),
+
+  wereadStartSync: (mode: WeReadSyncMode, tags: string[], bookIds?: string[]) =>
+    callReadingSpaceApi<{ job: WeReadSyncJob }>('weread.startSync', {
+      mode, tags, bookIds, confirmOverwrite: mode === 'full',
+    }, AbortSignal.timeout(10_000)),
 
   translateParagraphs: (paragraphs: string[], signal?: AbortSignal) =>
     callReadingSpaceApi<{ translations: string[]; model: string }>(
@@ -985,11 +1232,8 @@ export const rsApi = {
     tags?: string[]
   }) => callReadingSpaceApi<{ item: SynapsePromptItem; synapsePrompts: SynapsePromptItem[] }>('synapse.upsert', params),
 
-  reorderSynapse: (id: string, direction: 'up' | 'down') =>
-    callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.reorder', { id, direction }),
-
-  setSynapseOrder: (ids: string[]) =>
-    callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.setOrder', { ids }),
+  reorderSynapse: (id: string, targetId: string) =>
+    callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.reorder', { id, targetId }),
 
   sortSynapseByTime: (order: 'asc' | 'desc') =>
     callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.sortTime', { order }),
@@ -1004,6 +1248,22 @@ export const rsApi = {
 
   batchDeleteSynapse: (ids?: string[]) =>
     callReadingSpaceApi<{ synapsePrompts: SynapsePromptItem[] }>('synapse.batchDelete', { ids }),
+
+  convertSynapseToQuickNote: (ids: string[], kind: 'note' | 'todo', removeSource: boolean) =>
+    callReadingSpaceApi<{
+      createdNotes: QuickNoteRecord[]
+      synapsePrompts: SynapsePromptItem[]
+      quickNotes: QuickNoteRecord[]
+      overview: ReadingSpaceOverview
+    }>('synapse.convertToQuickNote', { ids, kind, removeSource }),
+
+  sendQuickNoteToSynapse: (clientNoteId: string, removeQuickNote = false) =>
+    callReadingSpaceApi<{
+      item: SynapsePromptItem
+      synapsePrompts: SynapsePromptItem[]
+      quickNotes: QuickNoteRecord[]
+      overview: ReadingSpaceOverview
+    }>('quicknotes.sendToSynapse', { clientNoteId, removeQuickNote }),
 
   listMindMaps: async () => {
     const res = await callReadingSpaceApi<{ mindMaps?: MindMapDoc[] }>('mindmaps.list')
@@ -1029,6 +1289,12 @@ export const rsApi = {
     title: string
     sourceText?: string
     chapterIndex?: number
+    scopeMode?: 'full' | 'chapters' | 'highlights'
+    chapterIndices?: number[]
+    granularity?: 'concise' | 'detailed'
+    autoGroupFrames?: boolean
+    targetMindMapId?: string
+    targetParentNodeId?: string
     scopeLabel?: string
     modelOverride?: DshModelRoute | null
   }) => callReadingSpaceApi<{ mindMap: MindMapDoc; mermaid: string }>('mindmaps.autoGenerate', params),
@@ -1059,27 +1325,115 @@ export const rsApi = {
 
   lookupTerm: (term: string) => callReadingSpaceApi<LookupResult>('lookup.term', { term }),
 
+  lookupOnlineDictionary: (term: string, source: OnlineDictionarySourceId, signal?: AbortSignal) =>
+    callReadingSpaceApi<{ result: OnlineDictionaryResult }>('lookup.onlineDict', { term, source }, signal),
+
+  deleteMindMap: (mindMapId: string) =>
+    callReadingSpaceApi<{ deleted: boolean; removedId: string; mindMaps: MindMapDoc[]; overview: ReadingSpaceOverview }>(
+      'mindmaps.delete',
+      { mindMapId },
+    ),
+
+  batchDeleteMindMaps: (ids: string[]) =>
+    callReadingSpaceApi<{ removedCount: number; mindMaps: MindMapDoc[]; overview: ReadingSpaceOverview }>(
+      'mindmaps.batchDelete',
+      { ids },
+    ),
+
   globalSearch: (query: string, signal?: AbortSignal) =>
     callReadingSpaceApi<GlobalSearchResult>('search.global', { query }, signal),
 
   exportBackup: () => callReadingSpaceApi<Record<string, unknown>>('data.exportBackup'),
 
+  resolveFullBackupZipDownloadUrl: () => resolvePluginSubUrl('raw/backup-zip'),
+
+  downloadFullLibraryZip: async (): Promise<Blob> => {
+    const res = await fetch(resolvePluginSubUrl('raw/backup-zip'), { method: 'GET' })
+    if (!res.ok) {
+      let msg = `完整资料库打包下载失败 (HTTP ${res.status})`
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } }
+        if (errJson?.error?.message) msg = errJson.error.message
+      } catch {
+        // ignore non-json body
+      }
+      throw new Error(msg)
+    }
+    return res.blob()
+  },
+
+  uploadBackupFile: async (file: File | Blob, mode: BackupRestoreMode = 'merge') => {
+    const u = new URL(resolvePluginSubUrl('raw/backup-import'))
+    u.searchParams.set('mode', mode)
+    const res = await fetch(u.href, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: file,
+    })
+    const json = (await res.json()) as {
+      ok?: boolean
+      value?: { result: BackupImportResult }
+      error?: { message?: string }
+    }
+    if (!res.ok || !json.ok || !json.value) {
+      throw new Error(json?.error?.message || `备份恢复请求失败 (HTTP ${res.status})`)
+    }
+    return json.value.result
+  },
+
+  uploadBackupZip: async (file: File | Blob, mode: BackupRestoreMode = 'merge') => {
+    const u = new URL(resolvePluginSubUrl('raw/backup-import'))
+    u.searchParams.set('mode', mode)
+    const res = await fetch(u.href, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: file,
+    })
+    const json = (await res.json()) as {
+      ok?: boolean
+      value?: { result: BackupImportResult; overview?: ReadingSpaceOverview }
+      error?: { message?: string }
+    }
+    if (!res.ok || !json.ok || !json.value) {
+      throw new Error(json?.error?.message || `备份恢复请求失败 (HTTP ${res.status})`)
+    }
+    return json.value
+  },
+
+  importBackupJson: (bundle: Record<string, unknown>, mode: BackupRestoreMode = 'merge') =>
+    callReadingSpaceApi<{ result: BackupImportResult; overview: ReadingSpaceOverview }>('data.importBackup', {
+      bundle,
+      mode,
+    }),
+
   updateConfig: async (patch: {
+    chatAliases?: ReadingSpacePluginConfig['chatAliases']
+    chatPrompts?: ReadingSpacePluginConfig['chatPrompts']
+    chatIntegration?: ReadingSpacePluginConfig['chatIntegration']
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    uiSkin?: RsSkinId
     theme?: RsThemeId
     colorMode?: RsColorMode
+    heatmapPalette?: HeatmapPaletteId
     iconStyle?: IconStyle
     buttonDisplayMode?: ButtonDisplayMode
     navTabOrder?: SpaceId[]
     hiddenNavTabs?: SpaceId[]
     toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
+    selectionToolbarRows?: ReadingSpacePluginConfig['selectionToolbarRows']
     defaultMindCardStyle?: MindCardStyle
+    homeWidgets?: HomeWidgetLayoutItem[]
+    synapseConvertBehavior?: SynapseConvertBehavior
+    miniDockChatCorner?: MiniDockChatCorner
+    pomodoroSoundEnabled?: boolean
     colorLabels?: ColorLabelsConfig
     highlightPalette?: HighlightPaletteItem[]
     ttsRate?: number
+    audioQueueAutoContinue?: boolean
     tts?: Partial<TtsEngineConfig>
     quickTemplates?: QuickQueryTemplate[]
+    quickQueryUnifiedModel?: boolean
     quickExplainModelOverride?: DshModelRoute | null
     quickTranslateModelOverride?: DshModelRoute | null
     quickQueryModelOverride?: DshModelRoute | null

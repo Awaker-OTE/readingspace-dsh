@@ -39,6 +39,7 @@ export interface SelectionToolbarProps {
   onQuickQuery: (preset?: { templateId?: string; engine?: 'fast-llm' | 'dsh-agent' }) => void
   onAttachMindMap: (existingHl?: OptimizedHighlight | null) => Promise<void> | void
   onAddToSynapse: (text: string) => Promise<void> | void
+  onClipSelection?: (text: string) => Promise<void> | void
   onSpeakText: (text: string) => void
   onInsertReference?: (text: string) => void
   onClose: () => void
@@ -103,6 +104,7 @@ export function SelectionToolbar({
   onQuickQuery,
   onAttachMindMap,
   onAddToSynapse,
+  onClipSelection,
   onSpeakText,
   onInsertReference,
   onClose,
@@ -188,15 +190,21 @@ export function SelectionToolbar({
       }
     }
 
-    setPos({ left: clampedLeft, top, placement })
+    setPos({ left: clampedLeft, top: Math.max(10, Math.min(top, vh - pillH - 10)), placement })
   }, [anchorRect, preferPlacement, avoidNativeSelectionBar])
 
   useLayoutEffect(() => {
+    if (!anchorRect || !pillRef.current) return
     computePosition()
-    if (!avoidNativeSelectionBar || !anchorRect) return undefined
-    // Re-check once after 50ms in case DSH's native selection toolbar mounts on the next frame
-    const timer = setTimeout(computePosition, 50)
-    return () => clearTimeout(timer)
+    const observer = new ResizeObserver(computePosition)
+    observer.observe(pillRef.current)
+    window.addEventListener('resize', computePosition)
+    const timer = avoidNativeSelectionBar ? setTimeout(computePosition, 50) : undefined
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', computePosition)
+      clearTimeout(timer)
+    }
   }, [computePosition, avoidNativeSelectionBar, anchorRect, mode, commentOpen, selectedText])
 
   useEffect(() => {
@@ -255,21 +263,16 @@ export function SelectionToolbar({
     onClose()
   }
 
-  const divider = (
-    <span
-      style={{
-        width: 1,
-        height: 16,
-        background: 'var(--rs-border-strong)',
-        flexShrink: 0,
-        margin: '0 2px',
-      }}
-    />
-  )
+  const rows = ui.selectionToolbarRows === 'auto'
+    ? ui.buttonDisplayMode === 'icon' ? 1 : 3
+    : ui.selectionToolbarRows
 
   return createPortal(
     <div
-      className="rs-root"
+      className="rs-root rs-controls-compact rs-mini-panel-card"
+      role="toolbar"
+      aria-label="ReadingSpace 划词工具栏"
+      data-rs-skin={ui.uiSkin}
       data-rs-theme={ui.theme}
       data-rs-scheme={resolvedScheme}
       data-rs-ignore-anchor="true"
@@ -295,200 +298,293 @@ export function SelectionToolbar({
         display: 'flex',
         flexDirection: 'column',
         gap: 6,
-        maxWidth: 'calc(100vw - 20px)',
+        maxHeight: 'calc(100dvh - 20px)',
+        overflowY: 'auto',
+        width: 'max-content',
+        boxSizing: 'border-box',
+        maxWidth: rows === 1 ? 'calc(100vw - 20px)' : 'min(480px, calc(100vw - 20px))',
         userSelect: 'none',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-        {/* 1-Click Extensible Semantic Color Dots (Base 5 + Custom Palette) */}
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'palette') && (
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0 3px', flexWrap: 'wrap' }}>
-            {(ui.highlightPalette?.length ? ui.highlightPalette : DEFAULT_HIGHLIGHT_PALETTE).map((item) => {
-              const c = item.id
-              const selected = activeColor === c
-              const cTok = resolveColorToken(c, ui.colorLabels)
-              return (
+      <div className="rs-selection-layout">
+        <div className="rs-selection-tools" data-rows={rows}>
+          <div className="rs-selection-row">
+            {/* 1-Click Extensible Semantic Color Dots (Base 5 + Custom Palette, respects 3-state ButtonDisplayMode) */}
+            {isToolbarItemVisible(ui, 'selection-toolbar', 'palette') && (
+              <div className="rs-selection-palette" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '0 3px' }}>
+                {(ui.highlightPalette?.length ? ui.highlightPalette : DEFAULT_HIGHLIGHT_PALETTE).map((item) => {
+                  const c = item.id
+                  const selected = activeColor === c
+                  const cTok = resolveColorToken(c, ui.colorLabels)
+                  const swatchLabel = item.label || cTok.label
+                  const showDot = ui.buttonDisplayMode !== 'text'
+                  const showText = ui.buttonDisplayMode !== 'icon'
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`${mode === 'edit' ? '切换为' : '一键高亮：'}${swatchLabel}`}
+                      title={`${mode === 'edit' ? '切换为' : '一键高亮：'}${swatchLabel}`}
+                      onClick={() => void handleColorDotClick(c)}
+                      style={
+                        ui.buttonDisplayMode === 'icon'
+                          ? {
+                              width: 15,
+                              height: 15,
+                              padding: 0,
+                              borderRadius: '50%',
+                              border: 'none',
+                              background: resolveSwatchDisplayColor(c, item.hex),
+                              cursor: 'pointer',
+                              boxShadow: selected
+                                ? '0 0 0 2px var(--rs-surface), 0 0 0 3.5px var(--rs-ink-1)'
+                                : 'inset 0 0 0 1px rgba(0,0,0,0.12)',
+                              transition: 'transform 110ms ease',
+                            }
+                          : {
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '2px 6px',
+                              borderRadius: 999,
+                              border: selected ? '1px solid var(--rs-ink-1)' : '1px solid var(--rs-border)',
+                              background: selected ? 'var(--rs-surface-hover)' : 'var(--rs-surface-subtle)',
+                              color: 'var(--rs-ink-1)',
+                              fontSize: 10.5,
+                              fontWeight: selected ? 600 : 500,
+                              cursor: 'pointer',
+                            }
+                      }
+                    >
+                      {showDot && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: '50%',
+                            background: resolveSwatchDisplayColor(c, item.hex),
+                            display: 'inline-block',
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      {showText && <span>{swatchLabel.slice(0, 4)}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {/* 3 Annotation Style Pills */}
+            {isToolbarItemVisible(ui, 'selection-toolbar', 'styles') &&
+              (
+                [
+                  ['highlight', 'highlighter', '高亮'],
+                  ['underline', 'underline', '下划'],
+                  ['wavy', 'wavy', '波浪'],
+                ] as const
+              ).map(([st, icon, label]) => (
                 <button
-                  key={c}
+                  key={st}
                   type="button"
-                  title={`${mode === 'edit' ? '切换为' : '一键高亮：'}${item.label || cTok.label}`}
-                  onClick={() => void handleColorDotClick(c)}
-                  style={{
-                    width: 15,
-                    height: 15,
-                    padding: 0,
-                    borderRadius: '50%',
-                    border: 'none',
-                    background: resolveSwatchDisplayColor(c, item.hex),
-                    cursor: 'pointer',
-                    boxShadow: selected
-                      ? '0 0 0 2px var(--rs-surface), 0 0 0 3.5px var(--rs-ink-1)'
-                      : 'inset 0 0 0 1px rgba(0,0,0,0.12)',
-                    transition: 'transform 110ms ease',
-                  }}
-                />
-              )
-            })}
+                  className="rs-btn rs-btn-pill"
+                  data-active={activeStyle === st ? 'true' : 'false'}
+                  aria-label={label}
+                  title={`${mode === 'edit' ? '切换线型：' : '创建'}${label}`}
+                  onClick={() => void handleStyleClick(st)}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={icon} label={label} size={12} />
+                </button>
+              ))}
           </div>
-        )}
+          <div className="rs-selection-row rs-selection-analysis">
+            <div className="rs-selection-query">
 
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'palette') &&
-          isToolbarItemVisible(ui, 'selection-toolbar', 'styles') &&
-          divider}
+              {/* Deduplicated AI Actions: `[快解]` (`lightbulb`), `[快译]` (`translate`), `[词典]` (`dictionary`) */}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'explain') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-primary"
+                  aria-label="快解"
+                  title="快速解释（打开 AI 速查浮窗，可切换词典、句法、全库关联）"
+                  onClick={() => onQuickQuery({ templateId: 'quick-explain', engine: 'fast-llm' })}
+                  style={{ padding: '4px 9px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="快解" size={12} />
+                </button>
+              )}
 
-        {/* 3 Annotation Style Pills */}
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'styles') &&
-          (
-            [
-              ['highlight', 'highlighter', '高亮'],
-              ['underline', 'underline', '下划'],
-              ['wavy', 'wavy', '波浪'],
-            ] as const
-          ).map(([st, icon, label]) => (
-            <button
-              key={st}
-              type="button"
-              className="rs-btn rs-btn-pill"
-              data-active={activeStyle === st ? 'true' : 'false'}
-              title={`${mode === 'edit' ? '切换线型：' : '创建'}${label}`}
-              onClick={() => void handleStyleClick(st)}
-              style={{ padding: '4px 7px', fontSize: 11.5 }}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={icon} label={label} size={12} />
-            </button>
-          ))}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'translate') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="快译"
+                  title="一键双语快译"
+                  onClick={() => onQuickQuery({ templateId: 'quick-translate', engine: 'fast-llm' })}
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label="快译" size={12} />
+                </button>
+              )}
 
-        {(isToolbarItemVisible(ui, 'selection-toolbar', 'palette') ||
-          isToolbarItemVisible(ui, 'selection-toolbar', 'styles')) &&
-          divider}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'dictionary') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="词典"
+                  title="在线词典与 AI 单词详解（支持有道词典、Bing 词典、AI 词典）"
+                  onClick={() => onQuickQuery({ templateId: 'word-detail', engine: 'fast-llm' })}
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label="词典" size={12} />
+                </button>
+              )}
 
-        {/* Deduplicated 2 Distinct AI Actions: `[快解]` & `[快译]` */}
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'explain') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-primary"
-            title="快速解释（打开 AI 速查浮窗，可切换词典、句法、全库关联与独立模型）"
-            onClick={() => onQuickQuery({ templateId: 'quick-explain', engine: 'fast-llm' })}
-            style={{ padding: '4px 9px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="search" label="快解" size={12} />
-          </button>
-        )}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'syntax') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="句法"
+                  title="拆解选中文字的句法结构"
+                  onClick={() => onQuickQuery({ templateId: 'syntax-tree', engine: 'fast-llm' })}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label="句法" />
+                </button>
+              )}
+            </div>
+            <div className="rs-selection-actions">
 
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'translate') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="一键双语快译（支持独立配置快译模型）"
-            onClick={() => onQuickQuery({ templateId: 'quick-translate', engine: 'fast-llm' })}
-            style={{ padding: '4px 8px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="globe" label="快译" size={12} />
-          </button>
-        )}
+              {mode === 'edit' && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={commentOpen ? 'true' : 'false'}
+                  aria-label="批注"
+                  title="编辑批注"
+                  onClick={() => setCommentOpen((v) => !v)}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="批注" size={11.5} />
+                </button>
+              )}
 
-        {mode === 'edit' && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            data-active={commentOpen ? 'true' : 'false'}
-            title="编辑批注"
-            onClick={() => setCommentOpen((v) => !v)}
-            style={{ padding: '4px 7px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="批注" size={11.5} />
-          </button>
-        )}
+              {/* Clip / MindMap / SpeedBoard / Read-Aloud / Quote / Copy / Delete */}
+              {onClipSelection && isToolbarItemVisible(ui, 'selection-toolbar', 'clip') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="剪藏"
+                  title="将选中片段剪藏为独立文献入库"
+                  onClick={() => void onClipSelection(effectiveText)}
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clip" label="剪藏" size={12} />
+                </button>
+              )}
 
-        {/* MindMap / SpeedBoard / Read-Aloud / Quote / Copy / Delete */}
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'mind') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="幂等加入思维导图并打开顶排导图小浮窗"
-            onClick={() => void onAttachMindMap(existingHighlight)}
-            style={{ padding: '4px 8px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="脑图" size={12} />
-          </button>
-        )}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'mind') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="脑图"
+                  title="幂等加入思维导图并打开导图浮窗"
+                  onClick={() => void onAttachMindMap(existingHighlight)}
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="脑图" size={12} />
+                </button>
+              )}
 
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'synapse') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="加入速记板"
-            onClick={() => void onAddToSynapse(effectiveText)}
-            style={{ padding: '4px 7px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记板" size={11.5} />
-          </button>
-        )}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'synapse') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="速记板"
+                  title="加入速记板"
+                  onClick={() => void onAddToSynapse(effectiveText)}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记板" size={11.5} />
+                </button>
+              )}
 
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'speak') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="流式朗读选段"
-            onClick={() => onSpeakText(effectiveText)}
-            style={{ padding: '4px 7px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="audio" label="朗读" size={12} />
-          </button>
-        )}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'speak') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="朗读"
+                  title="流式朗读选段"
+                  onClick={() => onSpeakText(effectiveText)}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={12} />
+                </button>
+              )}
 
-        {onInsertReference && isToolbarItemVisible(ui, 'selection-toolbar', 'quote') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="作为引用填入 DeepSeek 对话输入框"
-            onClick={() => onInsertReference(effectiveText)}
-            style={{ padding: '4px 7px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="arrowUpRight"
-              label="引用"
-              size={12}
-            />
-          </button>
-        )}
+              {onInsertReference && isToolbarItemVisible(ui, 'selection-toolbar', 'quote') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="引用"
+                  title="作为引用填入 DeepSeek 对话输入框"
+                  onClick={() => onInsertReference(effectiveText)}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="quote"
+                    label="引用"
+                    size={12}
+                  />
+                </button>
+              )}
 
-        {isToolbarItemVisible(ui, 'selection-toolbar', 'copy') && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            title="复制原文"
-            onClick={handleCopy}
-            style={{ padding: '4px 7px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
-          </button>
-        )}
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'copy') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="复制"
+                  title="复制原文"
+                  onClick={handleCopy}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                </button>
+              )}
 
-        {mode === 'edit' && existingHighlight && onDeleteHighlight && (
-          <button
-            type="button"
-            className="rs-btn rs-btn-ghost"
-            title="删除此高亮卡片"
-            onClick={() => void onDeleteHighlight(existingHighlight)}
-            style={{ padding: '4px 6px', fontSize: 11.5, color: 'var(--rs-danger)' }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={12} />
-          </button>
-        )}
+              {mode === 'edit' && existingHighlight && onDeleteHighlight && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="删除"
+                  title="删除此高亮卡片"
+                  onClick={() => void onDeleteHighlight(existingHighlight)}
+                  style={{ padding: '4px 6px', fontSize: 11.5, color: 'var(--rs-danger)' }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={12} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
 
         <ToolbarCustomizer
           uiStore={uiStore}
           toolbarId="selection-toolbar"
-          title="划词栏按钮显隐"
+          title="划词工具栏设置"
           compact
           items={[
             { key: 'palette', label: '颜色圆点栏' },
             { key: 'styles', label: '线型 (高亮/下划/波浪)' },
             { key: 'explain', label: '快解' },
             { key: 'translate', label: '快译' },
+            { key: 'dictionary', label: '词典' },
+            { key: 'syntax', label: '句法' },
+            ...(onClipSelection ? [{ key: 'clip', label: '剪藏' }] : []),
             { key: 'mind', label: '脑图' },
             { key: 'synapse', label: '速记板' },
             { key: 'speak', label: '朗读' },
@@ -537,10 +633,12 @@ export function SelectionToolbar({
           <button
             type="button"
             className="rs-btn rs-btn-primary"
+            aria-label="保存批注"
+            title="保存批注"
             onClick={() => void handleSaveInlineComment()}
             style={{ padding: '5px 10px', fontSize: 11.5 }}
           >
-            保存
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11.5} />
           </button>
         </div>
       )}

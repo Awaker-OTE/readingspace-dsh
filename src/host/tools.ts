@@ -1,16 +1,32 @@
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { CHAT_ACTIONS, type ChatActionRequest } from '../core/chat-actions.ts'
+import { isReadingSpaceToolEnabled } from '../core/chat-shortcuts.ts'
 import type { AnnotationStyle, HighlightColor, MindMapNode } from '../core/types.ts'
+import { findGuideSections, readGuideSections } from '../core/user-guide.ts'
 import type { StandaloneBridgeController } from './bridge-server.ts'
+import type { ReadingSpaceChatActions } from './chat-actions.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
+import { parseMindMapJsonResilient } from './dsh-query-service.ts'
+
+const GUIDE_URL = new URL('../assets/user-guide/guide.zh-CN.md', import.meta.url)
 
 interface ContentTextBlock {
   type: 'text'
   text: string
 }
 
+interface GuideAnswer {
+  version: string
+  guide: string
+  topics: string[]
+  sections: Array<{ title: string; markdown: string }>
+}
+
 interface ToolsHostContext {
   tools: {
-    register(tool: unknown): () => void
+    register(tool: unknown, options?: { when: () => boolean | Promise<boolean> }): () => void
   }
 }
 
@@ -18,12 +34,132 @@ export function registerReadingSpaceTools(
   ctx: ToolsHostContext,
   configMgr: ReadingSpaceConfigManager,
   bridgeCtrl: StandaloneBridgeController,
+  chatActions: ReadingSpaceChatActions,
+  ready: Promise<unknown>,
 ): () => void {
   const disposers: Array<() => void> = []
+  const register = (tool: ReturnType<typeof defineTool>) => {
+    const when = async () => {
+      await ready
+      return isReadingSpaceToolEnabled(tool.name, configMgr.getChatIntegration())
+    }
+    return ctx.tools.register({
+      ...tool,
+      async execute(args: unknown, exec: ToolRunContext) {
+        if (!await when()) throw new Error('此 ReadingSpace 对话工具已在「DSH 对话集成」中关闭')
+        return tool.execute(args, exec)
+      },
+    }, { when })
+  }
+
+  disposers.push(register(defineTool({
+    name: 'rs_prepare_action',
+    description: 'Open a ReadingSpace action panel in this answer for PDF import (the user can choose a local file in the panel), selecting saved excerpts for the Synapse board (速记板), or a reading reminder (阅读提醒). Call this tool directly: it resolves attachments, offers real library candidates, and prepares the form. Briefly report only what it returns. The user confirms and submits; do not use shell or edit library files. Use rs_help for how-to questions or prompt examples.',
+    parameters: {
+      kind: { type: 'string', enum: [...CHAT_ACTIONS], required: true, description: 'import_pdf, collect_excerpts, or reading_reminder.' },
+      query: { type: 'string', description: 'Keyword for excerpts or a ReadingSpace book title. Omit for recent records.' },
+      archiveId: { type: 'string', description: 'Exact ReadingSpace document ID when the user identifies a specific document. For an ambiguous reminder, use the book title keyword or omit both and let the user choose.' },
+      latestBatch: { type: 'boolean', description: 'For collect_excerpts, use when the user asks for the last saved batch. Can be combined with a book or keyword.' },
+      title: { type: 'string', description: 'Optional PDF title or short reminder text.' },
+      due: { type: 'string', description: 'Reading reminder time as ISO 8601 with an explicit time zone. Omit if the user wants to choose in the panel.' },
+      delayMinutes: { type: 'number', description: 'Reading reminder delay in minutes when explicitly relative, for example 10 for “10 分钟后”.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { id: { type: 'string', required: true }, message: { type: 'string', required: true } },
+      },
+      presentationMeta: (_args: ChatActionRequest, result: { id: string; message: string }) => ({ readingSpaceActionId: result.id }),
+      render: (_args: ChatActionRequest, result: { id: string; message: string }): ContentTextBlock[] =>
+        [{ type: 'text', text: result.message }],
+    },
+    execute: async (args: ChatActionRequest, exec: ToolRunContext) => {
+      const sessionId = exec.agent?.session.id
+      if (!sessionId) throw new Error('请在 DSH 会话中发起 ReadingSpace 操作')
+      const action = await chatActions.prepare(args, sessionId, exec.rootCallId ?? exec.callId, exec.signal)
+      let instruction: string
+      if (action.kind === 'import_pdf') {
+        instruction = action.files.length > 0
+          ? `面板有 ${action.files.length} 份 PDF 附件可选，请用户核对书名和标签后点击导入。`
+          : '请用户在面板点「选择 PDF 文件」，核对书名和标签后点击导入。'
+      } else if (action.kind === 'collect_excerpts') {
+        instruction = `面板可勾选 ${action.excerpts.length} 条摘录，含原句与出处。引导用户在面板选取，不用在正文逐条复述。`
+      } else {
+        const preselected = action.preferredArchiveId || action.archives.length === 1
+        instruction = `面板提供 ${action.archives.length} 篇可关联文献。请用户${preselected ? '核对已选文献' : '选择文献'}和提醒时间后保存。`
+      }
+      return { id: action.id, message: `本条回答末尾会显示 ReadingSpace 操作面板。${instruction}` }
+    },
+  })))
+
+  disposers.push(
+    register(
+      defineTool({
+        name: 'rs_help',
+        description: 'Answer how to use or troubleshoot the installed ReadingSpace plugin. Searches its bundled guide for exact buttons, steps, prerequisites, and original screenshot links. Call before answering ReadingSpace usage questions or showing its screenshots. This tool only reads the guide.',
+        parameters: {
+          query: { type: 'string', description: 'Question, feature name, or a few keywords in the user’s language. Omit to list topics.' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              version: { type: 'string', required: true },
+              guide: { type: 'string', required: true },
+              topics: { type: 'array', items: { type: 'string' }, required: true },
+              sections: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    title: { type: 'string', required: true },
+                    markdown: { type: 'string', required: true },
+                  },
+                },
+                required: true,
+              },
+            },
+          },
+          render: (_args: unknown, result: GuideAnswer): ContentTextBlock[] => [{
+            type: 'text',
+            text: [
+              `ReadingSpace v${result.version} · [操作手册](<${result.guide}>)`,
+              ...result.sections.map(({ title, markdown }) => `### ${title}\n\n${markdown}`),
+              ...(result.topics.length ? [`手册目录：${result.topics.join('、')}`] : []),
+            ].join('\n\n'),
+          }],
+        },
+        execute: async ({ query = '' }: { query?: string }, exec: ToolRunContext) => {
+          const [guide, manifest] = await Promise.all([
+            readFile(GUIDE_URL, { encoding: 'utf8', signal: exec.signal }),
+            readFile(new URL('../package.json', import.meta.url), { encoding: 'utf8', signal: exec.signal }),
+          ])
+          const entries = readGuideSections(guide)
+          const matches = findGuideSections(entries, query)
+          const guideDirectory = fileURLToPath(new URL('.', GUIDE_URL)).replaceAll('\\', '/')
+          return {
+            version: (JSON.parse(manifest) as { version: string }).version,
+            guide: `${guideDirectory}guide.zh-CN.md`,
+            topics: matches.length ? [] : entries.map(({ title }) => title),
+            sections: matches.map(({ title, markdown }) => ({
+              title,
+              markdown: markdown.replace(
+                /\[!\[([^\]]+)\]\((images\/[a-z\d-]+\.png)\)\]\(\2\)/g,
+                (_preview, caption: string, imagePath: string) => `[${caption}（原图）](<${guideDirectory}${imagePath}>)`,
+              ),
+            })),
+          }
+        },
+      }),
+    ),
+  )
 
   // 1. rs_overview
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_overview',
         description:
@@ -72,7 +208,7 @@ export function registerReadingSpaceTools(
 
   // 2. rs_list_library
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_list_library',
         description: 'List books, articles, and Markdown documents in the ReadingSpace archive shelf with reading progress.',
@@ -94,6 +230,7 @@ export function registerReadingSpaceTools(
             },
           },
           presentationMeta: (_args: unknown, v: { total: number; items: Array<Record<string, unknown>> }) => ({
+            readingSpaceReply: true,
             total: v.total,
             items: v.items.slice(0, 6),
           }),
@@ -126,7 +263,7 @@ export function registerReadingSpaceTools(
 
   // 3. rs_import_url
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_import_url',
         description: 'Fetch an HTTP(S) web article URL, extract clean readable Markdown content, and add it to the ReadingSpace library shelf.',
@@ -164,7 +301,7 @@ export function registerReadingSpaceTools(
 
   // 4. rs_read_document
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_read_document',
         description:
@@ -190,6 +327,8 @@ export function registerReadingSpaceTools(
             title: v.title,
             notePath: v.notePath,
             highlightCount: v.highlightCount,
+            readingSpaceReply: true,
+            ...(v.readingSpaceSource ? { readingSpaceSource: v.readingSpaceSource } : {}),
           }),
           render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
             {
@@ -221,6 +360,9 @@ export function registerReadingSpaceTools(
             content: `${tocLine}${doc.content || '（扫描版或无文本层 PDF 文献，已加载关联高亮与批注上下文）'}`,
             highlightCount: doc.highlights.length,
             highlights: doc.highlights,
+            ...(doc.archive && doc.pdfSummary && doc.pdfSummary.numPages > 0 ? {
+              readingSpaceSource: { archiveId: doc.archive.id, title: doc.title, page: doc.pdfSummary.pageStart },
+            } : {}),
           }
         },
       }),
@@ -229,7 +371,7 @@ export function registerReadingSpaceTools(
 
   // 5. rs_search_knowledge
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_search_knowledge',
         description:
@@ -247,6 +389,7 @@ export function registerReadingSpaceTools(
             },
           },
           presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            readingSpaceReply: true,
             query: v.query,
             totalHits: v.totalHits,
             previewHighlights: Array.isArray(v.highlights) ? (v.highlights as unknown[]).slice(0, 5) : [],
@@ -293,7 +436,7 @@ export function registerReadingSpaceTools(
 
   // 6. rs_save_card_or_note
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_save_card_or_note',
         description:
@@ -411,7 +554,7 @@ export function registerReadingSpaceTools(
 
   // 7. rs_upsert_mindmap
   disposers.push(
-    ctx.tools.register(
+    register(
       defineTool({
         name: 'rs_upsert_mindmap',
         description:
@@ -455,19 +598,19 @@ export function registerReadingSpaceTools(
           exec: ToolRunContext,
         ) => {
           exec.signal.throwIfAborted()
-          const root = JSON.parse(args.rootJson) as MindMapNode
-          if (!root || typeof root.text !== 'string') {
-            throw new Error('rootJson must be a valid MindMapNode object with `text` and `children`.')
+          const rawRoot = parseMindMapJsonResilient<MindMapNode>(args.rootJson, '工具 rs_upsert_mindmap 解析 rootJson')
+          if (!rawRoot || typeof rawRoot !== 'object' || typeof rawRoot.text !== 'string') {
+            throw new Error('rootJson 格式无效：必须为包含字符串 `text` 与数组 `children` 的根节点对象（已有导图未受影响）')
           }
-          root.id ||= 'root'
-          root.children ||= []
+          rawRoot.id ||= 'root'
+          rawRoot.children = Array.isArray(rawRoot.children) ? rawRoot.children : []
           const store = configMgr.getStore()
           const doc = await store.saveMindMap({
             id: args.id,
             title: args.title,
             description: args.description,
             linkedArchiveId: args.linkedArchiveId,
-            root,
+            root: rawRoot,
           })
           return {
             id: doc.id,

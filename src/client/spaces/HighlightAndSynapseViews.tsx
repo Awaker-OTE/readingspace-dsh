@@ -10,17 +10,20 @@ import type {
   TodoRecurrenceRule,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
-import { RsBtnLabel, SpaceIcon, type RsIconName } from '../icons.tsx'
+import { RsBtnLabel, RsIcon, SpaceIcon, type RsIconName } from '../icons.tsx'
+import { ReorderArrows, ReorderHandle, useListReorder } from '../ListReorder.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import {
   annotationQuoteStyle,
   DEFAULT_HIGHLIGHT_PALETTE,
+  primaryModifierLabel,
   resolveColorToken,
   resolveStyleLabel,
   resolveSwatchDisplayColor,
 } from './shared-styles.ts'
+import { TagDisclosure, TagFilterSection } from './TagSections.tsx'
 import { VocabularyFlashcardDeck } from './VocabDeckAndHomeWidgets.tsx'
 
 function formatIcsUtc(ts: number): string {
@@ -85,10 +88,91 @@ function computeDuePreset(preset: '30m' | 'tonight' | 'tomorrow' | 'weekend'): n
   }
   const d = new Date(now)
   const day = d.getDay()
-  const addDays = day === 6 ? 7 : (6 - day + 7) % 7 || 6
-  d.setDate(d.getDate() + addDays)
+  d.setDate(d.getDate() + (6 - day + 7) % 7)
   d.setHours(10, 0, 0, 0)
+  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + (day === 6 ? 1 : 7))
   return d.getTime()
+}
+
+function toDatetimeLocalValue(ms: number | null): string {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+interface TodoReminder {
+  dueAt: number | null
+  priority: TodoPriorityLevel
+  recurrence: TodoRecurrenceRule
+}
+
+export const DEFAULT_TODO_REMINDER: TodoReminder = { dueAt: null, priority: 'none', recurrence: 'none' }
+
+export function TodoReminderFields({ uiStore, value, onChange }: {
+  uiStore: ReadingSpaceUiStore
+  value: TodoReminder
+  onChange: (value: TodoReminder) => void
+}) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const mode = ui.buttonDisplayMode === 'text' ? 'text' : 'both'
+  return (
+    <div className="rs-controls-compact" role="group" aria-label="待办提醒设置"
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+        gap: 8,
+        padding: 8,
+        background: 'var(--rs-surface-subtle)',
+        borderRadius: 'var(--rs-radius-ctrl)',
+        border: '1px solid var(--rs-border)',
+        minWidth: 0,
+        maxWidth: '100%',
+      }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
+        {([
+          ['30m', '30分钟后'],
+          ['tonight', '今晚20:00'],
+          ['tomorrow', '明早09:00'],
+          ['weekend', '本周末'],
+        ] as const).map(([key, label]) => (
+          <button key={key} type="button" className="rs-btn rs-btn-pill"
+            onClick={() => onChange({ ...value, dueAt: computeDuePreset(key) })}
+            style={{ paddingInline: 6 }}>
+            <RsBtnLabel mode={mode} iconStyle={ui.iconStyle} icon="clock" label={label} />
+          </button>
+        ))}
+        <button type="button" className="rs-btn rs-btn-ghost" aria-label="清除提醒时间"
+          title="清除提醒时间" disabled={value.dueAt === null}
+          onClick={() => onChange({ ...value, dueAt: null })} style={{ paddingInline: 6 }}>
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="清除时间" />
+        </button>
+      </div>
+      <input type="datetime-local" className="rs-input" aria-label="提醒时间" value={toDatetimeLocalValue(value.dueAt)}
+        onChange={(event) => {
+          const dueAt = Date.parse(event.target.value)
+          onChange({ ...value, dueAt: Number.isFinite(dueAt) ? dueAt : null })
+        }}
+        style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '5px 8px', fontSize: 11.5 }} />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(120px, 100%), 1fr))', gap: 6, minWidth: 0 }}>
+        <select className="rs-input" aria-label="重复周期" value={value.recurrence}
+          onChange={(event) => onChange({ ...value, recurrence: event.target.value as TodoRecurrenceRule })}
+          style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '5px 8px', fontSize: 11.5 }}>
+          <option value="none">不重复</option>
+          <option value="daily">每天重复</option>
+          <option value="weekly">每周重复</option>
+        </select>
+        <select className="rs-input" aria-label="优先级" value={value.priority}
+          onChange={(event) => onChange({ ...value, priority: event.target.value as TodoPriorityLevel })}
+          style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '5px 8px', fontSize: 11.5 }}>
+          <option value="none">优先级：无</option>
+          <option value="high">优先级：高</option>
+          <option value="medium">优先级：中</option>
+          <option value="low">优先级：低</option>
+        </select>
+      </div>
+    </div>
+  )
 }
 
 function formatDueBadge(dueAt: number): { text: string; overdue: boolean } {
@@ -184,9 +268,36 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [confirmPurgeObsidian, setConfirmPurgeObsidian] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
+  const [focusedCardId, setFocusedCardId] = useState<string | null>(null)
 
   const importedObsidianCount = overview?.importedObsidianHighlights ?? 0
   const canDeleteInDsh = overview?.isStandaloneMode !== false
+
+  // Honor cross-space deep links (#33: vocab tab, #tag filter, or specific standalone highlight focus)
+  useEffect(() => {
+    const tgt = ui.highlightsTarget
+    if (!tgt) return
+    if (tgt.subView) setSubView(tgt.subView)
+    if (tgt.tagFilter !== undefined) setTagFilter(tgt.tagFilter)
+    if (tgt.focusHighlightId) {
+      setQuery('')
+      setStyleFilter('all')
+      setColorFilter('all')
+      setSourceFilter('all')
+      setTagFilter('')
+      setFocusedCardId(tgt.focusHighlightId)
+      const timer = setTimeout(() => {
+        const el = document.querySelector<HTMLElement>(`[data-rs-highlight-id="${tgt.focusHighlightId}"]`)
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }, 120)
+      const clearTimer = setTimeout(() => setFocusedCardId(null), 2600)
+      return () => {
+        clearTimeout(timer)
+        clearTimeout(clearTimer)
+      }
+    }
+    return undefined
+  }, [ui.highlightsTarget?.seq])
 
   const loadCards = useCallback(async () => {
     const res = await rsApi.listHighlights({
@@ -439,21 +550,35 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
             type="button"
             className="rs-segmented-item"
             data-active={subView === 'cards' ? 'true' : 'false'}
+            aria-label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
+            title="查看摘录卡片与批注"
             onClick={() => setSubView('cards')}
             style={{ padding: '5px 14px', fontSize: 12.5 }}
           >
-            <SpaceIcon uiStore={uiStore} name="highlights" size={13.5} />
-            <span>摘录卡片 ({overview?.totalHighlights ?? highlights.length})</span>
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+              iconStyle={ui.iconStyle}
+              icon="highlights"
+              label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
+              size={13.5}
+            />
           </button>
           <button
             type="button"
             className="rs-segmented-item"
             data-active={subView === 'vocab' ? 'true' : 'false'}
+            aria-label="生词与术语本 (闪卡自测)"
+            title="查看生词与术语本并开启闪卡自测"
             onClick={() => setSubView('vocab')}
             style={{ padding: '5px 14px', fontSize: 12.5 }}
           >
-            <SpaceIcon uiStore={uiStore} name="bookMarked" size={13.5} />
-            <span>生词与术语本 (闪卡自测)</span>
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+              iconStyle={ui.iconStyle}
+              icon="vocab"
+              label="生词与术语本 (闪卡自测)"
+              size={13.5}
+            />
           </button>
         </div>
       </div>
@@ -496,14 +621,21 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
           <button
             type="button"
             className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+            aria-label={batchMode ? '退出批量编辑' : '批量管理'}
+            title={batchMode ? '退出卡片批量管理' : '多选卡片进行批量加标签、改色、导出或删除'}
             onClick={() => {
               setBatchMode((v) => !v)
               setSelectedCardIds([])
               setConfirmBatchDelete(false)
             }}
           >
-            <SpaceIcon uiStore={uiStore} name="checkSquare" size={13} />
-            <span>{batchMode ? '退出批量编辑' : '批量管理'}</span>
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="checkSquare"
+              label={batchMode ? '退出批量编辑' : '批量管理'}
+              size={13}
+            />
           </button>
         </div>
 
@@ -511,21 +643,22 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
           <div className="rs-segmented">
             {(
               [
-                ['all', null, '全部样式'],
+                ['all', 'layout', '全部样式'],
                 ['highlight', 'highlighter', '高亮'],
                 ['underline', 'underline', '下划线'],
                 ['wavy', 'wavy', '波浪存疑'],
-              ] as Array<[AnnotationStyle | 'all', RsIconName | null, string]>
+              ] as Array<[AnnotationStyle | 'all', RsIconName, string]>
             ).map(([st, ic, label]) => (
               <button
                 key={st}
                 type="button"
                 className="rs-segmented-item"
                 data-active={styleFilter === st ? 'true' : 'false'}
+                aria-label={label}
+                title={`按样式筛选：${label}`}
                 onClick={() => setStyleFilter(st)}
               >
-                {ic && <SpaceIcon uiStore={uiStore} name={ic} size={12} />}
-                <span>{label}</span>
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={12} />
               </button>
             ))}
           </div>
@@ -536,78 +669,43 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
               type="button"
               className="rs-btn rs-btn-pill"
               data-active={colorFilter === 'all' ? 'true' : 'false'}
+              aria-label="全部语义颜色"
+              title="显示全部语义颜色"
               onClick={() => setColorFilter('all')}
             >
-              全部
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="全部" size={11.5} />
             </button>
             {paletteItems.map((item) => {
               const c = item.id
               const cTok = resolveColorToken(c, ui.colorLabels)
+              const swatchName = item.label || cTok.label
               return (
                 <button
                   key={c}
                   type="button"
                   className="rs-btn rs-btn-pill"
                   data-active={colorFilter === c ? 'true' : 'false'}
+                  aria-label={`按语义色筛选：${swatchName}`}
+                  title={`按语义色筛选：${swatchName}`}
                   onClick={() => setColorFilter(c)}
                 >
                   <span
                     style={{
-                      width: 7,
-                      height: 7,
+                      width: 8,
+                      height: 8,
                       borderRadius: '50%',
                       background: resolveSwatchDisplayColor(c, item.hex),
+                      flexShrink: 0,
                     }}
                   />
-                  <span>{item.label || cTok.label}</span>
+                  {ui.buttonDisplayMode !== 'icon' && <span>{swatchName}</span>}
                 </button>
               )
             })}
           </div>
         </div>
 
-        {/* #Hashtag Cloud Filter Strip */}
-        {(allTagStats.length > 0 || tagFilter) && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              flexWrap: 'wrap',
-              paddingTop: 6,
-              borderTop: '1px solid var(--rs-border)',
-            }}
-          >
-            <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <SpaceIcon uiStore={uiStore} name="tag" size={11.5} />
-              <span>标签筛选：</span>
-            </span>
-            <button
-              type="button"
-              className="rs-btn rs-btn-pill"
-              data-active={tagFilter === '' ? 'true' : 'false'}
-              onClick={() => setTagFilter('')}
-              style={{ padding: '3px 8px', fontSize: 11 }}
-            >
-              全部标签
-            </button>
-            {allTagStats.slice(0, 18).map(({ tag, count }) => (
-              <button
-                key={tag}
-                type="button"
-                className="rs-btn rs-btn-pill"
-                data-active={tagFilter === tag ? 'true' : 'false'}
-                onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}
-                style={{ padding: '3px 8px', fontSize: 11 }}
-              >
-                <span>#{tag}</span>
-                <span className="rs-num" style={{ opacity: 0.65 }}>
-                  {count}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+        <TagFilterSection ui={ui} name="摘录标签筛选" tags={allTagStats} activeTag={tagFilter} onChange={setTagFilter} />
 
         <div
           style={{
@@ -624,21 +722,25 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
             <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>来源：</span>
             {(
               [
-                ['all', '全部来源'],
-                ['native', '阅读器自建'],
-                ['dsh', 'DSH 对话摘录'],
-                ['weread', '微信读书导入'],
-                ...(importedObsidianCount > 0 ? ([['obsidian', `Obsidian 导入 (${importedObsidianCount})`]] as const) : []),
+                ['all', 'layout', '全部来源'],
+                ['native', 'reader', '阅读器自建'],
+                ['dsh', 'messageSquare', 'DSH 对话摘录'],
+                ['weread', 'bookMarked', '微信读书导入'],
+                ...(importedObsidianCount > 0
+                  ? ([['obsidian', 'link', `Obsidian 导入 (${importedObsidianCount})`]] as const)
+                  : []),
               ] as const
-            ).map(([src, label]) => (
+            ).map(([src, ic, label]) => (
               <button
                 key={src}
                 type="button"
                 className="rs-btn rs-btn-pill"
                 data-active={sourceFilter === src ? 'true' : 'false'}
+                aria-label={label}
+                title={`按来源筛选：${label}`}
                 onClick={() => setSourceFilter(src)}
               >
-                {label}
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11.5} />
               </button>
             ))}
           </div>
@@ -651,30 +753,46 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     type="button"
                     className="rs-btn rs-btn-danger-solid"
                     disabled={busyAction}
+                    aria-label="确认仅从 DSH 删除全部导入"
+                    title="仅清理 DSH 本地独立空间中的导入卡片，绝不影响原 Obsidian 库"
                     onClick={() => void handlePurgeObsidianCards()}
                     style={{ fontSize: 11.5, padding: '5px 10px' }}
                   >
-                    <SpaceIcon uiStore={uiStore} name="trash" size={12} />
-                    <span>确认仅从 DSH 删除全部导入 ({importedObsidianCount})</span>
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="check"
+                      label={`确认仅从 DSH 删除全部导入 (${importedObsidianCount})`}
+                      size={12}
+                    />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
                     disabled={busyAction}
+                    aria-label="取消清理"
+                    title="取消清理"
                     onClick={() => setConfirmPurgeObsidian(false)}
                   >
-                    取消
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
                   </button>
                 </>
               ) : (
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-outline"
+                  aria-label="删除 Obsidian 导入内容"
+                  title="仅从 DSH 独立空间移除 Obsidian 导入卡片"
                   onClick={() => setConfirmPurgeObsidian(true)}
                   style={{ fontSize: 11.5, padding: '5px 10px' }}
                 >
-                  <SpaceIcon uiStore={uiStore} name="trash" size={12} />
-                  <span>删除 Obsidian 导入内容 ({importedObsidianCount})</span>
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="trash"
+                    label={`删除 Obsidian 导入内容 (${importedObsidianCount})`}
+                    size={12}
+                  />
                 </button>
               )}
             </div>
@@ -703,14 +821,18 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
+                aria-label="全选当前列表"
+                title="全选当前筛选结果"
                 onClick={() => setSelectedCardIds(highlights.map((h) => h.id))}
                 style={{ padding: '3px 8px', fontSize: 11 }}
               >
-                全选当前列表
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="全选当前列表" size={11} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
+                aria-label="反选"
+                title="反向选择当前列表"
                 onClick={() =>
                   setSelectedCardIds((prev) =>
                     highlights.filter((h) => !prev.includes(h.id)).map((h) => h.id),
@@ -718,16 +840,18 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 }
                 style={{ padding: '3px 8px', fontSize: 11 }}
               >
-                反选
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="swap" label="反选" size={11} />
               </button>
               {selectedCardIds.length > 0 && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
+                  aria-label="清空选择"
+                  title="清空已勾选卡片"
                   onClick={() => setSelectedCardIds([])}
                   style={{ padding: '3px 8px', fontSize: 11 }}
                 >
-                  清空选择
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="清空选择" size={11} />
                 </button>
               )}
             </div>
@@ -737,28 +861,31 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 type="button"
                 className="rs-btn rs-btn-pill"
                 disabled={selectedCardIds.length === 0 || busyAction}
+                aria-label="批量入速记板"
+                title="将所选卡片批量加入速记板"
                 onClick={() => void handleBatchPushSynapse()}
               >
-                <SpaceIcon uiStore={uiStore} name="synapse" size={11.5} />
-                <span>批量入速记板</span>
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="批量入速记板" size={11.5} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
                 disabled={selectedCardIds.length === 0}
+                aria-label="合并发至对话框"
+                title="将所选卡片合并填入 DSH 对话输入框"
                 onClick={handleBatchSendToChat}
               >
-                <SpaceIcon uiStore={uiStore} name="arrowUpRight" size={11.5} />
-                <span>合并发至对话框</span>
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="合并发至对话框" size={11.5} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
                 disabled={selectedCardIds.length === 0}
+                aria-label="导出 Markdown"
+                title="将所选卡片导出为 Markdown 文件"
                 onClick={handleBatchExportMarkdown}
               >
-                <SpaceIcon uiStore={uiStore} name="download" size={11.5} />
-                <span>导出 Markdown</span>
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出 Markdown" size={11.5} />
               </button>
               {canDeleteInDsh &&
                 (confirmBatchDelete ? (
@@ -767,18 +894,28 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                       type="button"
                       className="rs-btn rs-btn-danger-solid"
                       disabled={selectedCardIds.length === 0 || busyAction}
+                      aria-label={`确认删除 ${selectedCardIds.length} 张卡片`}
+                      title="确认仅从 DSH 独立空间删除所选卡片"
                       onClick={() => void handleBatchDelete()}
                       style={{ fontSize: 11.5, padding: '4px 9px' }}
                     >
-                      确认删除 ({selectedCardIds.length})
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="check"
+                        label={`确认删除 (${selectedCardIds.length})`}
+                        size={11.5}
+                      />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
+                      aria-label="取消批量删除"
+                      title="取消批量删除"
                       onClick={() => setConfirmBatchDelete(false)}
                       style={{ fontSize: 11.5, padding: '4px 8px' }}
                     >
-                      取消
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
                     </button>
                   </>
                 ) : (
@@ -786,11 +923,12 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     type="button"
                     className="rs-btn rs-btn-danger-outline"
                     disabled={selectedCardIds.length === 0 || busyAction}
+                    aria-label="批量删除"
+                    title="仅从 DSH 独立空间批量删除所选卡片"
                     onClick={() => setConfirmBatchDelete(true)}
                     style={{ fontSize: 11.5, padding: '4px 9px' }}
                   >
-                    <SpaceIcon uiStore={uiStore} name="trash" size={11.5} />
-                    <span>批量删除</span>
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="批量删除" size={11.5} />
                   </button>
                 ))}
             </div>
@@ -815,10 +953,12 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 type="button"
                 className="rs-btn rs-btn-primary"
                 disabled={selectedCardIds.length === 0 || !batchTagDraft.trim() || busyAction}
+                aria-label="批量加标签"
+                title="为所选卡片批量添加标签"
                 onClick={() => void handleBatchAddTags()}
                 style={{ padding: '4px 9px', fontSize: 11.5 }}
               >
-                + 批量加标签
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="+ 批量加标签" size={11.5} />
               </button>
 
               {selectedCardTags.length > 0 && (
@@ -848,6 +988,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     key={item.id}
                     type="button"
                     disabled={selectedCardIds.length === 0 || busyAction}
+                    aria-label={`批量改为：${item.label}`}
                     title={`批量改为：${item.label}`}
                     onClick={() => void handleBatchUpdateAppearance({ color: item.id })}
                     style={{
@@ -867,20 +1008,22 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
               <div className="rs-segmented" style={{ padding: 2 }}>
                 {(
                   [
-                    ['highlight', '高亮'],
-                    ['underline', '下划'],
-                    ['wavy', '波浪'],
-                  ] as Array<[AnnotationStyle, string]>
-                ).map(([st, label]) => (
+                    ['highlight', 'highlighter', '高亮'],
+                    ['underline', 'underline', '下划'],
+                    ['wavy', 'wavy', '波浪'],
+                  ] as Array<[AnnotationStyle, RsIconName, string]>
+                ).map(([st, ic, label]) => (
                   <button
                     key={st}
                     type="button"
                     className="rs-segmented-item"
                     disabled={selectedCardIds.length === 0 || busyAction}
+                    aria-label={`批量设为${label}`}
+                    title={`批量设为${label}样式`}
                     onClick={() => void handleBatchUpdateAppearance({ style: st })}
                     style={{ padding: '2px 7px', fontSize: 11 }}
                   >
-                    {label}
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11} />
                   </button>
                 ))}
               </div>
@@ -914,6 +1057,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
           return (
             <article
               key={h.id}
+              data-rs-highlight-id={h.id}
               className="rs-card"
               onClick={
                 batchMode
@@ -928,7 +1072,13 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 flexDirection: 'column',
                 justifyContent: 'space-between',
                 gap: 10,
-                border: isCardSelected ? '1.5px solid var(--rs-accent)' : undefined,
+                border:
+                  focusedCardId === h.id
+                    ? '2px solid var(--rs-accent)'
+                    : isCardSelected
+                      ? '1.5px solid var(--rs-accent)'
+                      : undefined,
+                boxShadow: focusedCardId === h.id ? '0 0 0 4px var(--rs-accent-soft)' : undefined,
                 cursor: batchMode ? 'pointer' : 'default',
               }}
             >
@@ -1059,92 +1209,69 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   </span>
                 </div>
 
-                {/* Card #Hashtag Chips & Quick Inline Tag Adder */}
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginBottom: 8 }}
-                >
-                  {cleanTags.map((tag) => (
-                    <span
-                      key={tag}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        padding: '1px 7px',
-                        borderRadius: 99,
-                        fontSize: 11,
-                        background: tagFilter === tag ? 'var(--rs-accent-soft)' : 'var(--rs-surface-subtle)',
-                        color: tagFilter === tag ? 'var(--rs-accent)' : 'var(--rs-ink-2)',
-                        border: '1px solid var(--rs-border)',
-                      }}
-                    >
-                      <span
-                        onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}
-                        title={`按 #${tag} 筛选卡片`}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        #{tag}
-                      </span>
-                      {canDeleteInDsh && (
+                <div onClick={(event) => event.stopPropagation()} style={{ marginBottom: 8 }}>
+                  <TagDisclosure ui={ui} count={cleanTags.length} editing={addingTagForId === h.id}
+                    actions={addingTagForId === h.id ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          type="text"
+                          list="rs-highlight-tag-suggestions"
+                          className="rs-input"
+                          value={singleTagDraft}
+                          onChange={(e) => setSingleTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleAddSingleCardTags(h.id)
+                            if (e.key === 'Escape') setAddingTagForId(null)
+                          }}
+                          placeholder="#标签 回车保存"
+                          autoFocus
+                          style={{ width: 116, fontSize: 11, padding: '2px 6px' }}
+                        />
                         <button
                           type="button"
-                          onClick={() => void handleRemoveSingleCardTag(h.id, tag)}
-                          title={`移除 #${tag}`}
-                          style={{
-                            border: 'none',
-                            background: 'transparent',
-                            color: 'var(--rs-ink-3)',
-                            cursor: 'pointer',
-                            padding: '0 1px',
-                            fontSize: 11,
-                            lineHeight: 1,
-                          }}
+                          className="rs-btn rs-btn-primary"
+                          aria-label="确定添加标签"
+                          title="确定添加标签"
+                          onClick={() => void handleAddSingleCardTags(h.id)}
+                          style={{ padding: '2px 6px', fontSize: 10.5 }}
                         >
-                          ×
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确定" size={10.5} />
                         </button>
-                      )}
-                    </span>
-                  ))}
-
-                  {addingTagForId === h.id ? (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <input
-                        type="text"
-                        list="rs-highlight-tag-suggestions"
-                        className="rs-input"
-                        value={singleTagDraft}
-                        onChange={(e) => setSingleTagDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleAddSingleCardTags(h.id)
-                          if (e.key === 'Escape') setAddingTagForId(null)
-                        }}
-                        placeholder="#标签 回车保存"
-                        autoFocus
-                        style={{ width: 116, fontSize: 11, padding: '2px 6px' }}
-                      />
+                      </span>
+                    ) : (
                       <button
                         type="button"
-                        className="rs-btn rs-btn-primary"
-                        onClick={() => void handleAddSingleCardTags(h.id)}
-                        style={{ padding: '2px 6px', fontSize: 10.5 }}
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="添加标签"
+                        title="为此卡片添加 #标签"
+                        onClick={() => {
+                          setAddingTagForId(h.id)
+                          setSingleTagDraft('')
+                        }}
+                        style={{ padding: '1px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
                       >
-                        确定
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="添加标签" size={10.5} />
                       </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-ghost"
-                      onClick={() => {
-                        setAddingTagForId(h.id)
-                        setSingleTagDraft('')
-                      }}
-                      style={{ padding: '1px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
-                    >
-                      + 标签
-                    </button>
-                  )}
+                    )}>
+                    <div className="rs-tag-list">
+                      {cleanTags.map((tag) => (
+                        <span key={tag} className="rs-tag-chip">
+                          <button type="button" className="rs-btn rs-btn-pill" data-active={tagFilter === tag}
+                            aria-label={`按 #${tag} 筛选卡片`} aria-pressed={tagFilter === tag} title={`按 #${tag} 筛选卡片`}
+                            onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}>
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} />
+                          </button>
+                          {canDeleteInDsh && (
+                            <button type="button" className="rs-btn rs-btn-ghost"
+                              aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
+                              onClick={() => void handleRemoveSingleCardTag(h.id, tag)}>
+                              <RsIcon name="close" mode={ui.iconStyle} size={10} />
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </TagDisclosure>
                 </div>
 
                 {h.comments && h.comments.length > 0 && (
@@ -1184,8 +1311,14 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                       placeholder="输入批注（可带 #标签 自动提取）..."
                       style={{ flex: 1 }}
                     />
-                    <button type="button" className="rs-btn rs-btn-primary" onClick={() => void handleSaveComment(h.id)}>
-                      保存
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-primary"
+                      aria-label="保存批注"
+                      title="保存批注"
+                      onClick={() => void handleSaveComment(h.id)}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={12} />
                     </button>
                   </div>
                 )}
@@ -1206,6 +1339,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="引用卡片"
                   title="作为引用填入对话输入框"
                   onClick={() => {
                     const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
@@ -1220,7 +1354,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
-                    icon="arrowUpRight"
+                    icon="quote"
                     label="引用"
                     size={11.5}
                   />
@@ -1228,6 +1362,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="加入速记板"
                   title="加入速记板"
                   onClick={() => {
                     void rsApi
@@ -1255,6 +1390,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="加入思维导图"
                   title="加入思维导图"
                   onClick={() => {
                     void rsApi.attachHighlightToMindMap(h.id).then(({ mindMap, alreadyAttached, nodeId }) => {
@@ -1275,9 +1411,35 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                     size={11.5}
                   />
                 </button>
+                {canDeleteInDsh && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    aria-label="加入闪卡自测"
+                    title="将此摘录卡片加入生词与闪卡自测问答队列"
+                    onClick={() => {
+                      void rsApi.enrollHighlightAsFlashcard(h.id).then((res) => {
+                        uiStore.bumpRefresh()
+                        uiStore.showToast(
+                          res.alreadyExists ? '该摘录卡片已在闪卡自测队列中' : '已加入闪卡自测！可在生词与术语本或主页闪卡速测复习',
+                        )
+                        void onReloadOverview()
+                      })
+                    }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="vocab"
+                      label="加入闪卡"
+                      size={11.5}
+                    />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
+                  aria-label="添加批注"
                   title="添加批注"
                   onClick={() => {
                     setCommentingId(commentingId === h.id ? null : h.id)
@@ -1309,25 +1471,30 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                           type="button"
                           className="rs-btn rs-btn-danger-solid"
                           disabled={busyAction}
+                          aria-label="确认删除此卡片"
+                          title="确认仅从 DSH 独立空间删除此卡片"
                           onClick={() => void handleDeleteCard(h.id)}
                           style={{ fontSize: 11.5, padding: '4px 9px', whiteSpace: 'nowrap' }}
                         >
-                          确认删除
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11.5} />
                         </button>
                         <button
                           type="button"
                           className="rs-btn rs-btn-pill"
                           disabled={busyAction}
+                          aria-label="取消删除"
+                          title="取消删除"
                           onClick={() => setConfirmDeleteId(null)}
                           style={{ fontSize: 11.5, padding: '4px 8px', whiteSpace: 'nowrap' }}
                         >
-                          取消
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
+                        aria-label="删除卡片"
                         onClick={() => setConfirmDeleteId(h.id)}
                         title="仅从 DSH 独立空间删除此卡片（不影响外部原库）"
                         style={{ fontSize: 11.5, padding: '4px 8px', color: 'var(--rs-danger)', whiteSpace: 'nowrap' }}
@@ -1356,7 +1523,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
 
 /**
  * Full-Featured `速记板` (`SynapsePromptBoard`):
- * - Drag-and-drop card reordering (`synapse.setOrder`) + fine-grained `↑ / ↓`
+ * - Drag-and-drop card reordering and step-by-step movement within each section
  * - Independent per-item `[填入 ↗]`, `[复制]`, `[编辑]`, `[置顶]`
  * - Toolbar visibility customization (`synapse-toolbar`)
  */
@@ -1365,6 +1532,7 @@ export function SynapsePromptBoard({
   onReloadOverview,
   onInsertToComposer,
   compact = false,
+  maxListHeight,
 }: {
   uiStore: ReadingSpaceUiStore
   onReloadOverview: () => Promise<void>
@@ -1373,6 +1541,7 @@ export function SynapsePromptBoard({
     plainDraftMode?: boolean,
   ) => void
   compact?: boolean
+  maxListHeight?: string
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [staging, setStaging] = useState<SynapsePromptItem[]>([])
@@ -1386,8 +1555,7 @@ export function SynapsePromptBoard({
   const [confirmClearAll, setConfirmClearAll] = useState(false)
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
 
-  const [draggingId, setDraggingId] = useState<string | null>(null)
-  const [dragOverId, setDragOverId] = useState<string | null>(null)
+  const [reordering, setReordering] = useState(false)
 
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
   const [editItemTitle, setEditItemTitle] = useState('')
@@ -1402,38 +1570,28 @@ export function SynapsePromptBoard({
     void reloadStaging()
   }, [reloadStaging, ui.refreshTick])
 
-  const { activeList, completedList } = useMemo(() => {
-    const active = staging.filter((s) => !s.completedAt)
-    const completed = staging.filter((s) => Boolean(s.completedAt))
-    active.sort((a, b) => {
-      const pa = a.pinnedAt ?? 0
-      const pb = b.pinnedAt ?? 0
-      if (pa !== pb) return pb - pa
-      return 0
-    })
-    return { activeList: active, completedList: completed }
+  const { activeList, completedList, orderGroups } = useMemo(() => {
+    const pinned = staging.filter((item) => item.pinnedAt && !item.completedAt)
+    const regular = staging.filter((item) => !item.pinnedAt && !item.completedAt)
+    return {
+      activeList: [...pinned, ...regular],
+      completedList: staging.filter((item) => Boolean(item.completedAt)),
+      orderGroups: [pinned.map((item) => item.id), regular.map((item) => item.id)],
+    }
   }, [staging])
 
-  const handleDropReorder = async (targetId: string) => {
-    const srcId = draggingId
-    setDraggingId(null)
-    setDragOverId(null)
-    if (!srcId || srcId === targetId) return
-    const nextActive = [...activeList]
-    const fromIdx = nextActive.findIndex((x) => x.id === srcId)
-    const toIdx = nextActive.findIndex((x) => x.id === targetId)
-    if (fromIdx < 0 || toIdx < 0) return
-    const [moved] = nextActive.splice(fromIdx, 1)
-    nextActive.splice(toIdx, 0, moved)
-    const nextAllIds = [...nextActive.map((x) => x.id), ...completedList.map((x) => x.id)]
-    setStaging([...nextActive, ...completedList])
+  const getRowOrder = useListReorder(orderGroups, async (from, to) => {
+    setReordering(true)
     try {
-      const res = await rsApi.setSynapseOrder(nextAllIds)
-      setStaging(res.synapsePrompts)
-    } catch {
-      void reloadStaging()
+      const { synapsePrompts } = await rsApi.reorderSynapse(from, to)
+      setStaging(synapsePrompts)
+      uiStore.bumpRefresh()
+    } catch (error) {
+      uiStore.showToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setReordering(false)
     }
-  }
+  }, reordering || editingItemId !== null)
 
   const handleAddStaging = async () => {
     if (!stagingInput.trim()) return
@@ -1539,6 +1697,51 @@ export function SynapsePromptBoard({
     uiStore.showToast('已清空速记板')
   }
 
+  // Synapse -> QuickNote / Todo Conversion Dialog State (#22)
+  const [convertPromptModal, setConvertPromptModal] = useState<{
+    ids: string[]
+    kind: 'note' | 'todo'
+  } | null>(null)
+  const [rememberConvertChoice, setRememberConvertChoice] = useState(false)
+
+  const executeSynapseConversion = async (
+    ids: string[],
+    kind: 'note' | 'todo',
+    removeSource: boolean,
+    remember?: boolean,
+  ) => {
+    if (ids.length === 0) return
+    if (remember) {
+      uiStore.setSynapseConvertBehavior(removeSource ? 'move' : 'keep', true)
+    }
+    const res = await rsApi.convertSynapseToQuickNote(ids, kind, removeSource)
+    setStaging(res.synapsePrompts)
+    setCheckedIds((prev) => prev.filter((id) => !ids.includes(id)))
+    setConvertPromptModal(null)
+    setRememberConvertChoice(false)
+    uiStore.bumpRefresh()
+    await onReloadOverview()
+    const targetName = kind === 'todo' ? '阅读待办' : '灵感闪念'
+    uiStore.showToast(
+      `已转为 ${res.createdNotes.length} 条${targetName}${removeSource ? '（已从速记板移除）' : '（保留原速记）'}`,
+    )
+  }
+
+  const requestConvertSynapse = (ids: string[], kind: 'note' | 'todo') => {
+    if (ids.length === 0) return
+    const behavior = ui.synapseConvertBehavior ?? 'ask'
+    if (behavior === 'move') {
+      void executeSynapseConversion(ids, kind, true, false)
+      return
+    }
+    if (behavior === 'keep') {
+      void executeSynapseConversion(ids, kind, false, false)
+      return
+    }
+    setRememberConvertChoice(false)
+    setConvertPromptModal({ ids, kind })
+  }
+
   const handleComposeBundle = (itemsToCompose: SynapsePromptItem[]) => {
     if (!onInsertToComposer) return
     if (itemsToCompose.length === 0 && !customInstruction.trim()) {
@@ -1566,52 +1769,48 @@ export function SynapsePromptBoard({
     )
   }
 
+  const cleanDisplayTitle = (raw: string, fallbackContent: string): string => {
+    const cleaned = (raw || '')
+      .replace(/<\/?readingspace-(?:card|note|synapse-bundle|mindmap(?:-subtree)?)\b[^>]*>/gi, ' ')
+      .replace(/<\/?[a-z][\w-]*\b[^>]*>/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) return cleaned
+    const fromBody = (fallbackContent || '')
+      .replace(/<\/?readingspace-(?:card|note|synapse-bundle|mindmap(?:-subtree)?)\b[^>]*>/gi, ' ')
+      .replace(/<\/?[a-z][\w-]*\b[^>]*>/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 28)
+    return fromBody || '速记片段'
+  }
+
   const renderItemCard = (item: SynapsePromptItem, idx: number, isCompletedSection = false) => {
     const isEditing = editingItemId === item.id
     const isChecked = checkedIds.includes(item.id)
+    const displayTitle = cleanDisplayTitle(item.title, item.content)
     const lineCount = item.content.split('\n').length
     const isLong = lineCount > 3 || item.content.length > 140
     const isExpanded = Boolean(expandedIds[item.id])
-    const canDrag = !isEditing && !isCompletedSection
-    const isDropTarget = dragOverId === item.id && draggingId !== item.id
+    const canReorder = !isEditing && !isCompletedSection
+    const row = getRowOrder(item.id)
+    const reorderProps = { row, label: displayTitle, mode: ui.buttonDisplayMode, iconStyle: ui.iconStyle }
 
     return (
       <div
         key={item.id}
-        draggable={canDrag}
-        onDragStart={(e) => {
-          if (!canDrag) return
-          setDraggingId(item.id)
-          e.dataTransfer.effectAllowed = 'move'
-          e.dataTransfer.setData('text/plain', item.id)
-        }}
-        onDragOver={(e) => {
-          if (!canDrag || !draggingId) return
-          e.preventDefault()
-          if (dragOverId !== item.id) setDragOverId(item.id)
-        }}
-        onDragEnd={() => {
-          setDraggingId(null)
-          setDragOverId(null)
-        }}
-        onDrop={(e) => {
-          if (!canDrag) return
-          e.preventDefault()
-          void handleDropReorder(item.id)
-        }}
+        {...row.target}
         style={{
           padding: compact ? '8px 9px' : '9px 11px',
           borderRadius: 'var(--rs-radius-ctrl)',
           background: item.pinnedAt ? 'var(--rs-accent-soft)' : 'var(--rs-surface-subtle)',
-          border: isDropTarget
-            ? '1.5px dashed var(--rs-accent)'
-            : isChecked || item.pinnedAt
-              ? '1px solid var(--rs-accent)'
-              : '1px solid var(--rs-border)',
-          opacity: draggingId === item.id ? 0.52 : isCompletedSection ? 0.68 : 1,
+          border: isChecked || item.pinnedAt ? '1px solid var(--rs-accent)' : '1px solid var(--rs-border)',
+          opacity: isCompletedSection ? 0.68 : 1,
           display: 'flex',
           flexDirection: 'column',
-          gap: 5,
+          gap: 6,
+          minWidth: 0,
+          flexShrink: 0,
         }}
       >
         {isEditing ? (
@@ -1635,38 +1834,31 @@ export function SynapsePromptBoard({
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
+                aria-label="取消编辑"
+                title="取消编辑"
                 onClick={() => setEditingItemId(null)}
                 style={{ fontSize: 11, padding: '3px 8px' }}
               >
-                取消
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
+                aria-label="保存速记"
+                title="保存速记修改"
                 onClick={() => void handleSaveInlineEdit()}
                 style={{ fontSize: 11, padding: '3px 9px' }}
               >
-                保存
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11} />
               </button>
             </div>
           </div>
         ) : (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            {/* Top Row: Handle + Checkbox + Title + Pure Close Icon (#27, #29) */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-                {canDrag && (
-                  <span
-                    title="按住上下拖动调整顺序"
-                    style={{
-                      display: 'inline-flex',
-                      color: 'var(--rs-ink-3)',
-                      cursor: 'grab',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <SpaceIcon uiStore={uiStore} name="grip" size={12} />
-                  </span>
-                )}
+                {canReorder && <ReorderHandle {...reorderProps} />}
                 {multiSelectMode ? (
                   <input
                     type="checkbox"
@@ -1692,6 +1884,7 @@ export function SynapsePromptBoard({
                   <span style={{ color: 'var(--rs-accent)', fontSize: 11, fontWeight: 700, flexShrink: 0 }}>置顶</span>
                 )}
                 <span
+                  title={displayTitle}
                   style={{
                     fontWeight: 600,
                     fontSize: 12,
@@ -1700,6 +1893,7 @@ export function SynapsePromptBoard({
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
+                    minWidth: 0,
                   }}
                 >
                   {!isCompletedSection && (
@@ -1707,101 +1901,131 @@ export function SynapsePromptBoard({
                       #{idx + 1}
                     </span>
                   )}
-                  {item.title}
+                  {displayTitle}
                 </span>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                {onInsertToComposer && (
-                  <button
-                    type="button"
-                    className="rs-btn rs-btn-primary"
-                    onClick={() => handleSendSingleItem(item)}
-                    title="仅将当前这一条直接填入 DSH 对话输入框（不捆绑其他条目）"
-                    style={{ padding: '2px 7px', fontSize: 11 }}
-                  >
-                    <span>填入</span>
-                    <SpaceIcon uiStore={uiStore} name="arrowUpRight" size={10.5} />
-                  </button>
-                )}
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="删除此条"
+                onClick={() =>
+                  void rsApi.deleteSynapse(item.id).then((r) => {
+                    setStaging(r.synapsePrompts)
+                    void onReloadOverview()
+                  })
+                }
+                title="删除此条"
+                style={{ padding: '2px 4px', height: 22, color: 'var(--rs-ink-3)', flexShrink: 0 }}
+              >
+                <RsIcon name="close" mode={ui.iconStyle} size={12} />
+              </button>
+            </div>
 
+            {/* Compact Multi-Row Wrapping Action Toolbar (#29: Zero Right-Edge Overflow in `both` Mode!) */}
+            <div
+              className="rs-controls-compact"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                flexWrap: 'wrap',
+                minWidth: 0,
+                width: '100%',
+              }}
+            >
+              {onInsertToComposer && (
                 <button
                   type="button"
-                  className="rs-btn rs-btn-ghost"
-                  onClick={() => handleCopyItem(item)}
-                  title="复制此条文本"
-                  style={{ padding: '2px 5px' }}
+                  className="rs-btn rs-btn-primary"
+                  aria-label="填入对话框"
+                  onClick={() => handleSendSingleItem(item)}
+                  title="仅将当前这一条直接填入 DSH 对话输入框（不捆绑其他条目）"
+                  style={{ padding: '2px 7px', fontSize: 11 }}
                 >
-                  <SpaceIcon uiStore={uiStore} name="copy" size={11} />
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="arrowUpRight"
+                    label="填入"
+                    size={10.5}
+                    iconPosition="right"
+                  />
                 </button>
+              )}
 
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="转为灵感闪念"
+                onClick={() => requestConvertSynapse([item.id], 'note')}
+                title="将此条速记转为长期沉淀的灵感闪念"
+                style={{ padding: '2px 5px', fontSize: 10.5 }}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="转闪念" size={11} />
+              </button>
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="转为阅读待办"
+                onClick={() => requestConvertSynapse([item.id], 'todo')}
+                title="将此条速记转为阅读待办清单项"
+                style={{ padding: '2px 5px', fontSize: 10.5 }}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="转待办" size={11} />
+              </button>
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="复制此条文本"
+                onClick={() => handleCopyItem(item)}
+                title="复制此条文本"
+                style={{ padding: '2px 5px', fontSize: 10.5 }}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11} />
+              </button>
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="编辑此条内容"
+                onClick={() => {
+                  setEditingItemId(item.id)
+                  setEditItemTitle(displayTitle)
+                  setEditItemContent(item.content)
+                }}
+                title="编辑此条内容"
+                style={{ padding: '2px 5px', fontSize: 10.5 }}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="编辑" size={11} />
+              </button>
+
+              {!isCompletedSection && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  onClick={() => {
-                    setEditingItemId(item.id)
-                    setEditItemTitle(item.title)
-                    setEditItemContent(item.content)
+                  aria-label={item.pinnedAt ? '取消置顶' : '置顶此条'}
+                  onClick={() => void handleTogglePin(item)}
+                  title={item.pinnedAt ? '取消置顶' : '置顶此条'}
+                  style={{
+                    padding: '2px 5px',
+                    fontSize: 10.5,
+                    color: item.pinnedAt ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
                   }}
-                  title="编辑此条内容"
-                  style={{ padding: '2px 5px' }}
                 >
-                  <SpaceIcon uiStore={uiStore} name="pencil" size={11} />
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="pin"
+                    label={item.pinnedAt ? '取消置顶' : '置顶'}
+                    size={11}
+                  />
                 </button>
+              )}
 
-                {!isCompletedSection && (
-                  <button
-                    type="button"
-                    className="rs-btn rs-btn-ghost"
-                    onClick={() => void handleTogglePin(item)}
-                    title={item.pinnedAt ? '取消置顶' : '置顶此条'}
-                    style={{
-                      padding: '2px 5px',
-                      color: item.pinnedAt ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
-                    }}
-                  >
-                    <SpaceIcon uiStore={uiStore} name="pin" size={11} />
-                  </button>
-                )}
-
-                {!compact && !isCompletedSection && (
-                  <>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-ghost"
-                      onClick={() => void rsApi.reorderSynapse(item.id, 'up').then((r) => setStaging(r.synapsePrompts))}
-                      title="上移"
-                      style={{ padding: '2px 5px', fontSize: 11 }}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-ghost"
-                      onClick={() => void rsApi.reorderSynapse(item.id, 'down').then((r) => setStaging(r.synapsePrompts))}
-                      title="下移"
-                      style={{ padding: '2px 5px', fontSize: 11 }}
-                    >
-                      ↓
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-ghost"
-                  onClick={() =>
-                    void rsApi.deleteSynapse(item.id).then((r) => {
-                      setStaging(r.synapsePrompts)
-                      void onReloadOverview()
-                    })
-                  }
-                  title="删除此条"
-                  style={{ padding: '2px 5px', color: 'var(--rs-ink-3)' }}
-                >
-                  <SpaceIcon uiStore={uiStore} name="close" size={11} />
-                </button>
-              </div>
+              {canReorder && <ReorderArrows {...reorderProps} />}
             </div>
 
             <div
@@ -1810,6 +2034,7 @@ export function SynapsePromptBoard({
                 fontSize: 12,
                 color: 'var(--rs-ink-2)',
                 whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
                 lineHeight: 1.55,
                 ...(isLong && !isExpanded
                   ? {
@@ -1828,6 +2053,8 @@ export function SynapsePromptBoard({
               <div>
                 <button
                   type="button"
+                  aria-label={isExpanded ? '收起全文' : '展开全文'}
+                  title={isExpanded ? '收起全文' : '展开全文'}
                   onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !isExpanded }))}
                   style={{
                     border: 'none',
@@ -1836,9 +2063,18 @@ export function SynapsePromptBoard({
                     color: 'var(--rs-accent)',
                     fontSize: 11,
                     cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
                   }}
                 >
-                  {isExpanded ? '收起全文 ▲' : '展开全文 ▼'}
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon={isExpanded ? 'chevronUp' : 'chevronDown'}
+                    label={isExpanded ? '收起全文' : '展开全文'}
+                    size={11}
+                  />
                 </button>
               </div>
             )}
@@ -1854,27 +2090,144 @@ export function SynapsePromptBoard({
         display: 'flex',
         flexDirection: 'column',
         gap: compact ? 8 : 11,
-        flex: compact ? 1 : undefined,
-        minHeight: compact ? 0 : undefined,
+        flex: compact ? 1 : '1 1 auto',
+        minHeight: 0,
+        minWidth: 0,
         padding: compact ? 10 : 0,
       }}
     >
       {!compact && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-          <div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexShrink: 0, minWidth: 0 }}>
+          <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7 }}>
               <SpaceIcon uiStore={uiStore} name="synapse" size={15} />
               <span>速记板</span>
+              {activeList.length > 0 && (
+                <span className="rs-count-pill rs-num" title={`当前待处理 ${activeList.length} 条速记`}>
+                  {activeList.length}
+                </span>
+              )}
             </div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2, lineHeight: 1.45 }}>
-              支持按住左侧把手上下拖动调整顺序，单条「填入 ↗」直达对话框，或多选合并组装发送。
+              拖动把手或使用上移、下移调整顺序。单条可填入对话框，多条可合并后填入。
             </div>
           </div>
         </div>
       )}
 
       {/* Quick Add Input */}
-      <div style={{ display: 'flex', gap: 6 }}>
+      {convertPromptModal && (
+        <div
+          className="rs-card"
+          style={{
+            padding: '12px 14px',
+            border: '1.5px solid var(--rs-accent)',
+            background: 'var(--rs-surface)',
+            boxShadow: 'var(--rs-shadow-pop)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontWeight: 600, fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <SpaceIcon
+                uiStore={uiStore}
+                name={convertPromptModal.kind === 'todo' ? 'checkSquare' : 'lightbulb'}
+                size={14}
+              />
+              <span>
+                将 {convertPromptModal.ids.length} 条速记转为
+                {convertPromptModal.kind === 'todo' ? '「阅读待办」' : '「灵感闪念」'}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="rs-btn rs-btn-ghost"
+              aria-label="关闭弹窗"
+              title="关闭"
+              onClick={() => setConvertPromptModal(null)}
+              style={{ padding: '2px 5px', fontSize: 11 }}
+            >
+              <RsIcon name="close" mode={ui.iconStyle} size={12} />
+            </button>
+          </div>
+
+          <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
+            请选择转换后对原速记板条目的处理方式：
+          </div>
+
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 11.5,
+              color: 'var(--rs-ink-2)',
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={rememberConvertChoice}
+              onChange={(e) => setRememberConvertChoice(e.target.checked)}
+              style={{ accentColor: 'var(--rs-accent)' }}
+            />
+            <span>以后不再提醒，默认使用我本次点击的方式（可在「设置 → 外观与导航」中随时修改）</span>
+          </label>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 7, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              aria-label="转存但保留原速记"
+              title="复制生成闪念/待办，同时保留速记板中的原条目"
+              onClick={() =>
+                void executeSynapseConversion(
+                  convertPromptModal.ids,
+                  convertPromptModal.kind,
+                  false,
+                  rememberConvertChoice,
+                )
+              }
+              style={{ fontSize: 11.5, padding: '5px 10px' }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="copy"
+                label="保留原速记"
+                size={11.5}
+              />
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              aria-label="转存并从速记板移除"
+              title="转为闪念/待办后自动从速记板移除该条目"
+              onClick={() =>
+                void executeSynapseConversion(
+                  convertPromptModal.ids,
+                  convertPromptModal.kind,
+                  true,
+                  rememberConvertChoice,
+                )
+              }
+              style={{ fontSize: 11.5, padding: '5px 11px' }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="archiveRestore"
+                label="转存并移除原速记"
+                size={11.5}
+              />
+            </button>
+          </div>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 6, flexShrink: 0, minWidth: 0 }}>
         <input
           type="text"
           className="rs-input"
@@ -1888,29 +2241,39 @@ export function SynapsePromptBoard({
           type="button"
           className="rs-btn rs-btn-primary"
           disabled={!stagingInput.trim()}
+          aria-label="添加速记"
+          title="添加到速记板"
           onClick={() => void handleAddStaging()}
-          style={{ padding: compact ? '5px 9px' : '6px 11px', fontSize: 12 }}
+          style={{ padding: compact ? '5px 9px' : '6px 11px', fontSize: 12, flexShrink: 0 }}
         >
-          + 添加
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="添加" size={12} />
         </button>
       </div>
 
       {/* Batch, Sort & Customizable Utility Bar */}
       {staging.length > 0 && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 5, flexShrink: 0, minWidth: 0 }}>
           <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
             {isToolbarItemVisible(ui, 'synapse-toolbar', 'multiSelect') && (
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
                 data-active={multiSelectMode ? 'true' : 'false'}
+                aria-label={multiSelectMode ? '退出多选' : '多选/合并'}
+                title={multiSelectMode ? '退出多选模式' : '开启多选合并模式'}
                 onClick={() => {
                   setMultiSelectMode((v) => !v)
                   setCheckedIds([])
                 }}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                <span>{multiSelectMode ? '退出多选' : '多选/合并'}</span>
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="checkSquare"
+                  label={multiSelectMode ? '退出多选' : '多选/合并'}
+                  size={10.5}
+                />
               </button>
             )}
 
@@ -1918,12 +2281,18 @@ export function SynapsePromptBoard({
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
+                aria-label={sortOrder === 'desc' ? '最新在前' : '最早在前'}
                 onClick={() => void handleToggleSortByTime()}
                 title="按创建时间正序/倒序排列"
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
-                <SpaceIcon uiStore={uiStore} name="arrowUpDown" size={10.5} />
-                <span>{sortOrder === 'desc' ? '最新在前' : '最早在前'}</span>
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="arrowUpDown"
+                  label={sortOrder === 'desc' ? '最新在前' : '最早在前'}
+                  size={10.5}
+                />
               </button>
             )}
 
@@ -1931,23 +2300,72 @@ export function SynapsePromptBoard({
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
+                aria-label={`合并为一条 (${checkedIds.length})`}
+                title="将勾选片段合并为一条"
                 onClick={() => void handleMergeChecked()}
                 style={{ padding: '2px 8px', fontSize: 11, color: 'var(--rs-accent)' }}
               >
-                <SpaceIcon uiStore={uiStore} name="gitMerge" size={11} />
-                <span>合并为一条 ({checkedIds.length})</span>
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="gitMerge"
+                  label={`合并为一条 (${checkedIds.length})`}
+                  size={11}
+                />
               </button>
             )}
 
             {multiSelectMode && checkedIds.length > 0 && (
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                onClick={() => void handleBatchDeleteChecked()}
-                style={{ padding: '2px 7px', fontSize: 11, color: 'var(--rs-danger)' }}
-              >
-                删除所选 ({checkedIds.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label={`转为闪念 (${checkedIds.length})`}
+                  title="将所选速记批量转为灵感闪念"
+                  onClick={() => requestConvertSynapse(checkedIds, 'note')}
+                  style={{ padding: '2px 7px', fontSize: 11 }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="lightbulb"
+                    label={`转闪念 (${checkedIds.length})`}
+                    size={11}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label={`转为待办 (${checkedIds.length})`}
+                  title="将所选速记批量转为阅读待办"
+                  onClick={() => requestConvertSynapse(checkedIds, 'todo')}
+                  style={{ padding: '2px 7px', fontSize: 11 }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="checkSquare"
+                    label={`转待办 (${checkedIds.length})`}
+                    size={11}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label={`删除所选 (${checkedIds.length})`}
+                  title="删除已勾选速记"
+                  onClick={() => void handleBatchDeleteChecked()}
+                  style={{ padding: '2px 7px', fontSize: 11, color: 'var(--rs-danger)' }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="trash"
+                    label={`删除所选 (${checkedIds.length})`}
+                    size={11}
+                  />
+                </button>
+              </>
             )}
           </div>
 
@@ -1958,28 +2376,34 @@ export function SynapsePromptBoard({
                   <button
                     type="button"
                     className="rs-btn rs-btn-danger-solid"
+                    aria-label="确认清空速记板"
+                    title="确认清空全部速记"
                     onClick={() => void handleClearAll()}
                     style={{ padding: '2px 7px', fontSize: 10.5 }}
                   >
-                    确认清空
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认清空" size={10.5} />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
+                    aria-label="取消清空"
+                    title="取消清空"
                     onClick={() => setConfirmClearAll(false)}
                     style={{ padding: '2px 6px', fontSize: 10.5 }}
                   >
-                    取消
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={10.5} />
                   </button>
                 </span>
               ) : (
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
+                  aria-label="清空速记板"
+                  title="清空速记板"
                   onClick={() => setConfirmClearAll(true)}
                   style={{ padding: '2px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
                 >
-                  清空
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="清空" size={11} />
                 </button>
               ))}
 
@@ -2002,11 +2426,22 @@ export function SynapsePromptBoard({
       {/* Scrollable Items List */}
       <div
         className="rs-scroll"
+        data-rs-synapse-list="true"
         style={{
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
-          ...(compact ? { flex: 1, overflowY: 'auto', minHeight: 0 } : {}),
+          minWidth: 0,
+          minHeight: 0,
+          overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          padding: '2px 3px 2px 1px',
+          ...(compact
+            ? { flex: 1 }
+            : {
+                flex: '1 1 auto',
+                maxHeight: maxListHeight ?? 'clamp(220px, calc(100vh - 360px), 480px)',
+              }),
         }}
       >
         {activeList.map((item, idx) => renderItemCard(item, idx, false))}
@@ -2022,12 +2457,18 @@ export function SynapsePromptBoard({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
+              aria-label={`已完成归档 (${completedList.length})`}
+              title={showCompleted ? '收起已完成归档' : '展开已完成归档'}
               onClick={() => setShowCompleted((v) => !v)}
               style={{ padding: '3px 6px', fontSize: 11.5, color: 'var(--rs-ink-3)' }}
             >
-              <span>
-                {showCompleted ? '▾' : '▸'} 已完成归档 ({completedList.length})
-              </span>
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon={showCompleted ? 'chevronDown' : 'chevronRight'}
+                label={`已完成归档 (${completedList.length})`}
+                size={11}
+              />
             </button>
             {showCompleted && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 5 }}>
@@ -2045,7 +2486,7 @@ export function SynapsePromptBoard({
           value={customInstruction}
           onChange={(e) => setCustomInstruction(e.target.value)}
           placeholder="可选：补充批量组装时的统一分析指令..."
-          style={{ width: '100%', resize: 'vertical', fontSize: 12 }}
+          style={{ width: '100%', resize: 'vertical', fontSize: 12, flexShrink: 0 }}
         />
       )}
 
@@ -2053,6 +2494,12 @@ export function SynapsePromptBoard({
         <button
           type="button"
           className="rs-btn rs-btn-secondary"
+          aria-label={
+            multiSelectMode && checkedIds.length > 0
+              ? `合并填入所选 (${checkedIds.length} 项)`
+              : `全部组装填入对话框 (${activeList.length} 项)`
+          }
+          title="将速记条目批量组装填入 DSH 对话输入框"
           onClick={() => {
             const targets =
               multiSelectMode && checkedIds.length > 0
@@ -2060,14 +2507,20 @@ export function SynapsePromptBoard({
                 : activeList
             handleComposeBundle(targets)
           }}
-          style={{ width: '100%', padding: compact ? '6px 10px' : '8px 12px', fontSize: 12 }}
+          style={{ width: '100%', padding: compact ? '6px 10px' : '8px 12px', fontSize: 12, flexShrink: 0 }}
         >
-          <span>
-            {multiSelectMode && checkedIds.length > 0
-              ? `合并填入所选 (${checkedIds.length} 项)`
-              : `全部组装填入对话框 (${activeList.length} 项)`}
-          </span>
-          <SpaceIcon uiStore={uiStore} name="arrowUpRight" size={12} />
+          <RsBtnLabel
+            mode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            icon="arrowUpRight"
+            label={
+              multiSelectMode && checkedIds.length > 0
+                ? `合并填入所选 (${checkedIds.length} 项)`
+                : `全部组装填入对话框 (${activeList.length} 项)`
+            }
+            size={12}
+            iconPosition="right"
+          />
         </button>
       )}
     </div>
@@ -2082,9 +2535,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
   const [noteBody, setNoteBody] = useState('')
   const [kind, setKind] = useState<'note' | 'todo'>('note')
 
-  const [dueAtMs, setDueAtMs] = useState<number | null>(null)
-  const [priority, setPriority] = useState<TodoPriorityLevel>('none')
-  const [recurrence, setRecurrence] = useState<TodoRecurrenceRule>('none')
+  const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
   const [linkedArchiveId, setLinkedArchiveId] = useState('')
   const [syncingDidaId, setSyncingDidaId] = useState<string | null>(null)
   const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null)
@@ -2096,6 +2547,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
   const [editDueAt, setEditDueAt] = useState<number | null>(null)
   const [editPriority, setEditPriority] = useState<TodoPriorityLevel>('none')
   const [editRecurrence, setEditRecurrence] = useState<TodoRecurrenceRule>('none')
+  const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null)
 
   const canDeleteInDsh = overview?.isStandaloneMode !== false
 
@@ -2111,6 +2563,23 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
   useEffect(() => {
     void reload()
   }, [reload, ui.refreshTick])
+
+  // Honor cross-space deep link from Global Search (#33: focus & scroll to matched QuickNote / Todo)
+  useEffect(() => {
+    const tgt = ui.synapseTarget
+    if (!tgt?.focusNoteId) return
+    if (tgt.kind) setKind(tgt.kind)
+    setFocusedNoteId(tgt.focusNoteId)
+    const timer = setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-rs-quicknote-id="${tgt.focusNoteId}"]`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+    const clearTimer = setTimeout(() => setFocusedNoteId(null), 2600)
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(clearTimer)
+    }
+  }, [ui.synapseTarget?.seq, quickNotes.length])
 
   // Reconcile remote Dida365 / TickTick completion status lightly when viewing Todos
   useEffect(() => {
@@ -2132,24 +2601,20 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
 
   const handleCreateQuick = async () => {
     if (!noteBody.trim()) return
-    if (kind === 'todo' && dueAtMs && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    if (kind === 'todo' && reminder.dueAt && typeof Notification !== 'undefined' && Notification.permission === 'default') {
       void Notification.requestPermission().catch(() => {})
     }
     const created = await rsApi.upsertQuickNote({
       kind,
       title: noteTitle.trim() || noteBody.trim().slice(0, 26),
       content: noteBody.trim(),
-      dueAt: kind === 'todo' ? dueAtMs : null,
-      priority: kind === 'todo' ? priority : undefined,
-      recurrence: kind === 'todo' ? recurrence : undefined,
+      ...(kind === 'todo' ? reminder : {}),
       linkedArchiveId: kind === 'todo' && linkedArchiveId ? linkedArchiveId : undefined,
       tags: [kind === 'todo' ? '待办' : '闪念'],
     })
     setNoteTitle('')
     setNoteBody('')
-    setDueAtMs(null)
-    setPriority('none')
-    setRecurrence('none')
+    setReminder(DEFAULT_TODO_REMINDER)
     uiStore.showToast(
       kind === 'todo'
         ? ui.didaEnabled && ui.didaAutoSync
@@ -2224,18 +2689,18 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
     }
   }
 
-  const toDatetimeLocalValue = (ms: number | null): string => {
-    if (!ms) return ''
-    const d = new Date(ms)
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
-
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 16 }}>
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(310px, 100%), 1fr))',
+        gap: 16,
+        alignItems: 'start',
+      }}
+    >
       {/* Left Column: Unified `闪念待办` with Built-in Reminders, `.ics` Export & Automatic Dida365 Two-Way Sync */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+        <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span style={{ fontWeight: 600, fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
               <SpaceIcon uiStore={uiStore} name="synapse" size={14.5} />
@@ -2273,10 +2738,12 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    onClick={() => uiStore.setActiveSpace('settings')}
+                    aria-label="配置滴答同步"
+                    title="前往设置连接滴答清单 / TickTick"
+                    onClick={() => uiStore.navigateToSettings('connectors', { focusSection: 'dida' })}
                     style={{ padding: '2px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
                   >
-                    配置滴答同步 ↗
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="settings" label="配置滴答同步" size={11} />
                   </button>
                 ))}
 
@@ -2285,17 +2752,21 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                   type="button"
                   className="rs-segmented-item"
                   data-active={kind === 'note' ? 'true' : 'false'}
+                  aria-label="灵感闪念"
+                  title="记录灵感闪念"
                   onClick={() => setKind('note')}
                 >
-                  灵感闪念
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="灵感闪念" size={11.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-segmented-item"
                   data-active={kind === 'todo' ? 'true' : 'false'}
+                  aria-label="阅读待办"
+                  title="新建阅读待办"
                   onClick={() => setKind('todo')}
                 >
-                  阅读待办
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="阅读待办" size={11.5} />
                 </button>
               </div>
             </div>
@@ -2307,98 +2778,19 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
             value={noteTitle}
             onChange={(e) => setNoteTitle(e.target.value)}
             placeholder={kind === 'todo' ? '待办事项标题（如：精读第 3 章并整理导图）...' : '简短标题（可选）...'}
+            style={{ width: '100%', minWidth: 0 }}
           />
 
           {kind === 'todo' && (
-            <div
-              style={{
-                padding: '9px 10px',
-                borderRadius: 'var(--rs-radius-ctrl)',
-                background: 'var(--rs-surface-subtle)',
-                border: '1px solid var(--rs-border)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                fontSize: 11.5,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                <SpaceIcon uiStore={uiStore} name="bell" size={12} />
-                <span style={{ color: 'var(--rs-ink-2)', fontWeight: 500 }}>提醒：</span>
-                {(
-                  [
-                    ['30m', '30分钟后'],
-                    ['tonight', '今晚20:00'],
-                    ['tomorrow', '明早09:00'],
-                    ['weekend', '本周末'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className="rs-btn rs-btn-pill"
-                    onClick={() => setDueAtMs(computeDuePreset(key))}
-                    style={{ padding: '2px 7px', fontSize: 11 }}
-                  >
-                    {label}
-                  </button>
-                ))}
-                {dueAtMs && (
-                  <button
-                    type="button"
-                    className="rs-btn rs-btn-ghost"
-                    onClick={() => setDueAtMs(null)}
-                    style={{ padding: '2px 6px', fontSize: 11 }}
-                  >
-                    清除时间
-                  </button>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <input
-                  type="datetime-local"
-                  className="rs-input"
-                  value={toDatetimeLocalValue(dueAtMs)}
-                  onChange={(e) => {
-                    const parsed = e.target.value ? new Date(e.target.value).getTime() : null
-                    setDueAtMs(parsed && Number.isFinite(parsed) ? parsed : null)
-                  }}
-                  style={{ fontSize: 11.5, padding: '4px 7px' }}
-                />
-
-                <select
-                  className="rs-input"
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value as TodoPriorityLevel)}
-                  style={{ fontSize: 11.5, padding: '4px 7px' }}
-                  title="优先级"
-                >
-                  <option value="none">优先级：无</option>
-                  <option value="high">优先级：高</option>
-                  <option value="medium">优先级：中</option>
-                  <option value="low">优先级：低</option>
-                </select>
-
-                <select
-                  className="rs-input"
-                  value={recurrence}
-                  onChange={(e) => setRecurrence(e.target.value as TodoRecurrenceRule)}
-                  style={{ fontSize: 11.5, padding: '4px 7px' }}
-                  title="重复提醒周期"
-                >
-                  <option value="none">不重复</option>
-                  <option value="daily">每天重复</option>
-                  <option value="weekly">每周重复</option>
-                </select>
-              </div>
-
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8, minWidth: 0 }}>
+              <TodoReminderFields uiStore={uiStore} value={reminder} onChange={setReminder} />
               {archives.length > 0 && (
                 <select
                   className="rs-input"
+                  aria-label="关联阅读文献"
                   value={linkedArchiveId}
                   onChange={(e) => setLinkedArchiveId(e.target.value)}
-                  style={{ fontSize: 11.5, padding: '4px 8px' }}
+                  style={{ width: '100%', minWidth: 0, maxWidth: '100%', fontSize: 11.5, padding: '5px 8px' }}
                 >
                   <option value="">关联阅读文献（可选，提醒时可一键打开阅读）...</option>
                   {archives.map((a) => (
@@ -2417,10 +2809,16 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
               className="rs-composer-textarea"
               value={noteBody}
               onChange={(e) => setNoteBody(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleCreateQuick()
+                }
+              }}
               placeholder={
                 kind === 'todo'
-                  ? '输入具体阅读计划、章节目标或思考问题...'
-                  : '记录一闪而过的读书念头、写作提纲或待查问题...'
+                  ? `输入具体阅读计划、章节目标或思考问题（${primaryModifierLabel()} + Enter 速存）...`
+                  : `记录一闪而过的读书念头、写作提纲或待查问题（${primaryModifierLabel()} + Enter 速存）...`
               }
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
@@ -2428,9 +2826,17 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                 type="button"
                 className="rs-btn rs-btn-primary"
                 disabled={!noteBody.trim()}
+                aria-label={kind === 'todo' ? '保存待办' : '保存闪念'}
+                title={kind === 'todo' ? '保存阅读待办' : '保存灵感闪念'}
                 onClick={() => void handleCreateQuick()}
               >
-                保存{kind === 'todo' ? '待办' : '闪念'}
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="save"
+                  label={kind === 'todo' ? '保存待办' : '保存闪念'}
+                  size={12}
+                />
               </button>
             </div>
           </div>
@@ -2452,57 +2858,65 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
           return (
             <div
               key={qn.clientNoteId}
+              data-rs-quicknote-id={qn.clientNoteId}
               className="rs-card"
               style={{
                 opacity: qn.completed && !isEditingThis ? 0.65 : 1,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
+                border: focusedNoteId === qn.clientNoteId ? '2px solid var(--rs-accent)' : undefined,
+                boxShadow: focusedNoteId === qn.clientNoteId ? '0 0 0 4px var(--rs-accent-soft)' : undefined,
               }}
             >
               {isEditingThis ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
                   <input
                     type="text"
                     className="rs-input"
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
                     placeholder="标题..."
-                    style={{ fontWeight: 600 }}
+                    style={{ fontWeight: 600, width: '100%', minWidth: 0 }}
                   />
                   {qn.kind === 'todo' && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, minWidth: 0 }}>
                       <input
                         type="datetime-local"
                         className="rs-input"
+                        aria-label="提醒时间"
                         value={toDatetimeLocalValue(editDueAt)}
                         onChange={(e) => {
                           const parsed = e.target.value ? new Date(e.target.value).getTime() : null
                           setEditDueAt(parsed && Number.isFinite(parsed) ? parsed : null)
                         }}
-                        style={{ fontSize: 11.5, padding: '4px 7px' }}
+                        style={{ width: '100%', minWidth: 0, maxWidth: '100%', fontSize: 11.5, padding: '5px 8px' }}
                       />
-                      <select
-                        className="rs-input"
-                        value={editPriority}
-                        onChange={(e) => setEditPriority(e.target.value as TodoPriorityLevel)}
-                        style={{ fontSize: 11.5, padding: '4px 7px' }}
-                      >
-                        <option value="none">优先级：无</option>
-                        <option value="high">优先级：高</option>
-                        <option value="medium">优先级：中</option>
-                        <option value="low">优先级：低</option>
-                      </select>
-                      <select
-                        className="rs-input"
-                        value={editRecurrence}
-                        onChange={(e) => setEditRecurrence(e.target.value as TodoRecurrenceRule)}
-                        style={{ fontSize: 11.5, padding: '4px 7px' }}
-                      >
-                        <option value="none">不重复</option>
-                        <option value="daily">每天重复</option>
-                        <option value="weekly">每周重复</option>
-                      </select>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(120px, 100%), 1fr))', gap: 6, minWidth: 0 }}>
+                        <select
+                          className="rs-input"
+                          aria-label="优先级"
+                          value={editPriority}
+                          onChange={(e) => setEditPriority(e.target.value as TodoPriorityLevel)}
+                          style={{ width: '100%', minWidth: 0, maxWidth: '100%', fontSize: 11.5, padding: '5px 8px' }}
+                        >
+                          <option value="none">优先级：无</option>
+                          <option value="high">优先级：高</option>
+                          <option value="medium">优先级：中</option>
+                          <option value="low">优先级：低</option>
+                        </select>
+                        <select
+                          className="rs-input"
+                          aria-label="重复周期"
+                          value={editRecurrence}
+                          onChange={(e) => setEditRecurrence(e.target.value as TodoRecurrenceRule)}
+                          style={{ width: '100%', minWidth: 0, maxWidth: '100%', fontSize: 11.5, padding: '5px 8px' }}
+                        >
+                          <option value="none">不重复</option>
+                          <option value="daily">每天重复</option>
+                          <option value="weekly">每周重复</option>
+                        </select>
+                      </div>
                     </div>
                   )}
                   <textarea
@@ -2510,29 +2924,33 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     className="rs-input"
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
-                    style={{ resize: 'vertical', lineHeight: 1.55 }}
+                    style={{ width: '100%', minWidth: 0, resize: 'vertical', lineHeight: 1.55 }}
                   />
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
+                      aria-label="取消修改"
+                      title="取消修改"
                       onClick={() => setEditingNoteId(null)}
                     >
-                      取消
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-primary"
+                      aria-label="保存修改"
+                      title="保存修改"
                       onClick={() => void handleSaveEditedNote(qn)}
                     >
-                      保存修改
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存修改" size={11.5} />
                     </button>
                   </div>
                 </div>
               ) : (
                 <>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 160px' }}>
                       {qn.kind === 'todo' ? (
                         <input
                           type="checkbox"
@@ -2620,20 +3038,27 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                   </div>
 
                   {linkedArc && (
-                    <div>
+                    <div style={{ minWidth: 0, maxWidth: '100%' }}>
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
+                        aria-label={`去读《${linkedArc.title}》`}
+                        title={`打开关联文献《${linkedArc.title}》`}
                         onClick={() => uiStore.navigateToReader(linkedArc.id)}
-                        style={{ padding: '2px 8px', fontSize: 11 }}
+                        style={{ padding: '2px 8px', fontSize: 11, maxWidth: '100%' }}
                       >
-                        <SpaceIcon uiStore={uiStore} name="reader" size={11} />
-                        <span>去读《{linkedArc.title}》</span>
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="reader"
+                          label={`去读《${linkedArc.title}》`}
+                          size={11}
+                        />
                       </button>
                     </div>
                   )}
 
-                  <div style={{ fontSize: 13, color: 'var(--rs-ink-2)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                  <div style={{ fontSize: 13, color: 'var(--rs-ink-2)', lineHeight: 1.6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {qn.content}
                   </div>
 
@@ -2641,6 +3066,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
+                      aria-label="编辑"
                       onClick={() => startEditNote(qn)}
                       title="编辑内容与提醒设置"
                     >
@@ -2655,10 +3081,12 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
+                      aria-label="送入速记板"
+                      title="将此条闪念/待办送入速记板组装区"
                       onClick={() => {
-                        void rsApi.upsertSynapse({ title: qn.title, content: qn.content, selected: true }).then(() => {
+                        void rsApi.sendQuickNoteToSynapse(qn.clientNoteId, false).then(() => {
                           uiStore.bumpRefresh()
-                          uiStore.showToast('已加入速记板')
+                          uiStore.showToast('已送入速记板，可在左侧或对话页组装发给 AI')
                           void onReloadOverview()
                         })
                       }}
@@ -2667,13 +3095,15 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="synapse"
-                        label="速记板"
+                        label="送入速记板"
                         size={11.5}
                       />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
+                      aria-label="引用至对话框"
+                      title="作为引用填入对话输入框"
                       onClick={() => {
                         const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
                         const suffix = rawPrefix ? `\n\n${rawPrefix}` : ''
@@ -2687,7 +3117,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
-                        icon="arrowUpRight"
+                        icon="quote"
                         label="引用"
                         size={11.5}
                       />
@@ -2697,6 +3127,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
+                        aria-label="导出日历"
                         onClick={() => downloadTodoAsIcs(qn)}
                         title="导出通用 .ics 日历文件"
                       >
@@ -2715,6 +3146,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                         type="button"
                         className="rs-btn rs-btn-pill"
                         disabled={syncingDidaId === qn.clientNoteId}
+                        aria-label={qn.externalTaskUrl ? '打开滴答' : '同步至滴答'}
                         onClick={() => {
                           if (qn.externalTaskUrl && typeof window !== 'undefined') {
                             window.open(qn.externalTaskUrl, '_blank', 'noopener,noreferrer')
@@ -2728,14 +3160,19 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                             : '同步至你的滴答清单 / TickTick 账号'
                         }
                       >
-                        <SpaceIcon uiStore={uiStore} name={qn.externalTaskUrl ? 'check' : 'arrowUpRight'} size={11.5} />
-                        <span>
-                          {syncingDidaId === qn.clientNoteId
-                            ? '同步中…'
-                            : qn.externalTaskUrl
-                              ? '打开滴答'
-                              : '同步至滴答'}
-                        </span>
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon={qn.externalTaskUrl ? 'check' : 'arrowUpRight'}
+                          label={
+                            syncingDidaId === qn.clientNoteId
+                              ? '同步中…'
+                              : qn.externalTaskUrl
+                                ? '打开滴答'
+                                : '同步至滴答'
+                          }
+                          size={11.5}
+                        />
                       </button>
                     )}
 
@@ -2746,24 +3183,29 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                             <button
                               type="button"
                               className="rs-btn rs-btn-danger-solid"
+                              aria-label="确认删除记录"
+                              title="确认删除此条记录"
                               onClick={() => void handleDeleteNote(qn.clientNoteId)}
                               style={{ fontSize: 11, padding: '3px 8px' }}
                             >
-                              确认删除
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11} />
                             </button>
                             <button
                               type="button"
                               className="rs-btn rs-btn-pill"
+                              aria-label="取消删除"
+                              title="取消删除"
                               onClick={() => setConfirmDeleteNoteId(null)}
                               style={{ fontSize: 11, padding: '3px 7px' }}
                             >
-                              取消
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
                             </button>
                           </>
                         ) : (
                           <button
                             type="button"
                             className="rs-btn rs-btn-ghost"
+                            aria-label="删除此条记录"
                             onClick={() => setConfirmDeleteNoteId(qn.clientNoteId)}
                             style={{ padding: '3px 6px', color: 'var(--rs-danger)', fontSize: 11.5 }}
                             title="删除此条记录"
@@ -2788,8 +3230,18 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
       </div>
 
       {/* Right Column: Full-Featured `速记板` */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+        <div
+          className="rs-card"
+          data-rs-synapse-board-card="true"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            minWidth: 0,
+            maxHeight: 'clamp(420px, calc(100vh - 140px), 740px)',
+          }}
+        >
           <SynapsePromptBoard
             uiStore={uiStore}
             onReloadOverview={onReloadOverview}

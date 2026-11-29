@@ -1,7 +1,41 @@
-import { useEffect, useState } from 'react'
-import type { ArchiveItem, RsColorMode, RsThemeId } from '../core/types.ts'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { ArchiveItem, HeatmapPaletteId, RsColorMode, RsSkinId, RsThemeId } from '../core/types.ts'
 import { resolveArchiveCoverUrl, resolveRawFileUrl, rsApi } from './api.ts'
+import { RsIcon, SpaceIcon, type RsIconName } from './icons.tsx'
 import { loadPdfJsRuntime } from './reader/PdfReaderEngine.tsx'
+import type { ReadingSpaceUiStore } from './state.ts'
+
+export interface RsSkinMeta {
+  id: RsSkinId
+  name: string
+  enName: string
+  tagline: string
+  defaultTheme: RsThemeId
+}
+
+export const RS_SKIN_DEFINITIONS: readonly RsSkinMeta[] = [
+  {
+    id: 'classic',
+    name: '书斋原典',
+    enName: '纸墨纯平',
+    tagline: '贴边实心侧栏 · 纯平书房卡片与沉稳静态排版',
+    defaultTheme: 'editorial-ink',
+  },
+  {
+    id: 'nebula',
+    name: '流光星舱',
+    enName: '柔雾暗纹',
+    tagline: '悬浮岛屿导航 · 微雾渐变舱头、裁切暗纹水印与呼吸统计长舱',
+    defaultTheme: 'emerald-mint',
+  },
+  {
+    id: 'feather',
+    name: '灵动羽台',
+    enName: '晶透分组',
+    tagline: '通透磨砂顶栏 · 内嵌发丝线紧凑行、反白圆标与内凹滑块槽',
+    defaultTheme: 'yunmoor-blue',
+  },
+] as const
 
 export interface RsThemeMeta {
   id: RsThemeId
@@ -70,9 +104,102 @@ export const RS_THEME_DEFINITIONS: readonly RsThemeMeta[] = [
       darkCanvas: '#131118',
     },
   },
+  {
+    id: 'emerald-mint',
+    name: '翡翠薄荷',
+    enName: 'Mint Emerald',
+    tagline: '清透鼠尾草雪白 · 鲜活翡翠绿与柔雾光晕',
+    preview: {
+      canvas: '#FAFCFB',
+      surface: '#FFFFFF',
+      primary: '#2FB67E',
+      accent: '#14B8A6',
+      darkCanvas: '#16181A',
+    },
+  },
+  {
+    id: 'yunmoor-blue',
+    name: '云暮冰蓝',
+    enName: 'Yunmoor Ice',
+    tagline: '晨雾冰川底 · 极光雾蓝与曜石清冽对比',
+    preview: {
+      canvas: '#F6F9FE',
+      surface: '#FFFFFF',
+      primary: '#4361EE',
+      accent: '#3B82F6',
+      darkCanvas: '#101522',
+    },
+  },
+  {
+    id: 'amber-gilt',
+    name: '流金琥珀',
+    enName: 'Amber Gilt',
+    tagline: '暖羊皮金雾 · 鎏金棕橙与古典藏书质感',
+    preview: {
+      canvas: '#FCF9F2',
+      surface: '#FFFFFF',
+      primary: '#B4691E',
+      accent: '#D97706',
+      darkCanvas: '#171410',
+    },
+  },
 ] as const
 
-const STYLE_ELEMENT_ID = 'rs-dsh-design-system-v2'
+export interface HeatmapPaletteMeta {
+  id: HeatmapPaletteId
+  name: string
+  swatch: string
+  light: readonly [string, string, string, string, string]
+  dark: readonly [string, string, string, string, string]
+}
+
+export const HEATMAP_PALETTE_DEFINITIONS: readonly HeatmapPaletteMeta[] = [
+  {
+    id: 'forest',
+    name: '森系翠绿',
+    swatch: '#2FB67E',
+    light: ['#EBEDF0', '#C6EBD7', '#7ED6A8', '#38B87C', '#1D8356'],
+    dark: ['#22262A', '#153A2B', '#1E5E43', '#299466', '#4ADE80'],
+  },
+  {
+    id: 'ocean',
+    name: '深海晴蓝',
+    swatch: '#2563EB',
+    light: ['#ECEFF4', '#BFDBFE', '#7EB6FF', '#3B82F6', '#1D4ED8'],
+    dark: ['#22252D', '#172E54', '#1E468A', '#2563EB', '#60A5FA'],
+  },
+  {
+    id: 'amber',
+    name: '琥珀暖橙',
+    swatch: '#D97706',
+    light: ['#F1EDE6', '#FDE68A', '#FBBF24', '#EA580C', '#B45309'],
+    dark: ['#26221D', '#452C12', '#784416', '#C26A1B', '#FBBF24'],
+  },
+  {
+    id: 'twilight',
+    name: '暮光紫韵',
+    swatch: '#7C3AED',
+    light: ['#EEEBF5', '#DDD6FE', '#B794F4', '#8B5CF6', '#5B21B6'],
+    dark: ['#24202E', '#352759', '#52388F', '#7C5CE6', '#A78BFA'],
+  },
+  {
+    id: 'coral',
+    name: '珊瑚玫红',
+    swatch: '#E11D48',
+    light: ['#F2ECEE', '#FECDD3', '#FDA4AF', '#F43F5E', '#BE123C'],
+    dark: ['#282024', '#4C1D2B', '#7F233D', '#E11D48', '#FB7185'],
+  },
+  {
+    id: 'theme',
+    name: '跟随主题',
+    swatch: 'var(--rs-accent)',
+    light: ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
+    dark: ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
+  },
+] as const
+
+const LEGACY_STYLE_ELEMENT_IDS = ['rs-dsh-design-system-v2', 'rs-dsh-design-system-v3']
+const STYLE_ELEMENT_ID = 'rs-dsh-design-system-v4'
 
 const DESIGN_SYSTEM_CSS = `
 /* ── ReadingSpace DSH Multi-Theme Design System ── */
@@ -437,6 +564,237 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #514469;
 }
 
+/* ── 5. Mint Emerald (翡翠薄荷 · 清透翠玉色盘) ── */
+.rs-root[data-rs-theme="emerald-mint"] {
+  --rs-font-ui: var(--rs-font-sans);
+  --rs-font-display: var(--rs-font-sans);
+  --rs-font-reading: var(--rs-font-sans);
+  --rs-radius-card: 14px;
+  --rs-radius-ctrl: 9px;
+  --rs-radius-sm: 6px;
+  --rs-letter-tight: -0.015em;
+
+  --rs-canvas: #FAFCFB;
+  --rs-sidebar: #F3F7F5;
+  --rs-header-bg: rgba(250, 252, 251, 0.88);
+  --rs-surface: #FFFFFF;
+  --rs-surface-subtle: #F1F6F4;
+  --rs-surface-hover: #E6F0EC;
+  --rs-input-bg: #FFFFFF;
+  --rs-border: #E2ECE8;
+  --rs-border-strong: #CBE0D8;
+  --rs-ink-1: #111C18;
+  --rs-ink-2: #4A5D55;
+  --rs-ink-3: #82968E;
+  --rs-primary-bg: #2FB67E;
+  --rs-primary-hover: #259E6B;
+  --rs-primary-fg: #FFFFFF;
+  --rs-accent: #259E6B;
+  --rs-accent-soft: rgba(47, 182, 126, 0.11);
+  --rs-accent-border: rgba(47, 182, 126, 0.32);
+  --rs-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.025), 0 10px 28px rgba(15, 23, 42, 0.038);
+  --rs-shadow-pop: 0 18px 42px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --rs-dot-grid: rgba(47, 182, 126, 0.14);
+  --rs-heat-0: #EBF2EF;
+  --rs-heat-1: #C2EBD7;
+  --rs-heat-2: #7ED6A8;
+  --rs-heat-3: #38B87C;
+  --rs-heat-4: #1E8758;
+  --rs-cover-0: #1F6E58;
+  --rs-cover-1: #236477;
+  --rs-cover-2: #4D6B53;
+  --rs-cover-3: #355269;
+  --rs-cover-4: #5C5346;
+}
+
+.rs-root[data-rs-theme="emerald-mint"][data-rs-scheme="dark"] {
+  --rs-canvas: #16181A;
+  --rs-sidebar: #131517;
+  --rs-header-bg: rgba(22, 24, 26, 0.88);
+  --rs-surface: #1E2124;
+  --rs-surface-subtle: #262A2E;
+  --rs-surface-hover: #2E3438;
+  --rs-input-bg: #181B1D;
+  --rs-border: rgba(255, 255, 255, 0.085);
+  --rs-border-strong: rgba(255, 255, 255, 0.15);
+  --rs-ink-1: #F1F5F3;
+  --rs-ink-2: #9CA9A3;
+  --rs-ink-3: #6C7A74;
+  --rs-primary-bg: #34C78A;
+  --rs-primary-hover: #47D499;
+  --rs-primary-fg: #0D1F17;
+  --rs-accent: #34C78A;
+  --rs-accent-soft: rgba(52, 199, 138, 0.14);
+  --rs-accent-border: rgba(52, 199, 138, 0.32);
+  --rs-shadow-card: 0 6px 22px rgba(0, 0, 0, 0.24);
+  --rs-shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.52);
+  --rs-dot-grid: rgba(52, 199, 138, 0.12);
+  --rs-heat-0: #262A2E;
+  --rs-heat-1: #163D2E;
+  --rs-heat-2: #1E6347;
+  --rs-heat-3: #28996A;
+  --rs-heat-4: #34C78A;
+  --rs-cover-0: #247862;
+  --rs-cover-1: #296E82;
+  --rs-cover-2: #4E6E54;
+  --rs-cover-3: #3C5C75;
+  --rs-cover-4: #665B4D;
+}
+
+/* ── 6. Yunmoor Ice (云暮冰蓝 · 极光清冽色盘) ── */
+.rs-root[data-rs-theme="yunmoor-blue"] {
+  --rs-font-ui: var(--rs-font-sans);
+  --rs-font-display: var(--rs-font-sans);
+  --rs-font-reading: var(--rs-font-sans);
+  --rs-radius-card: 13px;
+  --rs-radius-ctrl: 8px;
+  --rs-radius-sm: 5px;
+  --rs-letter-tight: -0.015em;
+
+  --rs-canvas: #F6F9FE;
+  --rs-sidebar: #EEF3FB;
+  --rs-header-bg: rgba(246, 249, 254, 0.86);
+  --rs-surface: #FFFFFF;
+  --rs-surface-subtle: #EFF4FC;
+  --rs-surface-hover: #E4ECF9;
+  --rs-input-bg: #FFFFFF;
+  --rs-border: rgba(51, 78, 138, 0.10);
+  --rs-border-strong: rgba(51, 78, 138, 0.18);
+  --rs-ink-1: #111827;
+  --rs-ink-2: #4B5874;
+  --rs-ink-3: #8492AF;
+  --rs-primary-bg: #111827;
+  --rs-primary-hover: #1E293B;
+  --rs-primary-fg: #F8FAFC;
+  --rs-accent: #4361EE;
+  --rs-accent-soft: rgba(67, 97, 238, 0.10);
+  --rs-accent-border: rgba(67, 97, 238, 0.28);
+  --rs-shadow-card: 0 2px 12px rgba(37, 62, 118, 0.045);
+  --rs-shadow-pop: 0 18px 42px rgba(17, 24, 39, 0.13);
+  --rs-dot-grid: rgba(67, 97, 238, 0.12);
+  --rs-heat-0: #E8EEF8;
+  --rs-heat-1: #C7D7FE;
+  --rs-heat-2: #93B4FD;
+  --rs-heat-3: #5B82F6;
+  --rs-heat-4: #3653DC;
+  --rs-cover-0: #2A3F7A;
+  --rs-cover-1: #2C5E7A;
+  --rs-cover-2: #48427A;
+  --rs-cover-3: #334E68;
+  --rs-cover-4: #525B70;
+}
+
+.rs-root[data-rs-theme="yunmoor-blue"][data-rs-scheme="dark"] {
+  --rs-canvas: #0E121B;
+  --rs-sidebar: #0B0E16;
+  --rs-header-bg: rgba(14, 18, 27, 0.86);
+  --rs-surface: #161C2A;
+  --rs-surface-subtle: #1E2638;
+  --rs-surface-hover: #273147;
+  --rs-input-bg: #121723;
+  --rs-border: rgba(178, 199, 255, 0.10);
+  --rs-border-strong: rgba(178, 199, 255, 0.18);
+  --rs-ink-1: #F1F5FF;
+  --rs-ink-2: #9AA8C7;
+  --rs-ink-3: #687696;
+  --rs-primary-bg: #F1F5FF;
+  --rs-primary-hover: #FFFFFF;
+  --rs-primary-fg: #0E121B;
+  --rs-accent: #7B9BFF;
+  --rs-accent-soft: rgba(123, 155, 255, 0.15);
+  --rs-accent-border: rgba(123, 155, 255, 0.30);
+  --rs-shadow-card: 0 6px 20px rgba(0, 0, 0, 0.28);
+  --rs-shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.56);
+  --rs-dot-grid: rgba(123, 155, 255, 0.11);
+  --rs-heat-0: #1E2638;
+  --rs-heat-1: #203463;
+  --rs-heat-2: #2C4C94;
+  --rs-heat-3: #4670D6;
+  --rs-heat-4: #7B9BFF;
+  --rs-cover-0: #334D94;
+  --rs-cover-1: #2F6887;
+  --rs-cover-2: #544D8F;
+  --rs-cover-3: #3C5B78;
+  --rs-cover-4: #5B657D;
+}
+
+/* ── 7. Amber Gilt (流金琥珀 · 鎏金藏书色盘) ── */
+.rs-root[data-rs-theme="amber-gilt"] {
+  --rs-font-ui: var(--rs-font-sans);
+  --rs-font-display: var(--rs-font-serif);
+  --rs-font-reading: var(--rs-font-serif);
+  --rs-radius-card: 12px;
+  --rs-radius-ctrl: 8px;
+  --rs-radius-sm: 5px;
+  --rs-letter-tight: -0.01em;
+
+  --rs-canvas: #FCF9F2;
+  --rs-sidebar: #F6F0E4;
+  --rs-header-bg: rgba(252, 249, 242, 0.88);
+  --rs-surface: #FFFFFF;
+  --rs-surface-subtle: #F8F2E7;
+  --rs-surface-hover: #EFE6D5;
+  --rs-input-bg: #FFFFFF;
+  --rs-border: rgba(120, 82, 30, 0.11);
+  --rs-border-strong: rgba(120, 82, 30, 0.20);
+  --rs-ink-1: #241C11;
+  --rs-ink-2: #695842;
+  --rs-ink-3: #9C896E;
+  --rs-primary-bg: #8C5319;
+  --rs-primary-hover: #734212;
+  --rs-primary-fg: #FFFDF9;
+  --rs-accent: #B4691E;
+  --rs-accent-soft: rgba(180, 105, 30, 0.11);
+  --rs-accent-border: rgba(180, 105, 30, 0.28);
+  --rs-shadow-card: 0 2px 10px rgba(120, 82, 30, 0.05);
+  --rs-shadow-pop: 0 18px 40px rgba(68, 46, 16, 0.14);
+  --rs-dot-grid: rgba(180, 105, 30, 0.13);
+  --rs-heat-0: #F2EBD9;
+  --rs-heat-1: #F7DDA4;
+  --rs-heat-2: #EBB85B;
+  --rs-heat-3: #CE8726;
+  --rs-heat-4: #965714;
+  --rs-cover-0: #7A4E25;
+  --rs-cover-1: #5E503F;
+  --rs-cover-2: #3F5E54;
+  --rs-cover-3: #6B423E;
+  --rs-cover-4: #4F5669;
+}
+
+.rs-root[data-rs-theme="amber-gilt"][data-rs-scheme="dark"] {
+  --rs-canvas: #16130F;
+  --rs-sidebar: #120F0C;
+  --rs-header-bg: rgba(22, 19, 15, 0.88);
+  --rs-surface: #211C16;
+  --rs-surface-subtle: #2B241C;
+  --rs-surface-hover: #362D23;
+  --rs-input-bg: #1B1712;
+  --rs-border: rgba(240, 207, 143, 0.10);
+  --rs-border-strong: rgba(240, 207, 143, 0.19);
+  --rs-ink-1: #F7EFE2;
+  --rs-ink-2: #B8A78F;
+  --rs-ink-3: #80715D;
+  --rs-primary-bg: #E5B168;
+  --rs-primary-hover: #F0C281;
+  --rs-primary-fg: #1F170D;
+  --rs-accent: #E8AE5C;
+  --rs-accent-soft: rgba(232, 174, 92, 0.15);
+  --rs-accent-border: rgba(232, 174, 92, 0.30);
+  --rs-shadow-card: 0 6px 20px rgba(0, 0, 0, 0.30);
+  --rs-shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.54);
+  --rs-dot-grid: rgba(232, 174, 92, 0.11);
+  --rs-heat-0: #2B241C;
+  --rs-heat-1: #4A371E;
+  --rs-heat-2: #755324;
+  --rs-heat-3: #B37D32;
+  --rs-heat-4: #E8AE5C;
+  --rs-cover-0: #87582C;
+  --rs-cover-1: #695A47;
+  --rs-cover-2: #46695E;
+  --rs-cover-3: #784A46;
+  --rs-cover-4: #586075;
+}
+
 /* ── Shared Surface, Typography & Interactive Classes ── */
 .rs-card {
   background: var(--rs-surface);
@@ -444,6 +802,9 @@ const DESIGN_SYSTEM_CSS = `
   border-radius: var(--rs-radius-card);
   box-shadow: var(--rs-shadow-card);
   padding: 15px 17px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease, transform 150ms ease;
 }
 
@@ -470,6 +831,7 @@ const DESIGN_SYSTEM_CSS = `
 
 /* Buttons */
 .rs-btn {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -478,13 +840,250 @@ const DESIGN_SYSTEM_CSS = `
   font-size: 12.5px;
   font-weight: 500;
   line-height: 1;
-  padding: 7px 12px;
+  height: var(--rs-button-height, 30px);
+  max-width: 100%;
+  padding: 0 12px;
   border-radius: var(--rs-radius-ctrl);
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 100ms ease, opacity 120ms ease;
   user-select: none;
 }
+.rs-controls-compact { --rs-button-height: 26px; --rs-button-icon: 12px; }
+.rs-btn > [data-rs-icon] { font-size: var(--rs-button-icon, 13px) !important; }
+.rs-btn > [data-rs-icon] > :is(svg, img) {
+  width: var(--rs-button-icon, 13px);
+  height: var(--rs-button-icon, 13px);
+}
+.rs-chat-prompt-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: min(40vh, 260px);
+  overflow: auto;
+}
+.rs-chat-prompt-choices > .rs-btn > span:not([data-rs-icon]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rs-chat-operation-menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px 16px;
+  margin: 12px 0 8px;
+  overflow-wrap: anywhere;
+}
+.rs-chat-operation-menu :is(h3, h4) { margin: 0; font-size: 14px; }
+.rs-chat-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rs-chat-card-heading h3 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rs-chat-card-body:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.rs-chat-catalog-footer, .rs-chat-catalog-groups { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rs-chat-catalog-footer { justify-content: flex-end; }
+.rs-chat-catalog-results { padding: 10px; background: var(--rs-surface-subtle); border-radius: var(--rs-radius-ctrl); }
+.rs-chat-catalog-groups > .rs-btn > span:not([data-rs-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rs-chat-field { display: grid; min-width: 0; gap: 4px; }
+.rs-chat-form-fields { border: 0; padding: 0; margin: 0; }
+.rs-chat-field > .rs-input { box-sizing: border-box; min-width: 0; width: 100%; }
+.rs-chat-search-hit { display: grid; gap: 6px; min-width: 0; padding: 8px 10px; background: var(--rs-surface-subtle); border-radius: var(--rs-radius-ctrl); }
+.rs-chat-result-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rs-chat-library-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 8px; margin: 0; }
+.rs-chat-library-overview > div { padding: 8px 10px; background: var(--rs-surface-subtle); border-radius: var(--rs-radius-ctrl); }
+.rs-chat-library-overview dd { margin: 0; font-weight: 600; }
+.rs-chat-integration-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.rs-chat-integration-settings h3 { margin: 0 0 4px; font-size: 14px; }
+.rs-chat-integration-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: var(--rs-radius-ctrl);
+  background: var(--rs-surface-subtle);
+  cursor: pointer;
+}
+.rs-chat-integration-switch strong { font-size: 13px; }
+.rs-chat-integration-switch > span > span { display: block; color: var(--rs-ink-3); font-size: 12px; }
+.rs-chat-integration-switch input {
+  appearance: none;
+  display: grid;
+  place-items: center start;
+  box-sizing: border-box;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--rs-border-strong);
+  border-radius: 12px;
+  background: var(--rs-surface);
+  cursor: pointer;
+}
+.rs-chat-integration-switch input::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--rs-ink-3); }
+.rs-chat-integration-switch input:checked { background: var(--rs-accent); border-color: var(--rs-accent); }
+.rs-chat-integration-switch input:checked::before { justify-self: end; background: var(--rs-surface); }
+.rs-chat-integration-switch input:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: 3px; }
+.rs-chat-integration-switch input:disabled { opacity: .55; cursor: default; }
+.rs-chat-operation-content { padding-top: 10px; border-top: 1px solid var(--rs-border); }
+.rs-chat-lookup { display: grid; gap: 8px; min-width: 0; }
+.rs-chat-lookup-search { display: flex; flex-wrap: wrap; gap: 8px; }
+.rs-chat-lookup-search > input { flex: 1 1 170px; min-width: 0; }
+.rs-chat-lookup-list { display: grid; gap: 6px; max-height: min(48vh, 360px); overflow: auto; }
+.rs-chat-lookup-row, .rs-chat-guide-entry {
+  padding: 8px 10px;
+  min-width: 0;
+  border-radius: var(--rs-radius-ctrl);
+  background: var(--rs-surface-subtle);
+}
+.rs-chat-lookup-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rs-chat-result-meta { color: var(--rs-ink-3); font-size: 12px; }
+.rs-chat-guide-entry img { max-width: 100%; height: auto; }
+.rs-chat-guide-entry a { color: var(--rs-accent); }
+.rs-archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.rs-archive-actions > .rs-btn { flex: 1 0 56px; padding-inline: 5px; }
+.rs-archive-actions > .rs-btn-ghost { border-color: var(--rs-border); }
+.rs-archive-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 14px;
+}
+.rs-archive-card { min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }
+.rs-archive-card-caption {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.rs-archive-card-tags { display: grid; gap: 4px; margin-top: 7px; min-width: 0; }
+.rs-we-read-result {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-ctrl);
+}
+.rs-tag-disclosure, .rs-tag-panel { min-width: 0; }
+.rs-tag-actions, .rs-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+}
+.rs-tag-panel { margin-top: 6px; }
+.rs-tag-search { width: min(240px, 100%); box-sizing: border-box; margin-bottom: 6px; }
+.rs-tag-scroll { max-height: 152px; overflow-y: auto; overflow-x: hidden; align-content: start; }
+.rs-tag-chip { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.rs-tag-list > .rs-btn, .rs-tag-chip > .rs-btn-pill { min-width: 0; max-width: 100%; }
+.rs-tag-chip > .rs-btn-ghost { flex: none; padding-inline: 4px; }
+.rs-tag-value {
+  padding: 1px 6px;
+  border-radius: var(--rs-radius-ctrl);
+  background: var(--rs-accent-soft);
+  color: var(--rs-accent);
+}
+.rs-tag-list .rs-btn > span:last-child:not([data-rs-icon]), .rs-tag-active > span, .rs-tag-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rs-tag-active {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline-start: 7px;
+  border-radius: var(--rs-radius-ctrl);
+  background: var(--rs-accent-soft);
+  color: var(--rs-accent);
+}
+.rs-tag-active > .rs-btn { flex: none; padding-inline: 5px; }
+.rs-mini-resize {
+  appearance: none;
+  position: absolute;
+  z-index: 10;
+  padding: 0;
+  border: 0;
+  color: var(--rs-ink-3);
+  background: transparent;
+  touch-action: none;
+}
+.rs-mini-resize:is([data-edge="left"], [data-edge="right"]) {
+  top: 5px;
+  bottom: 16px;
+  width: 7px;
+  cursor: ew-resize;
+}
+.rs-mini-resize:is([data-edge="left"], [data-edge="bottom-left"]) { left: 0; }
+.rs-mini-resize:is([data-edge="right"], [data-edge="bottom-right"]) { right: 0; }
+.rs-mini-resize:is([data-edge="bottom-left"], [data-edge="bottom-right"]) { bottom: 0; width: 16px; height: 16px; }
+.rs-mini-resize[data-edge="bottom-left"] { cursor: nesw-resize; }
+.rs-mini-resize[data-edge="bottom-right"] { cursor: nwse-resize; }
+.rs-mini-resize:is([data-edge="bottom-left"], [data-edge="bottom-right"])::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 10px;
+  height: 10px;
+  opacity: 0.5;
+  background: linear-gradient(135deg, transparent 46%, currentColor 46% 54%, transparent 54% 64%, currentColor 64% 72%, transparent 72%);
+}
+.rs-mini-resize[data-edge="bottom-left"]::after { right: auto; left: 2px; transform: scaleX(-1); }
+.rs-mini-resize:hover, .rs-mini-resize:focus-visible { background: var(--rs-accent-soft); }
+.rs-mini-resize:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: -2px; }
+.rs-reorder-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--rs-ink-3);
+  font-size: 11px;
+}
+.rs-reorder-handle[draggable="true"] { cursor: grab; }
+.rs-reorder-handle[draggable="false"] { opacity: 0.45; }
+.rs-reorder-arrows { display: inline-flex; align-items: center; flex: none; }
+.rs-reorder-arrows > .rs-btn { padding-inline: 4px; }
+.rs-queue-track > span:last-child:not([data-rs-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-rs-drop-position="before"] { box-shadow: 0 -2px var(--rs-accent); }
+[data-rs-drop-position="after"] { box-shadow: 0 2px var(--rs-accent); }
+.rs-btn > [data-rs-icon] + span,
+.rs-btn > span:not([data-rs-icon]):not([aria-hidden="true"]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rs-selection-layout { display: flex; align-items: flex-end; gap: 5px; min-width: 0; }
+.rs-selection-tools { display: flex; flex: 1 1 auto; flex-direction: column; gap: 5px; min-width: 0; }
+.rs-selection-row,
+.rs-selection-tools[data-rows="3"] :is(.rs-selection-query, .rs-selection-actions) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.rs-selection-tools button { flex: none; max-width: 100%; }
+.rs-selection-palette { max-width: 100%; box-sizing: border-box; flex-wrap: wrap; }
+.rs-selection-row:empty,
+.rs-selection-tools[data-rows="3"] :is(.rs-selection-query, .rs-selection-actions):empty { display: none; }
+.rs-selection-tools[data-rows="1"] { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.rs-selection-tools[data-rows="1"] .rs-selection-row { display: contents; }
+.rs-selection-query,
+.rs-selection-actions { display: contents; }
+.rs-selection-tools[data-rows="3"] .rs-selection-analysis { display: contents; }
 .rs-btn:active:not(:disabled) {
   transform: scale(0.985);
 }
@@ -524,7 +1123,7 @@ const DESIGN_SYSTEM_CSS = `
 
 .rs-btn-pill {
   font-size: 11.5px;
-  padding: 5px 10px;
+  padding: 0 10px;
   border-radius: var(--rs-radius-ctrl);
   background: var(--rs-surface-subtle);
   color: var(--rs-ink-2);
@@ -605,7 +1204,12 @@ const DESIGN_SYSTEM_CSS = `
   font-family: inherit;
   font-size: 13px;
   outline: none;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+select.rs-input {
+  text-overflow: ellipsis;
 }
 .rs-input::placeholder {
   color: var(--rs-ink-3);
@@ -648,7 +1252,7 @@ const DESIGN_SYSTEM_CSS = `
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 9px;
   padding: 7px 10px;
   border-radius: var(--rs-radius-ctrl);
@@ -777,21 +1381,840 @@ const DESIGN_SYSTEM_CSS = `
   }
 }
 
+/* Desktop Window Drag Region (macOS & Windows Electron Host; harmlessly ignored on Web) */
+.rs-window-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.rs-window-no-drag,
+.rs-window-drag button,
+.rs-window-drag input,
+.rs-window-drag select,
+.rs-window-drag textarea,
+.rs-window-drag a,
+.rs-window-drag label,
+.rs-window-drag [role="button"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 .rs-toast-floating,
 .rs-floating-toast {
   animation: rs-toast-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ── Shared Structural Primitives Across the 3 UI Skins (#34) ── */
+.rs-section-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.rs-card-header {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rs-card-header-title {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--rs-ink-1);
+  min-width: 0;
+}
+
+.rs-card-header-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--rs-accent);
+}
+
+.rs-card-header-actions {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rs-card-watermark {
+  display: none;
+}
+
+.rs-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.rs-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--rs-accent-soft);
+  color: var(--rs-accent);
+}
+
+.rs-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  color: #B45309;
+}
+.rs-root[data-rs-scheme="dark"] .rs-status-pill {
+  color: #FBBF24;
+}
+
+.rs-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.rs-stat-icon-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rs-ink-3);
+  flex-shrink: 0;
+}
+
+.rs-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--rs-font-mono);
+  font-size: 10.5px;
+  color: var(--rs-ink-3);
+}
+
+/* ============================================================================
+   UI SKIN 2: Nebula Cabin (“流光星舱” · Luminous Mist & Floating Island Cabin)
+   - Floating Island Sidebar + Luminous Active Guide Bar + Dyed Count Capsules
+   - Two-Tier Mist-Gradient Card Header + Tilted Cropped Vector Watermark (-8deg)
+   - Unified Elevated Stats Strip with Inset Breathing Vertical Dividers
+   - 3-Tier Action Hierarchy (“View All ->” Light Link + 135deg Gradient CTA)
+   ============================================================================ */
+.rs-root[data-rs-skin="nebula"] {
+  --rs-radius-card: 12px;
+  --rs-radius-ctrl: 8px;
+  --rs-radius-sm: 5px;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-workbench-header {
+  border-bottom: 1px solid color-mix(in srgb, var(--rs-accent) 14%, var(--rs-border));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rs-accent) 6%, var(--rs-surface)) 0%,
+    color-mix(in srgb, var(--rs-surface) 92%, transparent) 48%,
+    var(--rs-header-bg) 100%
+  ) !important;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-workbench-sidebar {
+  margin: 10px 0 10px 10px;
+  border: 1px solid var(--rs-border) !important;
+  border-radius: 13px;
+  background: var(--rs-surface) !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03), 0 10px 26px rgba(15, 23, 42, 0.035);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-nav-item {
+  position: relative;
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-nav-item[data-active="true"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rs-accent) 13%, var(--rs-surface)) 0%,
+    color-mix(in srgb, var(--rs-accent) 4%, var(--rs-surface)) 100%
+  );
+  color: var(--rs-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rs-accent) 26%, transparent);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-nav-item[data-active="true"]::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--rs-accent);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-nav-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--rs-accent-soft);
+  color: var(--rs-accent) !important;
+  font-weight: 650 !important;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-card {
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025), 0 10px 28px rgba(15, 23, 42, 0.04);
+}
+.rs-root[data-rs-skin="nebula"][data-rs-scheme="dark"] .rs-card {
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-card:not([data-rs-reader-paper="true"]):hover {
+  border-color: color-mix(in srgb, var(--rs-accent) 36%, var(--rs-border));
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.04), 0 14px 34px rgba(15, 23, 42, 0.062);
+}
+.rs-root[data-rs-skin="nebula"] .rs-card-interactive:hover {
+  transform: translateY(-2px);
+}
+
+/* Two-Tier Mist-Gradient Card Header + Cropped Vector Watermark */
+.rs-root[data-rs-skin="nebula"] .rs-card.rs-section-card {
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-card.rs-section-card > .rs-card-header {
+  padding: 12px 17px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rs-accent) 15%, var(--rs-border));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rs-accent) 9%, var(--rs-surface)) 0%,
+    color-mix(in srgb, var(--rs-accent) 3%, var(--rs-surface)) 54%,
+    var(--rs-surface) 100%
+  );
+  overflow: hidden;
+}
+
+.rs-root[data-rs-skin="nebula"][data-rs-scheme="dark"] .rs-card.rs-section-card > .rs-card-header {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rs-accent) 13%, var(--rs-surface)) 0%,
+    color-mix(in srgb, var(--rs-accent) 4%, var(--rs-surface)) 56%,
+    var(--rs-surface) 100%
+  );
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-card.rs-section-card > .rs-card-header .rs-card-watermark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  right: 112px;
+  top: 58%;
+  transform: translateY(-50%) rotate(-8deg);
+  opacity: 0.068;
+  color: var(--rs-accent);
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+}
+.rs-root[data-rs-skin="nebula"][data-rs-scheme="dark"] .rs-card.rs-section-card > .rs-card-header .rs-card-watermark {
+  opacity: 0.095;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-card.rs-section-card > .rs-card-body {
+  padding: 14px 17px 16px;
+}
+
+/* Connector Aurora Mist Surface */
+.rs-root[data-rs-skin="nebula"] .rs-connector-card {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--rs-accent) 14%, transparent), transparent 60%),
+    linear-gradient(155deg, color-mix(in srgb, var(--rs-accent) 4%, var(--rs-surface)), var(--rs-surface) 72%) !important;
+}
+
+/* Unified Elevated Stats Strip with Inset Breathing Dividers */
+.rs-root[data-rs-skin="nebula"] .rs-stats-strip {
+  gap: 0;
+  padding: 6px;
+  background: var(--rs-surface);
+  border: 1px solid var(--rs-border);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.025), 0 10px 28px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-stats-strip > .rs-stat-cell {
+  position: relative;
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  border-radius: 9px !important;
+  padding: 11px 15px !important;
+  transform: none !important;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-stats-strip > .rs-stat-cell:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 20%;
+  bottom: 20%;
+  width: 1px;
+  background: var(--rs-border);
+  pointer-events: none;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-stats-strip > .rs-stat-cell:hover {
+  background: color-mix(in srgb, var(--rs-accent) 7%, transparent) !important;
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-stat-icon-box {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--rs-accent) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rs-accent) 20%, transparent);
+  color: var(--rs-accent);
+  transition: transform 150ms ease;
+}
+.rs-root[data-rs-skin="nebula"] .rs-stat-cell:hover .rs-stat-icon-box {
+  transform: scale(1.07);
+}
+
+/* 3-Tier Action Hierarchy: Light Accent Link + 135deg Soft-Gradient Primary Button */
+.rs-root[data-rs-skin="nebula"] .rs-action-link {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--rs-accent) !important;
+  font-weight: 600 !important;
+  padding-inline: 4px !important;
+}
+.rs-root[data-rs-skin="nebula"] .rs-action-link:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--rs-accent) 9%, transparent) !important;
+  transform: translateX(1px);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-btn-primary {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--rs-accent) 86%, #ffffff) 0%,
+    var(--rs-accent) 100%
+  );
+  color: #FFFFFF;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--rs-accent) 28%, transparent);
+}
+.rs-root[data-rs-skin="nebula"] .rs-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.rs-root[data-rs-skin="nebula"] .rs-mini-panel-header {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rs-accent) 10%, var(--rs-surface)) 0%,
+    var(--rs-surface) 100%
+  ) !important;
+}
+
+/* ============================================================================
+   UI SKIN 3: Feather Stage (“灵动羽台” · Crystal Vibrancy & Inset Grouped Desk)
+   - Frosted Acrylic Topbar + Floating Nav Island (Restrained Concentric Corners)
+   - High-Contrast Circular Inverted Emblem (.mark) + Spring Motion
+   - Inset Hairline Grouped Rows (Zero Nested Box Clutter & Zero Pill Overflow)
+   - Recessed Segmented Track + Crisp Obsidian Primary Buttons + Keycaps
+   ============================================================================ */
+.rs-root[data-rs-skin="feather"] {
+  --rs-radius-card: 11px;
+  --rs-radius-ctrl: 7px;
+  --rs-radius-sm: 5px;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-input,
+.rs-root[data-rs-skin="feather"] textarea.rs-input,
+.rs-root[data-rs-skin="feather"] select.rs-input {
+  border-radius: 7px;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-workbench-header {
+  background: color-mix(in srgb, var(--rs-surface) 74%, transparent) !important;
+  backdrop-filter: blur(22px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(180%) !important;
+  box-shadow: inset 0 -1px 0 var(--rs-border), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  border-bottom: none !important;
+}
+.rs-root[data-rs-skin="feather"][data-rs-scheme="dark"] .rs-workbench-header {
+  box-shadow: inset 0 -1px 0 var(--rs-border), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Floating Acrylic Nav Bar in Compact / Companion Mode (Restrained 10px radius, zero edge clipping) */
+.rs-root[data-rs-skin="feather"] .rs-compact-nav-wrap {
+  margin: 6px 10px 2px;
+  padding: 4px 8px !important;
+  border-radius: 10px;
+  border: 1px solid var(--rs-border-strong) !important;
+  background: color-mix(in srgb, var(--rs-surface) 80%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.rs-root[data-rs-skin="feather"][data-rs-scheme="dark"] .rs-compact-nav-wrap {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-workbench-sidebar {
+  background: color-mix(in srgb, var(--rs-sidebar) 82%, transparent) !important;
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-nav-item {
+  border-radius: 8px;
+  padding: 6px 9px;
+  transition: all 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-nav-icon-slot {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rs-surface-subtle);
+  border: 1px solid var(--rs-border);
+  color: var(--rs-ink-2);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-nav-item[data-active="true"] .rs-nav-icon-slot {
+  background: var(--rs-ink-1);
+  border-color: var(--rs-ink-1);
+  color: var(--rs-surface);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-nav-badge {
+  font-family: var(--rs-font-mono);
+  font-size: 10.5px !important;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--rs-surface-subtle);
+  border: 1px solid var(--rs-border);
+}
+
+/* Signature Circular High-Contrast Inverted Emblem (.mark) */
+.rs-root[data-rs-skin="feather"] .rs-card-header-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--rs-ink-1);
+  color: var(--rs-surface);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+/* Crisp Double-Hairline Bento Card + Spring Physics */
+.rs-root[data-rs-skin="feather"] .rs-card {
+  border-radius: 11px;
+  border: 1px solid var(--rs-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 2px 6px rgba(0, 0, 0, 0.025);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 150ms ease, box-shadow 200ms ease;
+}
+.rs-root[data-rs-skin="feather"][data-rs-scheme="dark"] .rs-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+/* Inset Hairline Grouped List */
+.rs-root[data-rs-skin="feather"] .rs-inset-list {
+  gap: 0 !important;
+  border-radius: 9px;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-surface-subtle);
+  overflow: hidden;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-inset-list > * {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  margin: 0 !important;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-inset-list > *:not(:last-child) {
+  border-bottom: 1px solid var(--rs-border) !important;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-inset-list > *:hover {
+  background: var(--rs-surface-hover) !important;
+}
+
+/* Recessed Segmented Track & Concentric Active Slider (Safe for both single-line & wrapped multi-line bars) */
+.rs-root[data-rs-skin="feather"] .rs-segmented,
+.rs-root[data-rs-skin="feather"] .rs-settings-tabs {
+  border-radius: 9px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--rs-ink-1) 6%, var(--rs-surface-subtle));
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-segmented-item,
+.rs-root[data-rs-skin="feather"] .rs-settings-tab {
+  border-radius: 6px;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-segmented-item[data-active="true"],
+.rs-root[data-rs-skin="feather"] .rs-settings-tab[data-active="true"] {
+  background: var(--rs-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10), 0 0 0 1px var(--rs-border);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-btn-primary {
+  background: var(--rs-ink-1);
+  color: var(--rs-surface);
+  border-radius: 7px;
+  letter-spacing: -0.01em;
+}
+.rs-root[data-rs-skin="feather"] .rs-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--rs-ink-1);
+}
+
+.rs-root[data-rs-skin="feather"] .rs-kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--rs-surface-subtle);
+  border: 1px solid var(--rs-border-strong);
+  box-shadow: 0 1px 0 var(--rs-border-strong);
+  color: var(--rs-ink-2);
+}
+
+/* Compact Telemetry Strip */
+.rs-root[data-rs-skin="feather"] .rs-stats-strip {
+  gap: 8px;
+}
+.rs-root[data-rs-skin="feather"] .rs-stats-strip > .rs-stat-cell {
+  padding: 11px 14px !important;
+  border-radius: 10px !important;
+  background: linear-gradient(180deg, var(--rs-surface) 0%, var(--rs-surface-subtle) 100%);
+}
+.rs-root[data-rs-skin="feather"] .rs-stats-strip .rs-num {
+  font-family: var(--rs-font-mono);
+  letter-spacing: -0.04em;
+}
+
+.rs-root[data-rs-skin="feather"] .rs-mini-panel-card {
+  background: color-mix(in srgb, var(--rs-surface) 84%, transparent) !important;
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* Reader Central Paper Protection Zone (#34): keep book pages pure & static across all skins */
+.rs-root [data-rs-reader-paper="true"] .rs-card:hover {
+  transform: none !important;
 }
 `
 
 export function ensureRsThemeStyles(): void {
   if (typeof document === 'undefined' || !document.head) return
-  if (document.getElementById(STYLE_ELEMENT_ID)) return
+  for (const oldId of LEGACY_STYLE_ELEMENT_IDS) {
+    const legacy = document.getElementById(oldId)
+    if (legacy) legacy.remove()
+  }
+  const existing = document.getElementById(STYLE_ELEMENT_ID)
+  if (existing) {
+    if (existing.textContent !== DESIGN_SYSTEM_CSS) {
+      existing.textContent = DESIGN_SYSTEM_CSS
+    }
+    return
+  }
   const styleEl = document.createElement('style')
   styleEl.id = STYLE_ELEMENT_ID
   styleEl.setAttribute('data-plugin', 'dsh-readingspace')
   styleEl.setAttribute('data-plugin-css', 'dsh-readingspace/theme.css')
   styleEl.textContent = DESIGN_SYSTEM_CSS
   document.head.appendChild(styleEl)
+}
+
+/**
+ * Skin-adaptive Section Card Header (#34):
+ * - `classic`: Clean flat title row
+ * - `nebula`: Mist-gradient strip + `-8deg` tilted cropped vector watermark + semantic pill
+ * - `feather`: High-contrast circular inverted `.mark` emblem + crisp compact alignment
+ */
+export function RsCardHeader({
+  uiStore,
+  icon,
+  title,
+  badge,
+  statusPill,
+  watermark,
+  actions,
+}: {
+  uiStore: ReadingSpaceUiStore
+  icon: RsIconName
+  title: ReactNode
+  badge?: ReactNode
+  statusPill?: ReactNode
+  watermark?: RsIconName
+  actions?: ReactNode
+}) {
+  const wmIcon = watermark ?? icon
+  return (
+    <div className="rs-card-header">
+      <div className="rs-card-header-title">
+        <span className="rs-card-header-mark">
+          <SpaceIcon uiStore={uiStore} name={icon} size={14} />
+        </span>
+        <span>{title}</span>
+        {badge !== undefined && badge !== null && (
+          <span className="rs-count-pill rs-num">{badge}</span>
+        )}
+        {statusPill}
+      </div>
+      <span className="rs-card-watermark" aria-hidden="true">
+        <RsIcon name={wmIcon} mode="lucide" size={44} strokeWidth={1.5} />
+      </span>
+      {actions && <div className="rs-card-header-actions">{actions}</div>}
+    </div>
+  )
+}
+
+/**
+ * Miniature Structural Skeleton Preview for the 3 Distinct UI Skins in Settings (#34)
+ */
+export function RsSkinMiniPreview({
+  skinId,
+  palette,
+  isDark,
+}: {
+  skinId: RsSkinId
+  palette: RsThemeMeta
+  isDark: boolean
+}) {
+  const canvas = isDark ? palette.preview.darkCanvas : palette.preview.canvas
+  const surface = isDark ? '#202329' : palette.preview.surface
+  const line = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)'
+  const accent = palette.preview.accent
+  const primary = isDark ? '#F1F5F9' : palette.preview.primary
+
+  if (skinId === 'nebula') {
+    return (
+      <div
+        style={{
+          height: 66,
+          borderRadius: 9,
+          background: canvas,
+          border: `1px solid ${line}`,
+          padding: 6,
+          display: 'flex',
+          gap: 6,
+          overflow: 'hidden',
+        }}
+      >
+        {/* Floating Island Sidebar */}
+        <div
+          style={{
+            width: 24,
+            borderRadius: 6,
+            background: surface,
+            border: `1px solid ${line}`,
+            padding: 3,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 3,
+          }}
+        >
+          <span style={{ height: 5, borderRadius: 3, background: accent, opacity: 0.85 }} />
+          <span style={{ height: 4, borderRadius: 2, background: line }} />
+          <span style={{ height: 4, borderRadius: 2, background: line }} />
+        </div>
+        {/* Right Body: Mist Header + Watermark Ring + Breathing Stats */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
+          <div
+            style={{
+              flex: 1,
+              borderRadius: 7,
+              background: surface,
+              border: `1px solid ${line}`,
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              style={{
+                height: 16,
+                padding: '0 6px',
+                background: `linear-gradient(90deg, ${accent}26 0%, transparent 100%)`,
+                borderBottom: `1px solid ${accent}30`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                position: 'relative',
+              }}
+            >
+              <span style={{ width: 24, height: 5, borderRadius: 99, background: accent }} />
+              <span
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: '50%',
+                  border: `2px solid ${accent}`,
+                  opacity: 0.22,
+                  transform: 'translateY(2px) rotate(-10deg)',
+                }}
+              />
+            </div>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 4, padding: '0 6px' }}>
+              <span style={{ flex: 1, height: 6, borderRadius: 3, background: line }} />
+              <span style={{ width: 1, height: 10, background: line }} />
+              <span style={{ flex: 1, height: 6, borderRadius: 3, background: line }} />
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (skinId === 'feather') {
+    return (
+      <div
+        style={{
+          height: 66,
+          borderRadius: 9,
+          background: canvas,
+          border: `1px solid ${line}`,
+          padding: 6,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          overflow: 'hidden',
+        }}
+      >
+        {/* Centered Floating Acrylic Bar */}
+        <div
+          style={{
+            alignSelf: 'center',
+            width: '76%',
+            height: 12,
+            borderRadius: 5,
+            background: surface,
+            border: `1px solid ${line}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '0 4px',
+          }}
+        >
+          <span style={{ width: 16, height: 6, borderRadius: 3, background: primary }} />
+          <span style={{ width: 12, height: 5, borderRadius: 3, background: line }} />
+          <span style={{ width: 12, height: 5, borderRadius: 3, background: line }} />
+        </div>
+        {/* Inset Hairline Grouped List with Circular Inverted Emblem */}
+        <div
+          style={{
+            flex: 1,
+            borderRadius: 7,
+            background: surface,
+            border: `1px solid ${line}`,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-evenly',
+            padding: '0 6px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: primary }} />
+              <span style={{ width: 28, height: 4, borderRadius: 2, background: line }} />
+            </span>
+            <span style={{ width: 14, height: 6, borderRadius: 999, background: accent }} />
+          </div>
+          <div style={{ height: 1, background: line, marginLeft: 12 }} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: accent, opacity: 0.7 }} />
+              <span style={{ width: 22, height: 4, borderRadius: 2, background: line }} />
+            </span>
+            <span style={{ width: 14, height: 6, borderRadius: 999, background: line }} />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Default: `classic` Editorial Skin
+  return (
+    <div
+      style={{
+        height: 66,
+        borderRadius: 9,
+        background: canvas,
+        border: `1px solid ${line}`,
+        display: 'flex',
+        overflow: 'hidden',
+      }}
+    >
+      <div
+        style={{
+          width: 24,
+          background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.035)',
+          borderRight: `1px solid ${line}`,
+          padding: 4,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 3,
+        }}
+      >
+        <span style={{ height: 5, borderRadius: 2, background: surface, border: `1px solid ${line}` }} />
+        <span style={{ height: 4, borderRadius: 2, background: line }} />
+        <span style={{ height: 4, borderRadius: 2, background: line }} />
+      </div>
+      <div style={{ flex: 1, padding: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+        <div
+          style={{
+            flex: 1,
+            borderRadius: 5,
+            background: surface,
+            border: `1px solid ${line}`,
+            padding: '4px 6px',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ width: 28, height: 5, borderRadius: 2, background: line }} />
+            <span style={{ width: 16, height: 6, borderRadius: 3, background: primary }} />
+          </div>
+          <div style={{ display: 'flex', gap: 3 }}>
+            <span style={{ width: 12, height: 4, borderRadius: 1.5, background: accent }} />
+            <span style={{ width: 10, height: 4, borderRadius: 1.5, background: accent, opacity: 0.5 }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 // Inject synchronously when the client factory materializes so frame-0 paint has full CSS variables.
@@ -934,6 +2357,9 @@ export function BookCoverThumb({
   const hash = Array.from(title || 'R').reduce((acc, ch) => acc + ch.charCodeAt(0), seedIndex)
   const slot = Math.abs(hash) % 5
   const dims = size === 'md' ? { width: 52, height: 70, fontSize: 16 } : { width: 38, height: 52, fontSize: 13 }
+  const isAccount = archive?.wereadMeta?.kind === 'article' || archive?.sourceUrl?.startsWith('weread://book-id/MP_WXS_')
+  const storedCover = archive?.coverImage && (!isAccount || archive.wereadMeta?.avatarCached)
+  const avatarRevision = isAccount ? archive?.updatedAt : undefined
   const initial = (title || '书').replace(/^[《「【\s]+/, '').slice(0, 1) || '书'
 
   const [imgFailed, setImgFailed] = useState(false)
@@ -961,12 +2387,12 @@ export function BookCoverThumb({
       }
     }
     return undefined
-  }, [archive?.id, archive?.itemType, archive?.coverImage])
+  }, [archive?.id, archive?.itemType, archive?.coverImage, avatarRevision, storedCover])
 
   const coverSrc =
     !imgFailed && archive
       ? pdfGeneratedUrl ||
-        (archive.coverImage || archive.itemType === 'epub'
+        (storedCover || archive.itemType === 'epub'
           ? resolveArchiveCoverUrl(archive.id, archive.updatedAt)
           : null)
       : null
@@ -974,10 +2400,11 @@ export function BookCoverThumb({
   return (
     <div
       onClick={onClick}
+      data-rs-account-avatar={isAccount ? 'true' : undefined}
       style={{
         width: dims.width,
-        height: dims.height,
-        borderRadius: '3px 6px 6px 3px',
+        height: isAccount ? dims.width : dims.height,
+        borderRadius: isAccount ? 6 : '3px 6px 6px 3px',
         background: `var(--rs-cover-${slot})`,
         color: 'rgba(255, 255, 255, 0.92)',
         display: 'flex',
@@ -990,8 +2417,8 @@ export function BookCoverThumb({
         cursor: onClick ? 'pointer' : 'default',
         position: 'relative',
         overflow: 'hidden',
-        boxShadow:
-          'inset 3px 0 0 rgba(255,255,255,0.14), inset 4px 0 3px rgba(0,0,0,0.22), 0 2px 5px rgba(0,0,0,0.12)',
+        boxShadow: isAccount ? '0 2px 5px rgba(0,0,0,0.12)'
+          : 'inset 3px 0 0 rgba(255,255,255,0.14), inset 4px 0 3px rgba(0,0,0,0.22), 0 2px 5px rgba(0,0,0,0.12)',
         border: '1px solid rgba(0,0,0,0.14)',
         userSelect: 'none',
       }}
@@ -1009,7 +2436,7 @@ export function BookCoverThumb({
               display: 'block',
             }}
           />
-          <span
+          {!isAccount && <span
             aria-hidden="true"
             style={{
               position: 'absolute',
@@ -1017,7 +2444,7 @@ export function BookCoverThumb({
               pointerEvents: 'none',
               boxShadow: 'inset 3px 0 0 rgba(255,255,255,0.18), inset 5px 0 4px rgba(0,0,0,0.20)',
             }}
-          />
+          />}
         </>
       ) : (
         <span>{initial}</span>

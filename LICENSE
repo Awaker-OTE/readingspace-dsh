@@ -1,21 +1,53 @@
-MIT License
+ReadingSpace Source-Available License
 
-Copyright (c) 2026 AwakerOTE
+Copyright (c) 2026 AwakerOTE. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This source code is made publicly available under a source-available license for
+personal, educational, and non-commercial academic use, as well as code
+transparency and security review. It is not OSI-approved open-source software.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Permitted Personal & Non-Commercial Use
+Permission is hereby granted, free of charge, to any individual user to download,
+install, and run official releases or local builds of this software solely for
+personal reading, study, and non-commercial research purposes, and to inspect the
+source code for security review or submit pull requests to the official
+repository.
 
+2. Prohibited Actions Without Written Permission
+Except where expressly required by applicable law or permitted by the GitHub
+Terms of Service, without prior written permission from the copyright holder
+(AwakerOTE), you may NOT:
+  (a) use this software or any part of it for commercial purposes, paid services,
+      hosted/SaaS offerings, paid courses/communities, or internal enterprise
+      deployment;
+  (b) redistribute, republish, mirror, sublicense, sell, or publish modified,
+      rebranded, or forked packages/bundles of this software to npm, plugin
+      marketplaces, or any third-party distribution channel; or
+  (c) remove, obscure, or alter any copyright, license, attribution, or brand
+      notices in the software or documentation.
+
+3. Brand & Asset Reservation
+The "ReadingSpace" name, logos, icons, custom UI themes, and bundled user guide
+materials are proprietary assets of AwakerOTE and are reserved exclusively.
+Third-party names and trademarks remain the property of their respective owners.
+
+4. No Warranty
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+For commercial licensing, laboratory/team deployment, or partnership inquiries,
+please contact: awakerote@gmail.com
+
+--------------------------------------------------------------------------------
+
+ReadingSpace 源码公开可用许可协议（中文摘要）
+
+版权所有 (c) 2026 AwakerOTE。保留所有权利。
+
+1. 允许的个人与非商业使用：允许任何个人用户出于个人阅读、学习及非商业学术研究目的，免费下载、安装并运行本软件，以及查阅源码进行安全审阅或向官方仓库提交贡献（PR）。
+2. 未经书面许可严禁的行为：未经版权所有人（AwakerOTE）事先书面许可，严禁将本软件或其任何部分用于商业变现、收费服务、托管运营（SaaS）、付费课程/社群捆绑或企业部署；严禁修改包名、换皮改版或向 npm、插件市场及任何第三方渠道二次打包分发本软件或其衍生版本。
+3. 商业与课题组/团队授权联系：awakerote@gmail.com

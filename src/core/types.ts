@@ -39,6 +39,7 @@ export type HighlightColor = BuiltinHighlightColor | CustomHighlightColor
 export type HighlightSourceKind = 'native' | 'obsidian' | 'web' | 'marginnote' | 'dsh' | 'weread'
 
 export type ButtonDisplayMode = 'both' | 'icon' | 'text'
+export type SelectionToolbarRows = 'auto' | 1 | 2 | 3
 export type ColorLabelsConfig = Record<BuiltinHighlightColor, string>
 
 export interface HighlightPaletteItem {
@@ -91,6 +92,26 @@ export interface ArchiveItem {
   createdAt: number
   updatedAt: number
   lastReadAt?: number
+  wereadMeta?: WeReadArchiveMetadata
+}
+
+export interface WeReadArchiveMetadata {
+  bookId: string
+  kind: 'book' | 'article'
+  category?: string
+  progress?: number
+  progressCheckedAt?: number
+  avatarCheckedAt?: number
+  avatarCached?: boolean
+  readingStatus?: ReadingStatus
+  readingSeconds?: number
+  lastReadAt?: number
+  finishedAt?: number
+  readerUrl?: string
+  chapterCount?: number
+  bookmarkCount?: number
+  thoughtCount?: number
+  watermark?: string
 }
 
 export interface OptimizedComment {
@@ -132,6 +153,7 @@ export interface HighlightAnchorMeta {
   turn?: number
   messageId?: string
   role?: 'user' | 'assistant' | 'reasoning'
+  wereadStyle?: { color: HighlightColor; style: AnnotationStyle }
 
   // EPUB DOM Range fields (matching Obsidian `epub-highlight-manager.ts`)
   id?: string
@@ -190,6 +212,7 @@ export interface OptimizedHighlight {
 }
 
 export type VocabMasteryLevel = 'learning' | 'reviewing' | 'mastered'
+export type FlashcardKind = 'vocab' | 'highlight'
 
 export interface LookupMarkRecord {
   id: string
@@ -205,9 +228,13 @@ export interface LookupMarkRecord {
   pageNumber?: number
   prefix?: string
   suffix?: string
+  cardKind?: FlashcardKind
+  linkedHighlightId?: string
   mastery?: VocabMasteryLevel
   reviewCount?: number
   lastReviewedAt?: number
+  nextReviewAt?: number
+  srsIntervalDays?: number
   createdAt: number
   updatedAt: number
 }
@@ -338,6 +365,148 @@ export interface ReadingGoalsConfig {
   longBreakMinutes: number
 }
 
+export type HomeWidgetId =
+  | 'stats-overview'
+  | 'pomodoro-clock'
+  | 'daily-goals'
+  | 'pomodoro-board'
+  | 'vocab-flashcard'
+  | 'recent-reading'
+  | 'quick-capture'
+  | 'daily-review'
+  | 'mini-audio'
+  | 'synapse-preview'
+  | 'mind-tags'
+  | 'activity-heatmap'
+
+export type HomeWidgetSize = 'S' | 'M' | 'L'
+
+export interface HomeWidgetLayoutItem {
+  id: HomeWidgetId
+  visible: boolean
+  size: HomeWidgetSize
+}
+
+export interface PomodoroHistoryEntry {
+  id: string
+  endedAt: number
+  focusSeconds: number
+  archiveId?: string
+  notePath?: string
+  noteName?: string
+  rotten?: boolean
+  phase?: 'focus' | 'shortBreak' | 'longBreak'
+}
+
+export type SynapseConvertBehavior = 'ask' | 'move' | 'keep'
+export type MiniDockChatCorner = 'bottom-right' | 'top-right' | 'bottom-left' | 'top-left'
+
+export interface WeReadAuthSessionInfo {
+  loggedIn: boolean
+  vid?: string
+  userName?: string
+  avatar?: string
+  updatedAt?: number
+}
+
+export interface WeReadQrLoginState {
+  uid: string
+  qrUrl: string
+  qrSvgDataUrl: string
+  status: 'waiting' | 'scanned' | 'confirmed' | 'expired' | 'error'
+  message?: string
+  session?: WeReadAuthSessionInfo
+}
+
+export interface WeReadRemoteBookItem {
+  bookId: string
+  title: string
+  author?: string
+  cover?: string
+  category?: string
+  noteCount: number
+  reviewCount: number
+  bookmarkCount: number
+  readUpdateTime?: number
+  finishReading?: boolean
+  progress?: number
+  readingSeconds?: number
+  kind?: WeReadArchiveMetadata['kind']
+  syncStatus?: 'new' | 'updated' | 'current'
+}
+
+export interface WeReadRemoteBookPreview {
+  bookId: string
+  title: string
+  author?: string
+  cover?: string
+  chapterCount: number
+  bookmarkCount: number
+  reviewCount: number
+  metadata?: WeReadArchiveMetadata
+  bookReviews?: Array<{ text: string; stars?: number }>
+  readingSecondsByDay?: Record<string, number>
+  entries: Array<
+    WeReadParsedEntry & {
+      bookmarkId?: string
+      reviewId?: string
+      chapterUid?: number
+      color?: HighlightColor
+      style?: AnnotationStyle
+    }
+  >
+}
+
+export interface WeReadSyncBatchResult {
+  results: WeReadImportResult[]
+  failures: Array<{ bookId: string; title: string; message: string }>
+  pausedReason?: string
+  totalBooks: number
+  totalHighlights: number
+  totalThoughts: number
+}
+
+export type WeReadSyncMode = 'incremental' | 'full'
+
+export interface WeReadSyncJob {
+  id: string
+  mode: WeReadSyncMode
+  state: 'running' | 'completed' | 'failed' | 'paused' | 'interrupted'
+  total?: number
+  processed: number
+  skipped: number
+  updated: number
+  highlights: number
+  failures: WeReadSyncBatchResult['failures']
+  updatedBooks: Array<{ bookId: string; progress?: number }>
+  currentTitle?: string
+  message?: string
+  startedAt: number
+  updatedAt: number
+}
+
+export interface WeReadSyncJobStatus {
+  busy: boolean
+  job?: WeReadSyncJob
+}
+
+export type WeReadSyncSchedule = 'off' | 'startup' | '6h' | '12h' | 'daily'
+
+export interface WeReadSyncOptions {
+  schedule: WeReadSyncSchedule
+  includeShelf: boolean
+  includeDailyReading: boolean
+}
+
+export interface WeReadSyncStatus extends WeReadSyncOptions {
+  lastAttemptAt?: number
+  lastSyncedAt?: number
+  nextRunAt?: number
+  pauseReason?: string
+  canRecheckAuthorization?: boolean
+  dailyReadingAvailable?: boolean
+}
+
 export interface WeReadParsedEntry {
   quote: string
   thought?: string
@@ -447,10 +616,58 @@ export interface QuickQueryTemplate {
   engine: QuickQueryEngineMode
   builtin?: boolean
   enabled: boolean
+  /** True for dedicated surface actions like `card-explain` (margin card button) that shouldn't crowd the selection capsule bar */
+  hiddenInCapsule?: boolean
   /** Optional per-template DSH model route override */
   modelOverride?: DshModelRoute | null
   /** Supports `{selectedText}`, `{context}`, `{bookTitle}`, `{location}` */
   prompt: string
+}
+
+export type OnlineDictionarySourceId = 'youdao' | 'bing'
+
+export interface OnlineDictionarySense {
+  pos?: string
+  meanings: string[]
+}
+
+export interface OnlineDictionaryAudio {
+  label: string
+  url: string
+}
+
+export interface OnlineDictionaryResult {
+  source: OnlineDictionarySourceId
+  sourceName: string
+  query: string
+  word: string
+  found: boolean
+  ipas: string[]
+  audio: OnlineDictionaryAudio[]
+  senses: OnlineDictionarySense[]
+  inflections?: string[]
+  phrases?: string[]
+  examples?: string[]
+  markdown: string
+  sourceUrl: string
+  error?: string
+}
+
+export type BackupRestoreMode = 'merge' | 'replace'
+
+export interface BackupImportResult {
+  mode: BackupRestoreMode
+  includedFiles: boolean
+  restoredFiles: number
+  counts: {
+    archives: number
+    highlights: number
+    lookupMarks: number
+    quickNotes: number
+    synapse: number
+    mindMaps: number
+    activityDays: number
+  }
 }
 
 // ── Neural Speech & Multi-Cloud TTS Configuration (`smart-audio` + Azure Official Edge Voices) ──
@@ -500,6 +717,8 @@ export interface ReadingActivityDay {
   date: string
   readingMinutes: number
   highlightsCreated: number
+  /** Creation events recorded for new highlights made in ReadingSpace. */
+  localHighlightsCreated?: number
   notesCreated: number
   checkedIn?: boolean
   pomodorosCompleted?: number
@@ -524,8 +743,18 @@ export interface GlobalSearchResult {
 
 export type ObsidianIntegrationMode = 'mount' | 'sync'
 export type IconStyle = 'lucide' | 'emoji'
-export type RsThemeId = 'editorial-ink' | 'linear-slate' | 'warm-craft' | 'violet-ink'
+export type RsSkinId = 'classic' | 'nebula' | 'feather'
+export type RsThemeId =
+  | 'editorial-ink'
+  | 'linear-slate'
+  | 'warm-craft'
+  | 'violet-ink'
+  | 'emerald-mint'
+  | 'yunmoor-blue'
+  | 'amber-gilt'
 export type RsColorMode = 'auto' | 'light' | 'dark'
+export type HeatmapPaletteId = 'forest' | 'ocean' | 'amber' | 'twilight' | 'coral' | 'theme'
+export type SettingsTabId = 'appearance' | 'reading' | 'ai' | 'tts' | 'storage' | 'connectors' | 'about'
 export type DidaServerRegion = 'dida365' | 'ticktick'
 
 export interface IntegrationsConfig {
@@ -552,18 +781,26 @@ export interface IntegrationsConfig {
 }
 
 export interface ReadingSpacePluginConfig {
+  chatAliases?: string[]
+  chatPrompts?: import('./chat-shortcuts.ts').ChatPromptEntry[]
+  chatIntegration?: Partial<import('./chat-shortcuts.ts').ChatIntegrationSettings>
   /** Dedicated standalone ReadingSpace library directory (`~/.dsh/readingspace`). */
   standaloneLibraryPath: string
   /** Default UI presentation mode when clicking top bar button. */
   defaultPresentation: 'workspace' | 'companion'
-  /** Visual design system preset across all spaces (`'editorial-ink'` by default). */
+  /** Structural UI skin paradigm (`'classic'` | `'nebula'` | `'feather'`, `'classic'` by default). */
+  uiSkin?: RsSkinId
+  /** Visual color palette preset across all spaces (`'editorial-ink'` by default). */
   theme: RsThemeId
   /** Light/dark appearance strategy (`'auto'` follows DSH host, or explicit `'light'` / `'dark'`). */
   colorMode: RsColorMode
+  /** Preferred color ramp for the Home Activity Heatmap (`'forest'` by default). */
+  heatmapPalette?: HeatmapPaletteId
   /** UI icon set across navigation & spaces (`'lucide'` by default, or `'emoji'`). */
   iconStyle: IconStyle
   /** Global action button rendering style (`'both'` icon+text, `'icon'` only, or `'text'` only). */
   buttonDisplayMode: ButtonDisplayMode
+  selectionToolbarRows?: SelectionToolbarRows
   /** Customizable semantic names for the 5 built-in highlight colors. */
   colorLabels: ColorLabelsConfig
   /** Extensible highlight color palette (5 built-in semantic colors + up to 7 custom `c-#rrggbb` colors, max 12). */
@@ -576,12 +813,24 @@ export interface ReadingSpacePluginConfig {
   toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
   /** Default visual card style for MindMap nodes. */
   defaultMindCardStyle?: MindCardStyle
+  /** Customizable iPhone-style Home Overview widget layout (order, visibility, S/M/L size). */
+  homeWidgets?: HomeWidgetLayoutItem[]
+  /** Default action when converting a Synapse staging item into a QuickNote/Todo (`'ask'` | `'move'` | `'keep'`). */
+  synapseConvertBehavior?: SynapseConvertBehavior
+  /** Default corner anchor for collapsed FloatingMiniDock capsules when viewing DSH Chat (`'bottom-right'` by default). */
+  miniDockChatCorner?: MiniDockChatCorner
+  /** Whether Pomodoro phase completion plays a gentle chime (`true` by default). */
+  pomodoroSoundEnabled?: boolean
   /** Default speech playback rate (`0.75` - `2.5`). */
   ttsRate: number
+  /** Whether finishing a regular audio queue track automatically advances to the next track (`false` by default). */
+  audioQueueAutoContinue?: boolean
   /** Neural & HTTPS TTS voice engine configuration. */
   tts: TtsEngineConfig
   /** Ordered prompt micro-templates shown in AI Lookup Floating Window (each supports independent `modelOverride`). */
   quickTemplates: QuickQueryTemplate[]
+  /** When `true`, all AI Quick Query & Card Explain actions use `quickQueryModelOverride` (or DSH default) uniformly. */
+  quickQueryUnifiedModel?: boolean
   /** @deprecated Migrated automatically into `quickTemplates` (`quick-explain` `modelOverride`). */
   quickExplainModelOverride?: DshModelRoute | null
   /** @deprecated Migrated automatically into `quickTemplates` (`quick-translate` `modelOverride`). */
@@ -625,6 +874,9 @@ export interface ReadingSpaceOverview {
   pendingTodos: number
   totalSynapseItems: number
   totalMindMaps: number
+  totalLookupMarks?: number
+  dueLookupMarks?: number
+  pomodoroHistory?: PomodoroHistoryEntry[]
   streakDays: number
   activityDays: ReadingActivityDay[]
   recentArchives: ArchiveItem[]

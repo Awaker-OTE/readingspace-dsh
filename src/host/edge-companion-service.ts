@@ -18,7 +18,15 @@ interface PendingUtterance {
   timer: ReturnType<typeof setTimeout>
 }
 
-function renderEdgeCompanionHtml(token: string): string {
+interface CompanionUiPrefs {
+  buttonDisplayMode?: 'icon' | 'both' | 'text'
+  iconStyle?: 'lucide' | 'emoji'
+}
+
+function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): string {
+  const btnMode: 'icon' | 'both' | 'text' =
+    prefs?.buttonDisplayMode === 'icon' || prefs?.buttonDisplayMode === 'text' ? prefs.buttonDisplayMode : 'both'
+  const iconStyle: 'lucide' | 'emoji' = prefs?.iconStyle === 'emoji' ? 'emoji' : 'lucide'
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -120,6 +128,10 @@ function renderEdgeCompanionHtml(token: string): string {
       margin-top: 4px;
     }
     button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
       border: none;
       border-radius: 10px;
       padding: 11px 18px;
@@ -169,9 +181,12 @@ function renderEdgeCompanionHtml(token: string): string {
     <p id="browserHint">
       保持此 Microsoft Edge 标签页在后台打开（可最小化窗口），DeepSeek Harness 即可直接调用本机 Edge TTS 原版 <strong>晓晓 / 云希 Online (Natural)</strong> 语音，免配置密钥、歌词逐句同步。
     </p>
+    <div style="padding:11px 14px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:12.5px;line-height:1.55;font-weight:500;">
+      重要提醒：使用语音朗读期间，<strong>请尽量不要关闭 Microsoft Edge 浏览器及当前标签页</strong>（可将窗口最小化到后台运行）。一旦关闭浏览器或此标签页，语音服务将立即断开，需回到 DeepSeek Harness 重新点击连接。
+    </div>
     <div class="btn-row">
-      <button id="activateBtn" class="btn-primary" type="button">点击激活 Edge TTS 语音</button>
-      <button id="stopBtn" class="btn-secondary" type="button" style="display:none">停止当前朗读</button>
+      <button id="activateBtn" class="btn-primary" type="button" aria-label="点击激活 Edge TTS 语音" title="点击激活 Edge TTS 语音">点击激活 Edge TTS 语音</button>
+      <button id="stopBtn" class="btn-secondary" type="button" aria-label="停止当前朗读" title="停止当前朗读" style="display:none">停止当前朗读</button>
     </div>
     <div class="live-box" id="liveBox">点击上方按钮完成一次浏览器语音授权后，即可切回 DeepSeek Harness 开始音频朗读。</div>
     <div class="voice-meta">
@@ -183,6 +198,8 @@ function renderEdgeCompanionHtml(token: string): string {
   <script>
     (function() {
       const TOKEN = ${JSON.stringify(token)};
+      const BTN_MODE = ${JSON.stringify(btnMode)};
+      const ICON_STYLE = ${JSON.stringify(iconStyle)};
       const isEdge = /Edg\\//i.test(navigator.userAgent || '');
       const statusBadge = document.getElementById('statusBadge');
       const statusText = document.getElementById('statusText');
@@ -191,6 +208,38 @@ function renderEdgeCompanionHtml(token: string): string {
       const stopBtn = document.getElementById('stopBtn');
       const liveBox = document.getElementById('liveBox');
       const voiceCount = document.getElementById('voiceCount');
+
+      function buildBtnIconHtml(kind) {
+        if (ICON_STYLE === 'emoji') {
+          const cp = kind === 'stop' ? 0x23f9 : (kind === 'check' ? 0x2713 : 0x1f50a);
+          return '<span aria-hidden="true" style="line-height:1">' + String.fromCodePoint(cp) + '</span>';
+        }
+        if (kind === 'stop') {
+          return '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+        }
+        if (kind === 'check') {
+          return '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+        }
+        return '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+      }
+
+      function renderBtnContent(btn, kind, labelText) {
+        if (!btn) return;
+        btn.setAttribute('aria-label', labelText);
+        btn.setAttribute('title', labelText);
+        if (BTN_MODE === 'icon') {
+          btn.innerHTML = buildBtnIconHtml(kind);
+        } else if (BTN_MODE === 'text') {
+          btn.textContent = labelText;
+        } else {
+          btn.innerHTML = buildBtnIconHtml(kind) + '<span></span>';
+          const sp = btn.querySelector('span:last-child');
+          if (sp) sp.textContent = labelText;
+        }
+      }
+
+      renderBtnContent(activateBtn, 'activate', '点击激活 Edge TTS 语音');
+      renderBtnContent(stopBtn, 'stop', '停止当前朗读');
 
       let activated = false;
       let audioCtx = null;
@@ -455,7 +504,7 @@ function renderEdgeCompanionHtml(token: string): string {
         statusText.textContent = isEdge
           ? '已连接 · Microsoft Edge TTS 在线'
           : '已连接 · 当前浏览器语音服务在线';
-        activateBtn.textContent = '已激活 Edge TTS（请保持此标签页开启）';
+        renderBtnContent(activateBtn, 'check', '已激活 Edge TTS（请保持此标签页开启）');
         liveBox.textContent = 'Edge TTS 语音服务已就绪！现在切回 DeepSeek Harness 点击「朗读」或「试听音色」，将直接通过此页面清晰播报。';
         void reportVoices();
       });
@@ -466,6 +515,13 @@ function renderEdgeCompanionHtml(token: string): string {
         stopBtn.style.display = 'none';
         try { window.speechSynthesis.cancel(); } catch (_) {}
         if (id) void postCallback(id, 'ended');
+      });
+
+      window.addEventListener('beforeunload', (ev) => {
+        if (activated) {
+          ev.preventDefault();
+          ev.returnValue = '关闭此页面将断开 ReadingSpace 的 Edge TTS 语音服务，确定关闭吗？';
+        }
       });
 
       connectSse();
@@ -515,6 +571,11 @@ export class EdgeVoiceCompanionHub {
   private isEdgeBrowser = false
   private reportedVoices: EdgeCompanionVoiceInfo[] = []
   private pending: PendingUtterance | null = null
+  private readonly getUiPrefs?: () => CompanionUiPrefs
+
+  constructor(getUiPrefs?: () => CompanionUiPrefs) {
+    this.getUiPrefs = getUiPrefs
+  }
 
   async ensureServer(): Promise<string> {
     if (this.server && this.port > 0) {
@@ -736,7 +797,7 @@ export class EdgeVoiceCompanionHub {
     }
 
     if (req.method === 'GET' && url.pathname === '/companion') {
-      const html = renderEdgeCompanionHtml(this.token)
+      const html = renderEdgeCompanionHtml(this.token, this.getUiPrefs?.())
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',

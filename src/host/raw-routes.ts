@@ -5,6 +5,7 @@ import { dirname, extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEpubAssetBytes } from '../core/epub-service.ts'
 import { readJsonBody, writeJson } from './bridge-server.ts'
+import type { ReadingSpaceChatActions } from './chat-actions.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
 import type { DshNativeQueryRuntime } from './dsh-query-service.ts'
 import { synthesizeTtsAudioBuffer } from './tts-service.ts'
@@ -106,12 +107,30 @@ export async function handleRawContentRoute(
   configMgr: ReadingSpaceConfigManager,
   req: IncomingMessage,
   res: ServerResponse,
+  chatActions: ReadingSpaceChatActions,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
   const sub = url.pathname.slice('/readingspace/raw/'.length)
   const store = configMgr.getStore()
 
   try {
+    if (sub === 'chat-pdf' && req.method === 'POST') {
+      const abort = new AbortController()
+      res.once('close', () => { if (!res.writableEnded) abort.abort() })
+      const length = req.headers['content-length']
+      const action = await chatActions.apply(url.searchParams.get('id'), {
+        kind: 'import_pdf',
+        title: url.searchParams.get('title'),
+        tags: url.searchParams.getAll('tag'),
+      }, abort.signal, {
+        name: url.searchParams.get('name') ?? '',
+        bytes: length === undefined ? undefined : Number(length),
+        data: req.iterator({ destroyOnReturn: false }),
+      }).finally(() => req.resume())
+      writeJson(res, 200, { ok: true, value: action })
+      return
+    }
+
     // 1. `GET /readingspace/raw/file?target=<archiveIdOrRelPath>&asset=<optionalRelativeImage>`
     if (sub === 'file' && (req.method === 'GET' || req.method === 'HEAD')) {
       const target = url.searchParams.get('target')?.trim() || ''
@@ -200,8 +219,63 @@ export async function handleRawContentRoute(
       return
     }
 
+    // 4. `GET /readingspace/raw/backup-zip` -> downloads self-contained `.zip` archive with all PDF/EPUB/Markdown books + data
+    if (sub === 'backup-zip' && req.method === 'GET') {
+      const { zipBytes } = await store.exportFullLibraryArchiveZip()
+      const dateTag = new Date().toISOString().slice(0, 10)
+      const buf = Buffer.from(zipBytes)
+      res.writeHead(200, {
+        'content-type': 'application/zip',
+        'content-length': String(buf.byteLength),
+        'content-disposition': `attachment; filename="readingspace-full-library-${dateTag}.zip"`,
+        'cache-control': 'no-store',
+      })
+      res.end(buf)
+      return
+    }
+
+    // 5. `POST /readingspace/raw/backup-import?mode=merge|replace` -> binary upload of `.zip` or `.json` backup
+    if (sub === 'backup-import' && req.method === 'POST') {
+      if (!configMgr.isStandaloneMode()) {
+        writeJson(res, 403, {
+          ok: false,
+          error: { code: 'OBSIDIAN_MOUNT_PROTECTED', message: '当前处于外部 Obsidian 挂载模式，请先切回 DSH 独立空间再导入备份' },
+        })
+        return
+      }
+      const mode = url.searchParams.get('mode') === 'replace' ? 'replace' : 'merge'
+      const maxUpload = 512 * 1024 * 1024
+      const chunks: Buffer[] = []
+      let total = 0
+      for await (const chunk of req) {
+        const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        total += b.length
+        if (total > maxUpload) {
+          writeJson(res, 413, { ok: false, error: { code: 'TOO_LARGE', message: '备份文件超过 512 MB 上限' } })
+          return
+        }
+        chunks.push(b)
+      }
+      const rawBuf = Buffer.concat(chunks)
+      if (rawBuf.byteLength === 0) {
+        writeJson(res, 400, { ok: false, error: { code: 'EMPTY_FILE', message: '上传的备份文件为空' } })
+        return
+      }
+      const isZip =
+        rawBuf.byteLength >= 4 &&
+        rawBuf[0] === 0x50 &&
+        rawBuf[1] === 0x4b &&
+        (rawBuf[2] === 0x03 || rawBuf[2] === 0x05)
+      const result = isZip
+        ? await store.importFullLibraryArchiveZip(new Uint8Array(rawBuf), { mode })
+        : await store.importBackupBundle(JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>, { mode })
+      writeJson(res, 200, { ok: true, value: { result } })
+      return
+    }
+
     writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `Unknown raw route: ${sub}` } })
   } catch (error) {
+    if (res.destroyed) return
     const err = error as { statusCode?: number; message?: string }
     writeJson(res, err.statusCode ?? 500, {
       ok: false,

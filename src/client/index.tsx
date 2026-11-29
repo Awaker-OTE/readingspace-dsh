@@ -1,15 +1,20 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { CHAT_OPERATION_MENU_PROMPT, isPanelPrompt, normalizeChatIntegration } from '../core/chat-shortcuts.ts'
+import type { ArchiveItem } from '../core/types.ts'
 import { rsApi } from './api.ts'
+import { ReadingSpaceTurnActions, readingSpaceTurnActionDefinition } from './chat-integration/ReadingSpaceTurnActions.tsx'
 import {
   DshAssistantTurnClipButton,
   GlobalChatCompanionHost,
   resolveChatSnapshotFromCordis,
 } from './chat-integration/DshChatIntegration.tsx'
-import { RsIcon } from './icons.tsx'
+import { RsBtnLabel, RsIcon } from './icons.tsx'
+import { DEFAULT_TODO_REMINDER, TodoReminderFields } from './spaces/HighlightAndSynapseViews.tsx'
 import { ReadingSpaceWorkbench } from './ReadingSpaceWorkbench.tsx'
 import { ReadingSpaceUiStore } from './state.ts'
 import { ReadingSpaceToolCard } from './ToolCards.tsx'
+import { ensureRsThemeStyles, useResolvedColorScheme } from './theme.tsx'
 
 /**
  * Minimal top-level hard dependency (`['slots']` ONLY!) so the client fiber
@@ -58,18 +63,14 @@ function ReadingSpaceNavIcon({ size = 18 }: { size?: number }) {
 function ReadingSpaceGuideIcon({ size = 18 }: { size?: number }) {
   const s = typeof size === 'number' ? size : 18
   return (
-    <svg width={s} height={s} viewBox="0 0 64 64" fill="none">
-      <rect x="4" y="4" width="56" height="56" rx="14" fill="#1E1C22" />
+    <svg width={s} height={s} aria-hidden="true" viewBox="0 0 64 64" fill="none">
+      <rect x="4" y="4" width="56" height="56" rx="15" fill="#1C1917"/>
       <path
-        d="M18 21.5C18 19.567 19.567 18 21.5 18H30C31.657 18 33 19.343 33 21V45C33 43.343 31.657 42 30 42H21.5C19.567 42 18 40.433 18 38.5V21.5Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M21.5 17.5H34.0C39.4 17.5 42.8 20.6 42.8 25.9C42.8 29.8 40.5 32.6 36.9 33.7L43.2 46.5H37.0L31.5 34.5H27.1V46.5H21.5V17.5ZM27.1 22.3V29.5H33.4C35.8 29.5 37.2 28.2 37.2 25.9C37.2 23.6 35.8 22.3 33.4 22.3H27.1Z"
         fill="#FAF9F6"
       />
-      <path
-        d="M46 21.5C46 19.567 44.433 18 42.5 18H34C32.343 18 31 19.343 31 21V45C31 43.343 32.343 42 34 42H42.5C44.433 42 46 40.433 46 38.5V21.5Z"
-        fill="#FAF9F6"
-        fillOpacity="0.72"
-      />
-      <circle cx="46" cy="18" r="4" fill="#52B788" />
     </svg>
   )
 }
@@ -109,6 +110,37 @@ function resolveActiveSessionId(ctx: ClientCordisContext, fallback?: string): st
     /* ignore */
   }
   return undefined
+}
+
+function fillChatPrompt(ctx: ClientCordisContext, sessionId: string, text: string, uiStore: ReadingSpaceUiStore): boolean {
+  try {
+    const sessions = ctx.get('sessions') as { binding?(id: string): { ctx: unknown } | undefined } | undefined
+    const conversation = ctx.get('conversation') as {
+      input?: {
+        for(scope: unknown): { focus?(): void }
+        requestDraftInitialization?(binding: unknown, options: { prompt: string; whenDraftExists: 'append' }): string
+      }
+    } | undefined
+    const binding = sessions?.binding?.(sessionId)
+    const input = conversation?.input
+    if (binding && input?.requestDraftInitialization?.(binding, { prompt: text, whenDraftExists: 'append' }) === 'applied') {
+      input.for(binding.ctx).focus?.()
+      uiStore.showToast('提示词已填入输入框')
+      return true
+    }
+  } catch {
+    // The session can close while a menu is open.
+  }
+  uiStore.showToast('当前对话无法填入提示词，请重试')
+  return false
+}
+
+function archiveReference(archive: ArchiveItem) {
+  return {
+    id: `arc:${archive.id}`,
+    label: `藏书 · ${archive.title.slice(0, 16)}`,
+    serializedBlock: `<readingspace-book id="${archive.id}" title="${archive.title}" path="${archive.notePath}">\n摘要：${archive.summary || ''}\n</readingspace-book>`,
+  }
 }
 
 function insertIntoConversationDraft(
@@ -240,65 +272,356 @@ function HeaderToggleCapsule({
   onCaptureSession: (id: string | undefined) => void
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  ensureRsThemeStyles()
+  const scheme = useResolvedColorScheme(state.colorMode)
+  const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
+  const [hubOpen, setHubOpen] = useState(false)
+  const [quickKind, setQuickKind] = useState<'note' | 'todo'>('note')
+  const [quickInput, setQuickInput] = useState('')
+  const [savingQuick, setSavingQuick] = useState(false)
+  const hubWrapRef = useRef<HTMLDivElement | null>(null)
+
   useEffect(() => {
     if (sessionId) onCaptureSession(sessionId)
   }, [sessionId, onCaptureSession])
 
+  useEffect(() => {
+    if (!hubOpen || typeof document === 'undefined') return
+    const onPointerDown = (e: MouseEvent) => {
+      if (hubWrapRef.current && !hubWrapRef.current.contains(e.target as Node)) {
+        setHubOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHubOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [hubOpen])
+
+  const pom = state.pomodoro
+  const pomMm = String(Math.floor(Math.max(0, pom.secondsLeft) / 60)).padStart(2, '0')
+  const pomSs = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
   const synapseActive = state.miniPanels.synapse.open && !state.miniPanels.synapse.collapsed
+  const hubHighlighted = hubOpen || pom.running || synapseActive || state.isPlaying
+
+  const handleQuickSave = async () => {
+    if (!quickInput.trim() || savingQuick) return
+    setSavingQuick(true)
+    try {
+      await rsApi.upsertQuickNote({
+        kind: quickKind,
+        title: quickInput.trim().slice(0, 28),
+        content: quickInput.trim(),
+        tags: [quickKind === 'todo' ? '待办' : '闪念'],
+        ...(quickKind === 'todo' ? reminder : {}),
+      })
+      setQuickInput('')
+      setReminder(DEFAULT_TODO_REMINDER)
+      uiStore.bumpRefresh()
+      uiStore.showToast(quickKind === 'todo' ? '已从 RS 快捷台创建阅读待办' : '已从 RS 快捷台存入灵感闪念')
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingQuick(false)
+    }
+  }
 
   return (
     <div data-rs-session-header="true" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <button
-        type="button"
-        onClick={onToggleSynapseQuick}
-        title="速记板：若右侧伴读侧栏已打开则切至侧栏速记板，否则在对话窗口弹出/收起速记板浮窗"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 5,
-          height: 28,
-          padding: '0 10px',
-          borderRadius: 999,
-          border: synapseActive
-            ? '1px solid rgba(59, 130, 246, 0.45)'
-            : '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
-          background: synapseActive
-            ? 'rgba(59, 130, 246, 0.12)'
-            : 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
-          color: 'inherit',
-          fontSize: 12,
-          fontWeight: 600,
-          cursor: 'pointer',
-        }}
-      >
-        <RsIcon name="synapse" mode={state.iconStyle} size={13} />
-        <span>速记板</span>
-        {state.synapseStagingBadge > 0 && (
-          <span
+      {/* Unified `RS 快捷台` Hub (#13 Item 2 + #14) */}
+      <div ref={hubWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
+        <button
+          type="button"
+          onClick={() => setHubOpen((v) => !v)}
+          aria-label="RS 快捷台"
+          title="RS 快捷台：无需打开侧边栏，一键控制番茄时钟、速记板、极速记闪念/待办与朗读"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 28,
+            padding: state.buttonDisplayMode === 'icon' ? '0 8px' : '0 10px',
+            borderRadius: 999,
+            border: hubHighlighted
+              ? '1px solid rgba(59, 130, 246, 0.45)'
+              : '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
+            background: hubHighlighted
+              ? 'rgba(59, 130, 246, 0.12)'
+              : 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
+            color: 'inherit',
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <RsBtnLabel
+            mode={state.buttonDisplayMode}
+            iconStyle={state.iconStyle}
+            icon={pom.running ? 'timer' : 'synapse'}
+            label="RS 快捷台"
+            size={13}
+          />
+          {pom.running && state.buttonDisplayMode !== 'icon' && (
+            <span
+              style={{
+                padding: '0 6px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontVariantNumeric: 'tabular-nums',
+                background: 'rgba(16, 185, 129, 0.18)',
+                color: '#10b981',
+                fontWeight: 700,
+              }}
+            >
+              {pomMm}:{pomSs}
+            </span>
+          )}
+          {!pom.running && state.synapseStagingBadge > 0 && state.buttonDisplayMode !== 'icon' && (
+            <span
+              style={{
+                padding: '0 5px',
+                borderRadius: 999,
+                fontSize: 10,
+                fontVariantNumeric: 'tabular-nums',
+                background: 'rgba(59, 130, 246, 0.18)',
+                opacity: 0.92,
+              }}
+            >
+              {state.synapseStagingBadge}
+            </span>
+          )}
+          {state.isPlaying && (
+            <span
+              title="音频正在朗读"
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: '#10b981',
+                flexShrink: 0,
+              }}
+            />
+          )}
+        </button>
+
+        {hubOpen && (
+          <div className="rs-root rs-controls-compact rs-mini-panel-card" data-rs-skin={state.uiSkin} data-rs-theme={state.theme} data-rs-scheme={scheme}
+            role="region" aria-label="RS 快捷台面板"
             style={{
-              padding: '0 5px',
-              borderRadius: 999,
-              fontSize: 10,
-              fontVariantNumeric: 'tabular-nums',
-              background: 'rgba(59, 130, 246, 0.18)',
-              opacity: 0.92,
-            }}
-          >
-            {state.synapseStagingBadge}
-          </span>
+              position: 'absolute', top: 'calc(100% + 8px)', right: 0,
+              boxSizing: 'border-box', width: 'min(356px, calc(100vw - 24px))', maxHeight: 'calc(100dvh - 75px)', overflowY: 'auto',
+              padding: 12, borderRadius: 14, background: 'var(--rs-surface)', color: 'var(--rs-ink-1)',
+              border: '1px solid var(--rs-border-strong)', boxShadow: 'var(--rs-shadow-pop)',
+              display: 'flex', flexDirection: 'column', gap: 10, zIndex: 10300,
+            }}>
+            <div style={{ display: 'grid', gap: 7, padding: 8, borderRadius: 10, background: 'var(--rs-surface-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <div className="rs-segmented" role="group" aria-label="番茄时钟阶段">
+                  {([
+                    ['focus', 'target', '专注'],
+                    ['shortBreak', 'clock', '小憩'],
+                    ['longBreak', 'moon', '长休'],
+                  ] as const).map(([phase, icon, label]) => (
+                    <button key={phase} type="button" className="rs-segmented-item"
+                      data-active={pom.phase === phase} aria-pressed={pom.phase === phase}
+                      onClick={() => uiStore.switchPomodoroPhase(phase)}>
+                      <RsBtnLabel iconStyle={state.iconStyle} icon={icon} label={label} />
+                    </button>
+                  ))}
+                </div>
+                <span className="rs-num" style={{ fontSize: 24, fontWeight: 700 }}>
+                  {pomMm}:{pomSs}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <button type="button" className="rs-btn rs-btn-primary" onClick={uiStore.togglePomodoroRunning}>
+                  <RsBtnLabel iconStyle={state.iconStyle} icon={pom.running ? 'pause' : 'play'}
+                    label={pom.running ? '暂停' : pom.phase === 'focus' ? '开始专注' : '开始休息'} />
+                </button>
+                <button type="button" className="rs-btn rs-btn-secondary" onClick={uiStore.resetPomodoro}>
+                  <RsBtnLabel iconStyle={state.iconStyle} icon="undo" label="重置" />
+                </button>
+                <button type="button" className="rs-btn rs-btn-ghost"
+                  aria-pressed={state.floatingPomodoroOpen} style={{ marginLeft: 'auto' }}
+                  onClick={() => {
+                    uiStore.setFloatingPomodoroOpen(!state.floatingPomodoroOpen)
+                    setHubOpen(false)
+                  }}>
+                  <RsBtnLabel iconStyle={state.iconStyle} icon="pin"
+                    label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'} />
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Instant QuickNote / Todo Capture */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.85 }}>快速记录</span>
+                <div style={{ display: 'inline-flex', gap: 4 }}>
+                  {(
+                    [
+                      ['note', 'lightbulb', '灵感闪念'],
+                      ['todo', 'checkSquare', '阅读待办'],
+                    ] as const
+                  ).map(([k, ic, lb]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      aria-label={lb}
+                      title={lb}
+                      onClick={() => setQuickKind(k)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        border: quickKind === k ? '1px solid #2563eb' : '1px solid rgba(128,128,145,0.25)',
+                        background: quickKind === k ? 'rgba(59,130,246,0.12)' : 'transparent',
+                        color: 'inherit',
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <RsBtnLabel mode="both" iconStyle={state.iconStyle} icon={ic} label={lb} size={10.5} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  type="text"
+                  value={quickInput}
+                  onChange={(e) => setQuickInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleQuickSave()}
+                  placeholder={quickKind === 'todo' ? '输入待办事项，回车即存…' : '输入灵感闪念，回车即存…'}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    border: '1px solid rgba(128,128,145,0.3)',
+                    background: 'transparent',
+                    color: 'inherit',
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={!quickInput.trim() || savingQuick}
+                  aria-label="保存记录"
+                  title="保存记录"
+                  onClick={() => void handleQuickSave()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '5px 9px',
+                    borderRadius: 7,
+                    border: 'none',
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    opacity: !quickInput.trim() ? 0.5 : 1,
+                  }}
+                >
+                  <RsBtnLabel mode="both" iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
+                </button>
+              </div>
+              {quickKind === 'todo' && (
+                <TodoReminderFields uiStore={uiStore} value={reminder} onChange={setReminder} />
+              )}
+            </div>
+
+            {/* 3. Quick Launchers: Synapse Floating Board & Audio Mini Control */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 4, borderTop: '1px solid rgba(128,128,145,0.18)' }}>
+              <button
+                type="button"
+                aria-label="打开速记板"
+                title="在当前对话弹出/切换速记板"
+                onClick={() => {
+                  setHubOpen(false)
+                  onToggleSynapseQuick()
+                }}
+                style={{
+                  flex: 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  padding: '6px 8px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(128,128,145,0.28)',
+                  background: 'transparent',
+                  color: 'inherit',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <RsBtnLabel
+                  mode="both"
+                  iconStyle={state.iconStyle}
+                  icon="synapse"
+                  label={`打开速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+                  size={12}
+                />
+              </button>
+
+              {state.audioQueue.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={state.isPlaying ? '暂停朗读' : '继续朗读'}
+                  title="控制当前语音朗读"
+                  onClick={uiStore.togglePlayPause}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 5,
+                    padding: '6px 9px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(128,128,145,0.28)',
+                    background: 'transparent',
+                    color: 'inherit',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RsBtnLabel
+                    mode="both"
+                    iconStyle={state.iconStyle}
+                    icon={state.isPlaying ? 'pause' : 'play'}
+                    label={state.isPlaying ? '暂停朗读' : '继续朗读'}
+                    size={12}
+                  />
+                </button>
+              )}
+            </div>
+          </div>
         )}
-      </button>
+      </div>
 
       <button
         type="button"
         onClick={onOpenPreferred}
+        aria-label="打开 ReadingSpace 阅读空间"
         title="打开 ReadingSpace 阅读空间"
         style={{
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
           height: 28,
-          padding: '0 10px',
+          padding: state.buttonDisplayMode === 'icon' ? '0 8px' : '0 10px',
           borderRadius: 999,
           border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,145,0.25))',
           background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,145,0.08))',
@@ -308,9 +631,9 @@ function HeaderToggleCapsule({
           cursor: 'pointer',
         }}
       >
-        <ReadingSpaceNavIcon size={14} />
-        <span>ReadingSpace</span>
-        {state.totalHighlightsBadge > 0 && (
+        {state.buttonDisplayMode !== 'text' && <ReadingSpaceNavIcon size={14} />}
+        {state.buttonDisplayMode !== 'icon' && <span>ReadingSpace</span>}
+        {state.totalHighlightsBadge > 0 && state.buttonDisplayMode !== 'icon' && (
           <span
             style={{
               padding: '0 5px',
@@ -334,23 +657,32 @@ export function apply(ctx: ClientCordisContext): void {
   let activeSessionId: string | undefined
   let defaultModePref: 'workspace' | 'companion' = 'workspace'
 
+  void rsApi.chatShortcuts().then(({ chatIntegration }) => {
+    if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(chatIntegration)
+  }).catch(() => {})
+
   rsApi
     .overview()
-    .then(({ overview, config, ttsVoices, dshModels }) => {
+    .then(({ overview, config, ttsVoices, edgeCompanion, dshModels }) => {
+      if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(normalizeChatIntegration(config.chatIntegration))
       uiStore.setBadges(overview.totalHighlights, overview.totalSynapseItems)
       uiStore.setIconStyle(config.iconStyle)
       uiStore.setButtonDisplayMode(config.buttonDisplayMode)
+      uiStore.setSelectionToolbarRows(config.selectionToolbarRows)
       uiStore.setColorLabels(config.colorLabels)
+      if (edgeCompanion) uiStore.setEdgeCompanionStatus(edgeCompanion)
       if (config.theme) uiStore.setTheme(config.theme)
       if (config.colorMode) uiStore.setColorMode(config.colorMode)
       uiStore.syncRuntimeConfig(config.tts, config.ttsRate, config.quickTemplates, ttsVoices, {
         dshModels: dshModels.models,
         dshDefaultRoute: dshModels.defaultRoute,
+        quickQueryUnifiedModel: Boolean(config.quickQueryUnifiedModel),
         quickExplainModelOverride: config.quickExplainModelOverride ?? null,
         quickTranslateModelOverride: config.quickTranslateModelOverride ?? null,
         quickQueryModelOverride: config.quickQueryModelOverride ?? null,
         mindMapModelOverride: config.mindMapModelOverride ?? null,
         aiPrompts: config.aiPrompts,
+        audioQueueAutoContinue: Boolean(config.audioQueueAutoContinue),
         didaEnabled: Boolean(config.integrations?.didaEnabled),
         didaAutoSync: Boolean(config.integrations?.didaAutoSync),
         didaSyncUpdates: config.integrations?.didaSyncUpdates !== false,
@@ -359,12 +691,27 @@ export function apply(ctx: ClientCordisContext): void {
         hiddenNavTabs: config.hiddenNavTabs,
         toolbarHiddenItems: config.toolbarHiddenItems,
         defaultMindCardStyle: config.defaultMindCardStyle,
+        homeWidgets: config.homeWidgets,
+        synapseConvertBehavior: config.synapseConvertBehavior,
+        miniDockChatCorner: config.miniDockChatCorner,
+        pomodoroSoundEnabled: config.pomodoroSoundEnabled,
       })
       defaultModePref = config.defaultPresentation
     })
     .catch(() => {
       /* ignore cold-boot timing */
     })
+
+  // Background Edge TTS Companion Liveness Monitor (prompts user to reconnect if Edge tab/browser is closed)
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      const snap = uiStore.getSnapshot()
+      if ((snap.ttsConfig?.provider ?? 'edge') === 'edge' && snap.edgeCompanion?.activated) {
+        void uiStore.refreshEdgeCompanionStatus(false)
+      }
+    }, 15000)
+    return () => clearInterval(timer)
+  }, 'dsh-readingspace: edge companion disconnect monitor')
 
   // Background 25s Reading Todo Due-Checker (100% local & generic for all users)
   ctx.effect(() => {
@@ -422,6 +769,100 @@ export function apply(ctx: ClientCordisContext): void {
       clearInterval(interval)
     }
   }, 'dsh-readingspace: due todo reminder checker')
+
+  ctx.inject(['commandUi', 'conversation', 'sessions'], (commandCtx) => {
+    const commandUi = commandCtx.get('commandUi') as { register(spec: Record<string, unknown>): () => void; dismiss?(name: string): void }
+    const sessions = commandCtx.get('sessions') as { subagentAddress?(id: string): unknown }
+    function CommandIcon({ size = 16 }: { size?: number }) {
+      const { iconStyle } = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+      return <RsIcon name="reader" mode={iconStyle} size={size} />
+    }
+    commandCtx.effect(() => commandUi.register({
+      name: 'rs',
+      label: () => 'ReadingSpace',
+      description: () => '打开操作清单或选用提示词',
+      icon: CommandIcon,
+      available: ({ sessionId }: { sessionId: string }) =>
+        uiStore.getSnapshot().chatIntegration?.slashCommandEnabled === true && !sessions.subagentAddress?.(sessionId),
+      ui: {
+        kind: 'popupSelect',
+        searchLabels: () => ({
+          placeholder: '搜索 ReadingSpace 操作或提示词',
+          empty: '暂无可用选项',
+          noResults: '没有匹配的操作或提示词',
+        }),
+        options: async (_session: { sessionId: string }, signal: AbortSignal) => {
+          const openMenu = { id: 'operation-menu', label: '打开操作清单', detail: CHAT_OPERATION_MENU_PROMPT }
+          const { chatPrompts, chatIntegration } = await rsApi.chatShortcuts(signal)
+          if (!chatIntegration.slashCommandEnabled) return []
+          const prompts = chatPrompts.filter((prompt) => prompt.enabled && (chatIntegration.panelsEnabled || !isPanelPrompt(prompt)))
+          return [...(chatIntegration.panelsEnabled ? [openMenu] : []), ...prompts.map(({ id, title, text }) => ({ id: `prompt:${id}`, label: title, detail: text }))]
+        },
+        onSelect: ({ id, detail }: { id: string; detail?: string }, { sessionId }: { sessionId: string }) => {
+          // The host consumes the revision-guarded slash token after onSelect returns.
+          if (detail) setTimeout(() => {
+            const settings = uiStore.getSnapshot().chatIntegration
+            if (settings?.slashCommandEnabled && (id !== 'operation-menu' || settings.panelsEnabled)) {
+              fillChatPrompt(commandCtx, sessionId, detail, uiStore)
+            }
+          }, 0)
+        },
+      },
+    }), 'dsh-readingspace: /rs command')
+    commandCtx.effect(() => {
+      let previous = uiStore.getSnapshot().chatIntegration
+      return uiStore.subscribe(() => {
+        const settings = uiStore.getSnapshot().chatIntegration
+        if (settings?.slashCommandEnabled !== previous?.slashCommandEnabled || settings?.panelsEnabled !== previous?.panelsEnabled) {
+          commandUi.dismiss?.('rs')
+        }
+        previous = settings
+      })
+    }, 'dsh-readingspace: refresh open command menu')
+  })
+
+  ctx.inject(['uiConversation'], (conversationCtx) => {
+    const uiConversation = conversationCtx.get('uiConversation') as {
+      events?: { register(definition: typeof readingSpaceTurnActionDefinition): () => void }
+    } | undefined
+    const events = uiConversation?.events
+    if (!events) return
+    conversationCtx.effect(() => events.register(readingSpaceTurnActionDefinition), 'dsh-readingspace: turn action results')
+    conversationCtx.effect(() => conversationCtx.slots.inject('conversation.chat.turnTail', () =>
+      conversationCtx.slots.register({
+        name: 'conversation.chat.turnTail',
+        id: 'dsh-readingspace:turn-actions',
+        order: 25,
+        registrant: RS_PANEL_ID,
+        inject: (sessionId: string) => ({
+          sessionId,
+          fillPrompt: (text: string) => fillChatPrompt(conversationCtx, sessionId, text, uiStore),
+          insertArchive: (archive: ArchiveItem) => insertIntoConversationDraft(conversationCtx, sessionId, archiveReference(archive), uiStore),
+          getChatSnapshot: () => resolveChatSnapshotFromCordis(ctx, sessionId),
+          replyActions: (turnNumber: number) => (
+            <DshAssistantTurnClipButton
+              inline
+              uiStore={uiStore}
+              sessionId={sessionId}
+              turnNumber={turnNumber}
+              getSnapshot={() => resolveChatSnapshotFromCordis(ctx, sessionId)}
+              onOpenReaderWorkspace={openNativeMainWorkspace}
+            />
+          ),
+        }),
+      }, (props: Parameters<typeof ReadingSpaceTurnActions>[0]) => (
+        <ReadingSpaceTurnActions
+          {...props}
+          uiStore={uiStore}
+          openWorkspace={openNativeMainWorkspace}
+          openReminder={(id) => {
+            uiStore.navigateToQuickNote(id, 'todo')
+            openNativeMainWorkspace()
+          }}
+        />
+      )),
+    ), 'dsh-readingspace: turn action panels')
+  })
 
   /** Programmatically open the native Full-Screen Main Panel (`sidebar.panellist` -> `main`). */
   const openNativeMainWorkspace = (): boolean => {
@@ -685,18 +1126,30 @@ export function apply(ctx: ClientCordisContext): void {
             id: 'dsh-readingspace:turn-clipper',
             order: 18,
             registrant: RS_PANEL_ID,
-            inject: (sessionId: unknown) => ({
-              sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-            }),
+            inject: (sessionId: unknown, owner?: unknown) => {
+              const ownerRec = owner && typeof owner === 'object' ? (owner as Record<string, unknown>) : undefined
+              return {
+                sessionId:
+                  typeof sessionId === 'string'
+                    ? sessionId
+                    : typeof ownerRec?.sessionId === 'string'
+                      ? ownerRec.sessionId
+                      : undefined,
+                messageId: typeof ownerRec?.messageId === 'string' ? ownerRec.messageId : undefined,
+                turnNumber: typeof ownerRec?.turn === 'number' ? ownerRec.turn : undefined,
+              }
+            },
           },
-          (props: { sessionId?: string; messageId?: string; owner?: { messageId?: string } }) => {
+          (props: { sessionId?: string; messageId?: string; turnNumber?: number; owner?: { messageId?: string; turn?: number } }) => {
             const sid = props.sessionId || activeSessionId
             const mid = props.messageId || props.owner?.messageId
+            const tnum = props.turnNumber ?? props.owner?.turn
             return (
               <DshAssistantTurnClipButton
                 uiStore={uiStore}
                 sessionId={sid}
                 messageId={mid}
+                turnNumber={tnum}
                 getSnapshot={() => resolveChatSnapshotFromCordis(ctx, sid)}
                 onOpenReaderWorkspace={() => {
                   uiStore.setActiveSpace('archive')
@@ -820,18 +1273,14 @@ export function apply(ctx: ClientCordisContext): void {
           const rows: Array<Record<string, unknown>> = []
 
           for (const arc of data.archives.slice(0, 3)) {
-            const refId = `arc:${arc.id}`
-            saveRefPayload(
-              refId,
-              `藏书 · ${arc.title.slice(0, 16)}`,
-              `<readingspace-book id="${arc.id}" title="${arc.title}" path="${arc.notePath}">\n摘要：${arc.summary || ''}\n</readingspace-book>`,
-            )
+            const ref = archiveReference(arc)
+            saveRefPayload(ref.id, ref.label, ref.serializedBlock)
             rows.push({
               name: `《${arc.title}》`,
               description: `藏书 (${arc.progress}%) · ${arc.author || '本地空间'}`,
               icon: 'folder',
               section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId, label: `藏书 · ${arc.title.slice(0, 14)}` }),
+              value: JSON.stringify({ refId: ref.id, label: `藏书 · ${arc.title.slice(0, 14)}` }),
             })
           }
 
@@ -936,7 +1385,7 @@ export function apply(ctx: ClientCordisContext): void {
                 block={props.block}
                 uiStore={uiStore}
                 onOpenReader={(target) => {
-                  uiStore.openReaderInMiniPanel(target)
+                  uiStore.openReaderInMiniPanel(target, undefined, { fromChat: true })
                 }}
                 onOpenMindMap={(id) => {
                   uiStore.revealMindMapSmart(id)

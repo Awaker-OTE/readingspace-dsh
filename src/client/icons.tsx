@@ -1,12 +1,19 @@
 import {
+  ArchiveRestore,
+  ArrowDown,
   ArrowDownLeft,
   ArrowLeftRight,
+  ArrowUp,
   ArrowUpDown,
   ArrowUpRight,
   BarChart3,
   Bell,
+  BookA,
+  BookCopy,
   BookMarked,
+  BookmarkPlus,
   BookOpen,
+  BookOpenText,
   Brain,
   Calendar,
   Check,
@@ -16,6 +23,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Cloud,
   Columns2,
   Copy,
   Cpu,
@@ -27,22 +35,30 @@ import {
   FileText,
   Flame,
   FolderOpen,
+  Gauge,
   GitMerge,
   Globe,
+  GraduationCap,
+  Group,
   GripVertical,
   Hand,
   Headphones,
+  Heart,
   HelpCircle,
   Highlighter,
   House,
   Inbox,
+  Info,
   Languages,
+  LayoutGrid,
   LayoutTemplate,
   Library,
   Lightbulb,
   Link2,
   ListOrdered,
   ListTree,
+  LogOut,
+  Mail,
   Maximize2,
   MessageSquare,
   Minus,
@@ -56,8 +72,12 @@ import {
   Play,
   Plus,
   Puzzle,
+  QrCode,
+  Quote,
+  RefreshCw,
   RotateCcw,
   RotateCw,
+  Save,
   Search,
   Settings,
   SkipBack,
@@ -65,6 +85,7 @@ import {
   SlidersHorizontal,
   Smile,
   Sparkles,
+  Square,
   SquareDashedMousePointer,
   Star,
   Sun,
@@ -74,11 +95,15 @@ import {
   Trash2,
   Type,
   Underline,
+  Upload,
+  Volume2,
+  WandSparkles,
   Waves,
   X,
   Zap,
   ZoomIn,
   ZoomOut,
+  createLucideIcon,
   type LucideIcon,
 } from 'lucide-react'
 import type React from 'react'
@@ -90,6 +115,21 @@ export type RsIconName =
   | SpaceId
   | 'search'
   | 'globe'
+  | 'translate'
+  | 'bilingual'
+  | 'dictionary'
+  | 'vocab'
+  | 'clip'
+  | 'quote'
+  | 'volume'
+  | 'save'
+  | 'refresh'
+  | 'upload'
+  | 'archiveRestore'
+  | 'stop'
+  | 'arrowUp'
+  | 'arrowDown'
+  | 'wand'
   | 'folder'
   | 'highlighter'
   | 'underline'
@@ -135,6 +175,8 @@ export type RsIconName =
   | 'inbox'
   | 'fileText'
   | 'clock'
+  | 'cloud'
+  | 'gauge'
   | 'hand'
   | 'boxSelect'
   | 'cpu'
@@ -160,8 +202,26 @@ export type RsIconName =
   | 'target'
   | 'bookMarked'
   | 'messageSquare'
+  | 'info'
+  | 'mail'
+  | 'qrcode'
+  | 'layoutGrid'
+  | 'logOut'
+  | 'syntax'
+  | 'groupFrame'
+  | 'widgetSmall'
+  | 'widgetMedium'
+  | 'widgetLarge'
+  | 'youdao'
+  | 'bing'
+  | 'weread'
+  | 'heart'
 
-const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> = {
+const WidgetSmall = createLucideIcon('WidgetSmall', [['rect', { x: '9', y: '5', width: '6', height: '14', rx: '1', key: 'size' }]])
+const WidgetMedium = createLucideIcon('WidgetMedium', [['rect', { x: '6', y: '5', width: '12', height: '14', rx: '1', key: 'size' }]])
+const WidgetLarge = createLucideIcon('WidgetLarge', [['rect', { x: '2', y: '5', width: '20', height: '14', rx: '1', key: 'size' }]])
+
+export const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string; asset?: string }> = {
   // 9 Core Spaces
   home: { lucide: House, emoji: '🏠' },
   archive: { lucide: Library, emoji: '📚' },
@@ -173,9 +233,26 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   data: { lucide: BarChart3, emoji: '📊' },
   settings: { lucide: Settings, emoji: '⚙️' },
 
-  // Action & Section Icons
+  // Deduplicated Semantic Icons (Aligned with Obsidian ReadingSpace Icon Legend)
   search: { lucide: Search, emoji: '🔍' },
   globe: { lucide: Globe, emoji: '🌐' },
+  translate: { lucide: Languages, emoji: '🈯' },
+  bilingual: { lucide: BookCopy, emoji: '📖' },
+  dictionary: { lucide: BookA, emoji: '📕' },
+  vocab: { lucide: GraduationCap, emoji: '🎓' },
+  clip: { lucide: BookmarkPlus, emoji: '📥' },
+  quote: { lucide: Quote, emoji: '❝' },
+  volume: { lucide: Volume2, emoji: '🔊' },
+  save: { lucide: Save, emoji: '💾' },
+  refresh: { lucide: RefreshCw, emoji: '🔄' },
+  upload: { lucide: Upload, emoji: '⬆️' },
+  archiveRestore: { lucide: ArchiveRestore, emoji: '📦' },
+  stop: { lucide: Square, emoji: '⏹' },
+  arrowUp: { lucide: ArrowUp, emoji: '↑' },
+  arrowDown: { lucide: ArrowDown, emoji: '↓' },
+  wand: { lucide: WandSparkles, emoji: '🪄' },
+
+  // Action & Section Icons
   folder: { lucide: FolderOpen, emoji: '📂' },
   highlighter: { lucide: Highlighter, emoji: '🖍' },
   underline: { lucide: Underline, emoji: 'U' },
@@ -185,12 +262,12 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   puzzle: { lucide: Puzzle, emoji: '🧩' },
   flame: { lucide: Flame, emoji: '🔥' },
   dice: { lucide: Dices, emoji: '🎲' },
-  download: { lucide: Download, emoji: '⬇' },
+  download: { lucide: Download, emoji: '⬇️' },
   play: { lucide: Play, emoji: '▶' },
   pause: { lucide: Pause, emoji: '⏸' },
   fullscreen: { lucide: Maximize2, emoji: '⛶' },
   sidebar: { lucide: PanelRight, emoji: '◫' },
-  pencil: { lucide: Pencil, emoji: '✎' },
+  pencil: { lucide: Pencil, emoji: '✏️' },
   trash: { lucide: Trash2, emoji: '🗑️' },
   check: { lucide: Check, emoji: '✓' },
   close: { lucide: X, emoji: '✕' },
@@ -199,14 +276,14 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   sun: { lucide: Sun, emoji: '☀️' },
   moon: { lucide: Moon, emoji: '🌙' },
   monitor: { lucide: Monitor, emoji: '💻' },
-  plus: { lucide: Plus, emoji: '＋' },
+  plus: { lucide: Plus, emoji: '➕' },
   arrowUpRight: { lucide: ArrowUpRight, emoji: '↗' },
   arrowDownLeft: { lucide: ArrowDownLeft, emoji: '↙' },
   swap: { lucide: ArrowLeftRight, emoji: '⇄' },
   pin: { lucide: Pin, emoji: '📌' },
   minus: { lucide: Minus, emoji: '─' },
   copy: { lucide: Copy, emoji: '📋' },
-  crop: { lucide: Crop, emoji: '⬚' },
+  crop: { lucide: Crop, emoji: '✂️' },
   toc: { lucide: ListTree, emoji: '☰' },
   chevronDown: { lucide: ChevronDown, emoji: '▾' },
   chevronLeft: { lucide: ChevronLeft, emoji: '‹' },
@@ -215,12 +292,14 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   skipForward: { lucide: SkipForward, emoji: '⏭' },
   undo: { lucide: RotateCcw, emoji: '↶' },
   redo: { lucide: RotateCw, emoji: '↷' },
-  zoomIn: { lucide: ZoomIn, emoji: '＋' },
-  zoomOut: { lucide: ZoomOut, emoji: '－' },
-  sparkles: { lucide: Sparkles, emoji: '✨' },
+  zoomIn: { lucide: ZoomIn, emoji: '⊕' },
+  zoomOut: { lucide: ZoomOut, emoji: '⊖' },
+  sparkles: { lucide: WandSparkles, emoji: '🪄' },
   inbox: { lucide: Inbox, emoji: '📥' },
   fileText: { lucide: FileText, emoji: '📄' },
   clock: { lucide: Clock, emoji: '⏳' },
+  cloud: { lucide: Cloud, emoji: '☁️' },
+  gauge: { lucide: Gauge, emoji: '⏩' },
   hand: { lucide: Hand, emoji: '✋' },
   boxSelect: { lucide: SquareDashedMousePointer, emoji: '⬚' },
   cpu: { lucide: Cpu, emoji: '🤖' },
@@ -229,7 +308,7 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   gitMerge: { lucide: GitMerge, emoji: '⑂' },
   listOrdered: { lucide: ListOrdered, emoji: '≣' },
   star: { lucide: Star, emoji: '★' },
-  helpCircle: { lucide: HelpCircle, emoji: '?' },
+  helpCircle: { lucide: HelpCircle, emoji: '❓' },
   arrowUpDown: { lucide: ArrowUpDown, emoji: '⇅' },
   grip: { lucide: GripVertical, emoji: '⋮⋮' },
   sliders: { lucide: SlidersHorizontal, emoji: '⚙' },
@@ -237,7 +316,7 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   checkSquare: { lucide: CheckSquare, emoji: '☑️' },
   layout: { lucide: LayoutTemplate, emoji: '▤' },
   eye: { lucide: Eye, emoji: '👁' },
-  eyeOff: { lucide: EyeOff, emoji: '🚫' },
+  eyeOff: { lucide: EyeOff, emoji: '🙈' },
   chevronUp: { lucide: ChevronUp, emoji: '▴' },
   languages: { lucide: Languages, emoji: '译' },
   type: { lucide: Type, emoji: 'Aa' },
@@ -246,6 +325,20 @@ const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string }> =
   target: { lucide: Target, emoji: '🎯' },
   bookMarked: { lucide: BookMarked, emoji: '🔖' },
   messageSquare: { lucide: MessageSquare, emoji: '💬' },
+  info: { lucide: Info, emoji: 'ℹ️' },
+  mail: { lucide: Mail, emoji: '✉️' },
+  qrcode: { lucide: QrCode, emoji: '📱' },
+  layoutGrid: { lucide: LayoutGrid, emoji: '⊞' },
+  logOut: { lucide: LogOut, emoji: '🚪' },
+  syntax: { lucide: BookOpenText, emoji: '📝' },
+  groupFrame: { lucide: Group, emoji: '▣' },
+  widgetSmall: { lucide: WidgetSmall, emoji: '▯' },
+  widgetMedium: { lucide: WidgetMedium, emoji: '□' },
+  widgetLarge: { lucide: WidgetLarge, emoji: '▭' },
+  youdao: { lucide: BookA, emoji: '有', asset: 'youdao.png' },
+  bing: { lucide: BookA, emoji: 'b', asset: 'bing.png' },
+  weread: { lucide: BookOpen, emoji: '微', asset: 'weread.png' },
+  heart: { lucide: Heart, emoji: '❤️' },
 }
 
 export interface RsIconProps {
@@ -265,10 +358,11 @@ export function RsIcon({
 }: RsIconProps) {
   const entry = ICON_REGISTRY[name] ?? ICON_REGISTRY.highlights
 
-  if (mode === 'emoji') {
+  if (mode === 'emoji' && !entry.asset) {
     return (
       <span
         aria-hidden="true"
+        data-rs-icon=""
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -288,6 +382,7 @@ export function RsIcon({
   return (
     <span
       aria-hidden="true"
+      data-rs-icon=""
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -298,7 +393,9 @@ export function RsIcon({
         ...style,
       }}
     >
-      <LucideComp size={size} strokeWidth={strokeWidth} />
+      {entry.asset
+        ? <img src={`/readingspace/assets/providers/${entry.asset}`} width={size} height={size} alt="" />
+        : <LucideComp size={size} strokeWidth={strokeWidth} />}
     </span>
   )
 }
@@ -363,5 +460,43 @@ export function RsBtnLabel({
       {showIcon && icon && <RsIcon name={icon} mode={iconStyle} size={size} />}
       {showLabel && <span>{label}</span>}
     </>
+  )
+}
+
+/**
+ * Store-connected three-state button content helper (`both` / `icon` / `text`).
+ */
+export function SpaceBtnLabel({
+  uiStore,
+  icon,
+  label,
+  size = 12,
+  iconPosition = 'left',
+}: {
+  uiStore: ReadingSpaceUiStore
+  icon?: RsIconName
+  label?: string
+  size?: number
+  iconPosition?: 'left' | 'right'
+}) {
+  const iconStyle = useSyncExternalStore(
+    uiStore.subscribe,
+    () => uiStore.getSnapshot().iconStyle,
+    () => uiStore.getSnapshot().iconStyle,
+  )
+  const mode = useSyncExternalStore(
+    uiStore.subscribe,
+    () => uiStore.getSnapshot().buttonDisplayMode,
+    () => uiStore.getSnapshot().buttonDisplayMode,
+  )
+  return (
+    <RsBtnLabel
+      mode={mode}
+      iconStyle={iconStyle}
+      icon={icon}
+      label={label}
+      size={size}
+      iconPosition={iconPosition}
+    />
   )
 }

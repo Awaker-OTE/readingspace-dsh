@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
+import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
   type AiPromptsConfig,
@@ -10,23 +11,49 @@ import {
   type ButtonDisplayMode,
   type ColorLabelsConfig,
   type DshModelRoute,
-  type HighlightColor,
+  type HeatmapPaletteId,
   type HighlightPaletteItem,
+  type HomeWidgetId,
+  type HomeWidgetLayoutItem,
+  type HomeWidgetSize,
   type IconStyle,
   type IntegrationsConfig,
   type MindCardStyle,
+  type MiniDockChatCorner,
   type QuickQueryTemplate,
   type ReadingSpacePluginConfig,
   type RsColorMode,
+  type RsSkinId,
   type RsThemeId,
   type SpaceId,
+  type SynapseConvertBehavior,
   type ToolbarId,
   type TtsCloudPresetId,
   type TtsEngineConfig,
 } from '../core/types.ts'
-import { ReadingSpaceVaultStore } from '../core/vault-store.ts'
+import { DEFAULT_COLOR_LABELS, normalizeHighlightPalette } from '../core/highlight-palette.ts'
+import { atomicWriteUtf8, ReadingSpaceVaultStore } from '../core/vault-store.ts'
 
-const VALID_THEMES = new Set<RsThemeId>(['editorial-ink', 'linear-slate', 'warm-craft', 'violet-ink'])
+export { DEFAULT_COLOR_LABELS, normalizeHighlightPalette }
+
+const VALID_SKINS = new Set<RsSkinId>(['classic', 'nebula', 'feather'])
+const VALID_THEMES = new Set<RsThemeId>([
+  'editorial-ink',
+  'linear-slate',
+  'warm-craft',
+  'violet-ink',
+  'emerald-mint',
+  'yunmoor-blue',
+  'amber-gilt',
+])
+const VALID_HEATMAP_PALETTES = new Set<HeatmapPaletteId>([
+  'forest',
+  'ocean',
+  'amber',
+  'twilight',
+  'coral',
+  'theme',
+])
 const VALID_COLOR_MODES = new Set<RsColorMode>(['auto', 'light', 'dark'])
 const VALID_BUTTON_MODES = new Set<ButtonDisplayMode>(['both', 'icon', 'text'])
 const VALID_TTS_PRESETS = new Set<TtsCloudPresetId>(['azure', 'openai', 'dashscope', 'siliconflow', 'custom'])
@@ -112,74 +139,73 @@ export function normalizeMindCardStyle(raw: unknown): MindCardStyle {
     : 'classic'
 }
 
-export const DEFAULT_COLOR_LABELS: ColorLabelsConfig = {
-  yellow: '核心命题',
-  green: '关键论据',
-  purple: '存疑思辨',
-  blue: '概念方法',
-  red: '重点警示',
-}
+export const DEFAULT_HOME_WIDGETS: HomeWidgetLayoutItem[] = [
+  { id: 'stats-overview', visible: true, size: 'L' },
+  { id: 'pomodoro-clock', visible: true, size: 'M' },
+  { id: 'daily-goals', visible: true, size: 'M' },
+  { id: 'pomodoro-board', visible: true, size: 'M' },
+  { id: 'vocab-flashcard', visible: true, size: 'M' },
+  { id: 'recent-reading', visible: true, size: 'M' },
+  { id: 'daily-review', visible: true, size: 'M' },
+  { id: 'quick-capture', visible: true, size: 'M' },
+  { id: 'mini-audio', visible: true, size: 'M' },
+  { id: 'synapse-preview', visible: false, size: 'M' },
+  { id: 'mind-tags', visible: false, size: 'M' },
+  { id: 'activity-heatmap', visible: true, size: 'L' },
+]
 
-const BUILTIN_PALETTE_HEX: Record<BuiltinHighlightColor, string> = {
-  yellow: '#CA8A04',
-  green: '#16A34A',
-  purple: '#7C3AED',
-  blue: '#2563EB',
-  red: '#DC2626',
-}
+const VALID_HOME_WIDGET_IDS = new Set<HomeWidgetId>(DEFAULT_HOME_WIDGETS.map((w) => w.id))
+const VALID_HOME_WIDGET_SIZES = new Set<HomeWidgetSize>(['S', 'M', 'L'])
 
-export function normalizeHighlightPalette(
-  rawPalette: unknown,
-  labels: ColorLabelsConfig = DEFAULT_COLOR_LABELS,
-): HighlightPaletteItem[] {
-  const baseIds: BuiltinHighlightColor[] = ['yellow', 'green', 'purple', 'blue', 'red']
-  const rawList = Array.isArray(rawPalette) ? rawPalette : []
-  const out: HighlightPaletteItem[] = []
-
-  for (const id of baseIds) {
-    const hit = rawList.find((x) => x && typeof x === 'object' && (x as { id?: string }).id === id) as
-      | Partial<HighlightPaletteItem>
-      | undefined
-    const label =
-      (typeof hit?.label === 'string' && hit.label.trim() ? hit.label.trim().slice(0, 14) : '') ||
-      labels[id] ||
-      DEFAULT_COLOR_LABELS[id]
-    out.push({
-      id,
-      label,
-      hex: BUILTIN_PALETTE_HEX[id],
-      builtin: true,
-    })
+export function normalizeHomeWidgets(raw: unknown): HomeWidgetLayoutItem[] {
+  const out: HomeWidgetLayoutItem[] = []
+  const seen = new Set<HomeWidgetId>()
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue
+      const r = item as Partial<HomeWidgetLayoutItem>
+      if (typeof r.id !== 'string' || !VALID_HOME_WIDGET_IDS.has(r.id as HomeWidgetId)) continue
+      const id = r.id as HomeWidgetId
+      if (seen.has(id)) continue
+      seen.add(id)
+      const def = DEFAULT_HOME_WIDGETS.find((d) => d.id === id)!
+      const size: HomeWidgetSize =
+        typeof r.size === 'string' && VALID_HOME_WIDGET_SIZES.has(r.size as HomeWidgetSize)
+          ? (r.size as HomeWidgetSize)
+          : def.size
+      out.push({
+        id,
+        visible: typeof r.visible === 'boolean' ? r.visible : def.visible,
+        size,
+      })
+    }
   }
-
-  for (const rawItem of rawList) {
-    if (!rawItem || typeof rawItem !== 'object') continue
-    const item = rawItem as Partial<HighlightPaletteItem>
-    if (typeof item.id === 'string' && (baseIds as string[]).includes(item.id)) continue
-    const idMatch = typeof item.id === 'string' ? item.id.trim().toLowerCase().match(/^c-(#[0-9a-f]{6})$/) : null
-    const hexMatch =
-      typeof item.hex === 'string' && /^#[0-9a-f]{6}$/i.test(item.hex.trim())
-        ? item.hex.trim().toLowerCase()
-        : null
-    const hex = idMatch ? idMatch[1] : hexMatch
-    if (!hex) continue
-    const id = `c-${hex}` as HighlightColor
-    if (out.some((p) => p.id === id)) continue
-    out.push({
-      id,
-      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 14) : '自定义标注',
-      hex,
-      builtin: false,
-    })
-    if (out.length >= 12) break
+  for (const def of DEFAULT_HOME_WIDGETS) {
+    if (!seen.has(def.id)) {
+      out.push({ ...def })
+    }
   }
   return out
+}
+
+export function normalizeSynapseConvertBehavior(raw: unknown): SynapseConvertBehavior {
+  return raw === 'move' || raw === 'keep' || raw === 'ask' ? raw : 'ask'
+}
+
+export function normalizeMiniDockChatCorner(raw: unknown): MiniDockChatCorner {
+  return raw === 'top-right' || raw === 'bottom-left' || raw === 'top-left' || raw === 'bottom-right'
+    ? raw
+    : 'bottom-right'
 }
 
 /**
  * Built-in Prompt Micro-Templates ported from Obsidian ReadingSpace (`smart-insight` & `aiDictionarySettings`),
  * ready to run out-of-the-box on DeepSeek Harness (`fast-llm` or `dsh-agent`).
  */
+function normalizeSelectionToolbarRows(value: unknown): ReadingSpacePluginConfig['selectionToolbarRows'] {
+  return value === 1 || value === 2 || value === 3 ? value : 'auto'
+}
+
 export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = [
   {
     id: 'quick-explain',
@@ -244,7 +270,7 @@ export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = [
     id: 'syntax-tree',
     label: '句法拆解',
     shortLabel: '句法',
-    icon: 'mind',
+    icon: 'syntax',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
@@ -273,6 +299,23 @@ export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = [
 {selectedText}
 【上下文】
 {context}`,
+  },
+  {
+    id: 'card-explain',
+    label: '批注解释',
+    shortLabel: '批注解释',
+    icon: 'messageSquare',
+    engine: 'fast-llm',
+    builtin: true,
+    enabled: true,
+    hiddenInCapsule: true,
+    prompt: `你是一名深度阅读批注导师。请针对下面这张阅读器页边批注卡的原句给出精炼、有洞察力的解读（用于直接保存为卡片 AI 批注）：
+- **核心论点**：用一句话提炼该标注句的关键命题或隐含前提
+- **深度阐释**：结合书籍语境补充机制解释、反例边界或实践启示（2-3 句，直接输出干货）
+
+【所属文献】《{bookTitle}》({location})
+【标注原句】
+{selectedText}`,
   },
 ]
 
@@ -303,8 +346,18 @@ export const DEFAULT_TTS_CONFIG: TtsEngineConfig = {
   httpsVoice: 'zh-CN-XiaoxiaoNeural',
 }
 
+export function normalizeRsSkin(v: unknown): RsSkinId {
+  return typeof v === 'string' && VALID_SKINS.has(v as RsSkinId) ? (v as RsSkinId) : 'classic'
+}
+
 export function normalizeRsTheme(v: unknown): RsThemeId {
   return typeof v === 'string' && VALID_THEMES.has(v as RsThemeId) ? (v as RsThemeId) : 'editorial-ink'
+}
+
+export function normalizeHeatmapPalette(v: unknown): HeatmapPaletteId {
+  return typeof v === 'string' && VALID_HEATMAP_PALETTES.has(v as HeatmapPaletteId)
+    ? (v as HeatmapPaletteId)
+    : 'forest'
 }
 
 export function normalizeRsColorMode(v: unknown): RsColorMode {
@@ -355,6 +408,7 @@ export function getPluginConfigV2Path(): string {
 }
 
 export class ReadingSpaceConfigManager {
+  private configWrites = Promise.resolve()
   private config: ReadingSpacePluginConfig
   private activeStore: ReadingSpaceVaultStore
   private readonly configFilePath: string
@@ -382,29 +436,41 @@ export class ReadingSpaceConfigManager {
     }
 
     this.config = {
+      chatAliases: normalizeChatAliases(overrides?.chatAliases),
+      chatPrompts: normalizeChatPrompts(overrides?.chatPrompts),
+      chatIntegration: normalizeChatIntegration(overrides?.chatIntegration),
       standaloneLibraryPath: overrides?.standaloneLibraryPath?.trim()
         ? resolve(overrides.standaloneLibraryPath.trim())
         : this.defaultSpacePath,
       defaultPresentation: overrides?.defaultPresentation ?? 'workspace',
+      uiSkin: normalizeRsSkin(overrides?.uiSkin),
       theme: normalizeRsTheme(overrides?.theme),
       colorMode: normalizeRsColorMode(overrides?.colorMode),
+      heatmapPalette: normalizeHeatmapPalette(overrides?.heatmapPalette),
       iconStyle: overrides?.iconStyle === 'emoji' ? 'emoji' : 'lucide',
       buttonDisplayMode: normalizeButtonDisplayMode(overrides?.buttonDisplayMode),
       navTabOrder: normalizeNavTabOrder(overrides?.navTabOrder),
       hiddenNavTabs: normalizeHiddenNavTabs(overrides?.hiddenNavTabs),
       toolbarHiddenItems: normalizeToolbarHiddenItems(overrides?.toolbarHiddenItems),
+      selectionToolbarRows: normalizeSelectionToolbarRows(overrides?.selectionToolbarRows),
       defaultMindCardStyle: normalizeMindCardStyle(overrides?.defaultMindCardStyle),
+      homeWidgets: normalizeHomeWidgets(overrides?.homeWidgets),
+      synapseConvertBehavior: normalizeSynapseConvertBehavior(overrides?.synapseConvertBehavior),
+      miniDockChatCorner: normalizeMiniDockChatCorner(overrides?.miniDockChatCorner),
+      pomodoroSoundEnabled: overrides?.pomodoroSoundEnabled !== false,
       colorLabels: normalizeColorLabels(overrides?.colorLabels),
       highlightPalette: normalizeHighlightPalette(
         overrides?.highlightPalette,
         normalizeColorLabels(overrides?.colorLabels),
       ),
       ttsRate: overrides?.ttsRate ?? 1.0,
+      audioQueueAutoContinue: Boolean(overrides?.audioQueueAutoContinue),
       tts: { ...DEFAULT_TTS_CONFIG, ...(overrides?.tts ?? {}) },
       quickTemplates:
         Array.isArray(overrides?.quickTemplates) && overrides.quickTemplates.length > 0
           ? overrides.quickTemplates.map((t) => ({ ...t }))
           : DEFAULT_QUICK_QUERY_TEMPLATES.map((t) => ({ ...t })),
+      quickQueryUnifiedModel: Boolean(overrides?.quickQueryUnifiedModel),
       quickExplainModelOverride: normalizeModelRoute(overrides?.quickExplainModelOverride),
       quickTranslateModelOverride: normalizeModelRoute(overrides?.quickTranslateModelOverride),
       quickQueryModelOverride: normalizeModelRoute(overrides?.quickQueryModelOverride),
@@ -447,19 +513,29 @@ export class ReadingSpaceConfigManager {
   getConfig(): ReadingSpacePluginConfig {
     return {
       ...this.config,
+      chatAliases: normalizeChatAliases(this.config.chatAliases),
+      chatPrompts: normalizeChatPrompts(this.config.chatPrompts),
+      chatIntegration: this.getChatIntegration(),
       navTabOrder: normalizeNavTabOrder(this.config.navTabOrder),
       hiddenNavTabs: normalizeHiddenNavTabs(this.config.hiddenNavTabs),
       toolbarHiddenItems: normalizeToolbarHiddenItems(this.config.toolbarHiddenItems),
       defaultMindCardStyle: normalizeMindCardStyle(this.config.defaultMindCardStyle),
+      homeWidgets: normalizeHomeWidgets(this.config.homeWidgets),
+      synapseConvertBehavior: normalizeSynapseConvertBehavior(this.config.synapseConvertBehavior),
+      miniDockChatCorner: normalizeMiniDockChatCorner(this.config.miniDockChatCorner),
+      pomodoroSoundEnabled: this.config.pomodoroSoundEnabled !== false,
       colorLabels: { ...this.config.colorLabels },
       highlightPalette: (
         this.config.highlightPalette ?? normalizeHighlightPalette(undefined, this.config.colorLabels)
       ).map((p) => ({ ...p })),
       tts: { ...this.config.tts },
+      audioQueueAutoContinue: Boolean(this.config.audioQueueAutoContinue),
       quickTemplates: this.config.quickTemplates.map((t) => ({
         ...t,
+        icon: t.id === 'syntax-tree' && t.icon === 'mind' ? 'syntax' : t.icon,
         modelOverride: t.modelOverride ? { ...t.modelOverride } : null,
       })),
+      quickQueryUnifiedModel: Boolean(this.config.quickQueryUnifiedModel),
       quickExplainModelOverride: this.config.quickExplainModelOverride
         ? { ...this.config.quickExplainModelOverride }
         : null,
@@ -475,6 +551,10 @@ export class ReadingSpaceConfigManager {
       aiPrompts: { ...this.config.aiPrompts },
       integrations: { ...this.config.integrations },
     }
+  }
+
+  getChatIntegration() {
+    return normalizeChatIntegration(this.config.chatIntegration)
   }
 
   getStore(): ReadingSpaceVaultStore {
@@ -556,21 +636,33 @@ export class ReadingSpaceConfigManager {
   }
 
   async update(patch: {
+    chatAliases?: ReadingSpacePluginConfig['chatAliases']
+    chatPrompts?: ReadingSpacePluginConfig['chatPrompts']
+    chatIntegration?: ReadingSpacePluginConfig['chatIntegration']
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    uiSkin?: RsSkinId
     theme?: RsThemeId
     colorMode?: RsColorMode
+    heatmapPalette?: HeatmapPaletteId
     iconStyle?: IconStyle
     buttonDisplayMode?: ButtonDisplayMode
     navTabOrder?: SpaceId[]
     hiddenNavTabs?: SpaceId[]
     toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
+    selectionToolbarRows?: ReadingSpacePluginConfig['selectionToolbarRows']
     defaultMindCardStyle?: MindCardStyle
+    homeWidgets?: HomeWidgetLayoutItem[]
+    synapseConvertBehavior?: SynapseConvertBehavior
+    miniDockChatCorner?: MiniDockChatCorner
+    pomodoroSoundEnabled?: boolean
     colorLabels?: Partial<ColorLabelsConfig>
     highlightPalette?: HighlightPaletteItem[]
     ttsRate?: number
+    audioQueueAutoContinue?: boolean
     tts?: Partial<TtsEngineConfig>
     quickTemplates?: QuickQueryTemplate[]
+    quickQueryUnifiedModel?: boolean
     quickExplainModelOverride?: DshModelRoute | null
     quickTranslateModelOverride?: DshModelRoute | null
     quickQueryModelOverride?: DshModelRoute | null
@@ -578,25 +670,41 @@ export class ReadingSpaceConfigManager {
     aiPrompts?: Partial<AiPromptsConfig>
     integrations?: Partial<IntegrationsConfig>
   }): Promise<ReadingSpacePluginConfig> {
+    const previousChatIntegration = this.config.chatIntegration
     this.applyPatchInMemory(patch as Partial<ReadingSpacePluginConfig>)
-    this.activeStore = this.buildActiveStore()
-    await this.activeStore.initialize()
-    await this.persist()
+    const appliedChatIntegration = this.config.chatIntegration
+    try {
+      this.activeStore = this.buildActiveStore()
+      await this.activeStore.initialize()
+      await this.persist()
+    } catch (error) {
+      if (this.config.chatIntegration === appliedChatIntegration) this.config.chatIntegration = previousChatIntegration
+      throw error
+    }
     return this.getConfig()
   }
 
   private applyPatchInMemory(patch: Partial<ReadingSpacePluginConfig>): void {
+    if (Array.isArray(patch.chatAliases)) this.config.chatAliases = normalizeChatAliases(patch.chatAliases)
+    if (Array.isArray(patch.chatPrompts)) this.config.chatPrompts = normalizeChatPrompts(patch.chatPrompts)
+    if (patch.chatIntegration !== undefined) this.config.chatIntegration = normalizeChatIntegration(patch.chatIntegration, this.getChatIntegration())
     if (typeof patch.standaloneLibraryPath === 'string' && patch.standaloneLibraryPath.trim() !== '') {
       this.config.standaloneLibraryPath = resolve(patch.standaloneLibraryPath.trim())
     }
     if (patch.defaultPresentation === 'workspace' || patch.defaultPresentation === 'companion') {
       this.config.defaultPresentation = patch.defaultPresentation
     }
+    if (patch.uiSkin !== undefined && VALID_SKINS.has(patch.uiSkin)) {
+      this.config.uiSkin = patch.uiSkin
+    }
     if (patch.theme !== undefined && VALID_THEMES.has(patch.theme)) {
       this.config.theme = patch.theme
     }
     if (patch.colorMode !== undefined && VALID_COLOR_MODES.has(patch.colorMode)) {
       this.config.colorMode = patch.colorMode
+    }
+    if (patch.heatmapPalette !== undefined && VALID_HEATMAP_PALETTES.has(patch.heatmapPalette)) {
+      this.config.heatmapPalette = patch.heatmapPalette
     }
     if (patch.iconStyle === 'lucide' || patch.iconStyle === 'emoji') {
       this.config.iconStyle = patch.iconStyle
@@ -610,11 +718,26 @@ export class ReadingSpaceConfigManager {
     if (patch.hiddenNavTabs !== undefined) {
       this.config.hiddenNavTabs = normalizeHiddenNavTabs(patch.hiddenNavTabs)
     }
+    if (patch.selectionToolbarRows !== undefined) {
+      this.config.selectionToolbarRows = normalizeSelectionToolbarRows(patch.selectionToolbarRows)
+    }
     if (patch.toolbarHiddenItems !== undefined) {
       this.config.toolbarHiddenItems = normalizeToolbarHiddenItems(patch.toolbarHiddenItems)
     }
     if (patch.defaultMindCardStyle !== undefined) {
       this.config.defaultMindCardStyle = normalizeMindCardStyle(patch.defaultMindCardStyle)
+    }
+    if (patch.homeWidgets !== undefined) {
+      this.config.homeWidgets = normalizeHomeWidgets(patch.homeWidgets)
+    }
+    if (patch.synapseConvertBehavior !== undefined) {
+      this.config.synapseConvertBehavior = normalizeSynapseConvertBehavior(patch.synapseConvertBehavior)
+    }
+    if (patch.miniDockChatCorner !== undefined) {
+      this.config.miniDockChatCorner = normalizeMiniDockChatCorner(patch.miniDockChatCorner)
+    }
+    if (typeof patch.pomodoroSoundEnabled === 'boolean') {
+      this.config.pomodoroSoundEnabled = patch.pomodoroSoundEnabled
     }
     if (patch.colorLabels && typeof patch.colorLabels === 'object') {
       this.config.colorLabels = normalizeColorLabels(patch.colorLabels, this.config.colorLabels)
@@ -641,6 +764,12 @@ export class ReadingSpaceConfigManager {
     if (typeof patch.ttsRate === 'number' && Number.isFinite(patch.ttsRate)) {
       this.config.ttsRate = Math.max(0.5, Math.min(2.5, patch.ttsRate))
     }
+    if (typeof patch.audioQueueAutoContinue === 'boolean') {
+      this.config.audioQueueAutoContinue = patch.audioQueueAutoContinue
+    }
+    if (typeof patch.quickQueryUnifiedModel === 'boolean') {
+      this.config.quickQueryUnifiedModel = patch.quickQueryUnifiedModel
+    }
     if (patch.tts && typeof patch.tts === 'object') {
       const cur = this.config.tts
       const inc = patch.tts
@@ -661,9 +790,9 @@ export class ReadingSpaceConfigManager {
       }
     }
     if (Array.isArray(patch.quickTemplates) && patch.quickTemplates.length > 0) {
-      this.config.quickTemplates = patch.quickTemplates
+      const normalizedList: QuickQueryTemplate[] = patch.quickTemplates
         .filter((t) => t && typeof t.id === 'string' && typeof t.label === 'string' && typeof t.prompt === 'string')
-        .map((t) => {
+        .map((t): QuickQueryTemplate => {
           const rawShort = t.shortLabel?.trim() || t.label.trim().slice(0, 4)
           const normalizedShort =
             t.id === 'quick-translate' && rawShort === '翻译'
@@ -679,10 +808,18 @@ export class ReadingSpaceConfigManager {
             engine: t.engine === 'dsh-agent' ? 'dsh-agent' : 'fast-llm',
             builtin: Boolean(t.builtin),
             enabled: t.enabled !== false,
+            ...(t.hiddenInCapsule || t.id === 'card-explain' ? { hiddenInCapsule: true } : {}),
             modelOverride: normalizeModelRoute(t.modelOverride),
             prompt: t.prompt,
           }
         })
+      // Ensure newly added built-in `card-explain` template is present for upgraded configs
+      for (const builtinTpl of DEFAULT_QUICK_QUERY_TEMPLATES) {
+        if (builtinTpl.id === 'card-explain' && !normalizedList.some((x) => x.id === builtinTpl.id)) {
+          normalizedList.push({ ...builtinTpl, modelOverride: null })
+        }
+      }
+      this.config.quickTemplates = normalizedList
     }
     // Losslessly migrate legacy top-level `quickExplainModelOverride` / `quickTranslateModelOverride`
     // directly onto the `quick-explain` and `quick-translate` template rows (Master-Detail consolidation)!
@@ -768,10 +905,9 @@ export class ReadingSpaceConfigManager {
     }
   }
 
-  private async persist(): Promise<void> {
-    await mkdir(dirname(this.configFilePath), { recursive: true })
-    const tmp = `${this.configFilePath}.tmp.${process.pid}.${Date.now()}`
-    await writeFile(tmp, JSON.stringify(this.config, null, 2), 'utf8')
-    await rename(tmp, this.configFilePath)
+  private persist(): Promise<void> {
+    const pending = this.configWrites.then(() => atomicWriteUtf8(this.configFilePath, JSON.stringify(this.config, null, 2)))
+    this.configWrites = pending.then(() => {}, () => {})
+    return pending
   }
 }

@@ -25,6 +25,10 @@
 
 ---
 
+## Ask DSH for help
+
+In a DSH conversation with the ReadingSpace tools enabled, ask “How do I import a local PDF in ReadingSpace?” DSH uses the guide in the installed package to find the steps and screenshots. [User guide (Chinese)](assets/user-guide/guide.zh-CN.md)
+
 ## Requirements
 
 - **Node.js** `>= 20`
@@ -77,6 +81,6 @@ node scripts/install-local.mjs --uninstall
 
 ---
 
-## License
+## License (Source-Available)
 
-[MIT](./LICENSE) © 2026 AwakerOTE
+Released under the [ReadingSpace Source-Available License](./LICENSE) © 2026 AwakerOTE — free for personal, educational, and non-commercial academic use and security review; commercial use, rebranding, and redistribution require prior written permission.

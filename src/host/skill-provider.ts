@@ -12,7 +12,7 @@ const RESOURCE_BASE = {
 const CANDIDATE = {
   name: 'readingspace-companion',
   description:
-    'ReadingSpace cross-edition AI reading companion workflow. Use when analyzing book highlights, MarginNote PDF excerpts, web clips, or synthesizing reading notes back into ReadingSpace.',
+    'ReadingSpace operating help and AI reading companion. Use for questions about using or troubleshooting the plugin, or when working with book highlights, PDF excerpts, web clips, and reading notes.',
   invocation: {
     modelInvocable: true,
     userInvocable: true,
