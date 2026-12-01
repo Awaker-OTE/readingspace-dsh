@@ -12,6 +12,7 @@ import type {
 import { resolveRawFileUrl, rsApi } from '../api.ts'
 import { RsBtnLabel } from '../icons.tsx'
 import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
+import { HighlightImageLightbox, type HighlightImagePreviewData } from '../spaces/HighlightImageLightbox.tsx'
 import { DEFAULT_READER_TYPOGRAPHY_PREFS, type ReadingSpaceUiStore } from '../state.ts'
 import {
   applyHighlightsAndLookupsToContainer,
@@ -32,10 +33,12 @@ export interface TocHeadingItem {
 }
 
 function stripFrontmatter(md: string): string {
-  if (!md.startsWith('---\n')) return md
-  const endIdx = md.indexOf('\n---\n', 4)
-  if (endIdx < 0) return md
-  return md.slice(endIdx + 5)
+  let body = md
+  if (body.startsWith('---\n')) {
+    const endIdx = body.indexOf('\n---\n', 4)
+    if (endIdx >= 0) body = body.slice(endIdx + 5)
+  }
+  return body.replace(/^\s*<!--\s*reading-space-[a-z-]+:(?:start|end)\s*-->[ \t]*\r?\n?/gm, '')
 }
 
 export interface MarkdownReaderEngineProps {
@@ -82,6 +85,7 @@ export function MarkdownReaderEngine({
   const proseRef = useRef<HTMLDivElement | null>(null)
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [columnPage, setColumnPage] = useState(0)
+  const [readerImagePreview, setReaderImagePreview] = useState<HighlightImagePreviewData | null>(null)
 
   const effectivePrefs: ReaderTypographyPrefs = typography ?? {
     ...DEFAULT_READER_TYPOGRAPHY_PREFS,
@@ -131,7 +135,7 @@ export function MarkdownReaderEngine({
           token.attrs[srcIdx][1] = resolveRawFileUrl(notePath, src)
         }
       }
-      token.attrSet('style', 'max-width:100%;border-radius:8px;margin:10px 0;')
+      token.attrSet('style', 'max-width:100%;border-radius:8px;margin:10px 0;cursor:zoom-in;border:1px solid var(--rs-border);background:#f8f6f1;')
       return defaultImageRule(tokens, idx, options, env, self)
     }
 
@@ -465,6 +469,19 @@ export function MarkdownReaderEngine({
           <div
             ref={proseRef}
             className="rs-md-article"
+            onClick={(e) => {
+              const target = e.target as HTMLElement | null
+              if (target && target.tagName === 'IMG') {
+                const img = target as HTMLImageElement
+                if (img.src) {
+                  e.stopPropagation()
+                  setReaderImagePreview({
+                    src: img.src,
+                    title: img.alt ? `《${title}》· ${img.alt}` : `《${title}》插图预览`,
+                  })
+                }
+              }
+            }}
             style={
               isColumns
                 ? {
@@ -664,6 +681,12 @@ export function MarkdownReaderEngine({
               }
             : undefined
         }
+      />
+      <HighlightImageLightbox
+        preview={readerImagePreview}
+        onClose={() => setReaderImagePreview(null)}
+        buttonDisplayMode={ui.buttonDisplayMode}
+        iconStyle={ui.iconStyle}
       />
     </div>
   )

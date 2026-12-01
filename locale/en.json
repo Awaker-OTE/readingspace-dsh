@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "ReadingSpace",
-    "description": "Standalone AI-native reading & knowledge workspace for DeepSeek Harness: Archive Shelf, Web/Doc Reader, Three-State Highlight Cards, Synapse Staging Board, MindMap, Audio & Global Search (with optional external connectors).",
+    "description": "Standalone AI-native reading & knowledge workspace for DeepSeek Harness: Library, Web/Doc Reader, Three-State Highlight Cards, Staging Board, Mind Map, Visual Canvas, Audio & Global Search (with optional external connectors).",
     "detail": "README.md"
   }
 }

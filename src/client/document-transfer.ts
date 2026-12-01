@@ -55,9 +55,11 @@ export function downloadBookNotes(
       const color = resolveColorToken(highlight.color, colorLabels)
       const page = highlight.pageNumber ?? highlight.meta?.pageStart
       const location = highlight.meta?.chapterTitle || (page ? `P.${page}` : '')
+      const doodleBadge = highlight.meta?.imageAssetPath || highlight.meta?.wereadDoodleUrl ? ' · 涂鸦笔记' : ''
       lines.push(
-        `### ${index + 1}. ${color.label} · ${resolveStyleLabel(highlight.style)}${location ? ` (${location})` : ''}`,
+        `### ${index + 1}. ${color.label} · ${resolveStyleLabel(highlight.style)}${doodleBadge}${location ? ` (${location})` : ''}`,
         '',
+        ...(highlight.meta?.imageAssetPath ? [`![涂鸦笔记](${highlight.meta.imageAssetPath})`, ''] : []),
         `> ${cleanExcerptForDisplay(highlight.content).replace(/\n/g, '\n> ')}`,
         '',
       )

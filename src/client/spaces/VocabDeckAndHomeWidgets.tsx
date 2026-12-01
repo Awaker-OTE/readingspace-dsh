@@ -1120,9 +1120,11 @@ type QuizPromptStyle = 'term-to-def' | 'cloze-to-term' | 'listen-to-term'
 export function VocabularyFlashcardDeck({
   uiStore,
   canDeleteInDsh,
+  focusMarkId,
 }: {
   uiStore: ReadingSpaceUiStore
   canDeleteInDsh: boolean
+  focusMarkId?: string | null
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [marks, setMarks] = useState<LookupMarkRecord[]>([])
@@ -1136,7 +1138,12 @@ export function VocabularyFlashcardDeck({
   const [quizFlipped, setQuizFlipped] = useState(false)
   const [grading, setGrading] = useState(false)
   const gradingRef = useRef(false)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(focusMarkId ?? null)
+  const focusLinkedCard = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return
+    element.focus({ preventScroll: true })
+    element.scrollIntoView({ block: 'center' })
+  }, [])
   const [creatingCard, setCreatingCard] = useState(false)
   const [newTerm, setNewTerm] = useState('')
   const [newBrief, setNewBrief] = useState('')
@@ -1712,7 +1719,7 @@ export function VocabularyFlashcardDeck({
         </div>
       ) : (
         /* Vocabulary & Highlight Flashcard Grid List */
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(300px, 100%), 1fr))', gap: 12 }}>
           {filtered.map((m) => {
             const mastery = m.mastery ?? 'learning'
             const isExpanded = expandedId === m.id
@@ -1720,8 +1727,15 @@ export function VocabularyFlashcardDeck({
             return (
               <div
                 key={m.id}
+                ref={focusMarkId === m.id ? focusLinkedCard : undefined}
+                data-rs-lookup-id={m.id}
+                tabIndex={-1}
+                aria-label={m.term}
                 className="rs-card"
-                style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10 }}
+                style={{
+                  display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10,
+                  outline: focusMarkId === m.id && isExpanded ? '2px solid var(--rs-accent)' : undefined,
+                }}
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>

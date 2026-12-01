@@ -138,12 +138,14 @@ interface TurnActionOwner {
 }
 
 export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openReminder, openWorkspace, fillPrompt, replyActions, insertArchive, getChatSnapshot }: TurnActionOwner) {
-  const rawIntegration = useSyncExternalStore(uiStore.subscribe, () => uiStore.getSnapshot().chatIntegration, () => null)
+  const uiSnap = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const rawIntegration = uiSnap.chatIntegration
   const settings = normalizeChatIntegration(rawIntegration)
   const panelsVisible = rawIntegration !== null && settings.panelsEnabled === true
   const data = turn?.data?.get(TURN_KEY) as TurnActions | undefined
   const end = turn?.end?.seq ?? seq
-  const turnVisuals = data ? data.visualWidgets.filter((w) => w.seq <= end) : []
+  const rawTurnVisuals = data ? data.visualWidgets.filter((w) => w.seq <= end) : []
+  const turnVisuals = rawTurnVisuals.filter((w) => !uiStore.isVisualWidgetDismissed(w.id))
 
   useEffect(() => {
     if (sessionId && data && turnVisuals.length > 0) {
@@ -164,6 +166,10 @@ export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openRem
 
   if (!panelsVisible && !showInlineTurnTailVisuals) return null
 
+  const handleDeleteInlineVisual = async (targetId: string) => {
+    await uiStore.dismissVisualWidgets(targetId)
+  }
+
   return (
     <>
       {showInlineTurnTailVisuals &&
@@ -173,6 +179,7 @@ export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openRem
             uiStore={uiStore}
             widget={{ ...vw, sessionId, turn: data.turn }}
             surface="turn_tail"
+            onDeleteSaved={(id) => void handleDeleteInlineVisual(id)}
           />
         ))}
       {panelsVisible && data.menuSeq !== undefined && data.menuSeq <= end && sessionId && (
@@ -191,6 +198,7 @@ export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openRem
                 uiStore={uiStore}
                 widget={{ ...vw, sessionId, turn: data.turn }}
                 surface="rs_panel"
+                onDeleteSaved={(id) => void handleDeleteInlineVisual(id)}
               />
             ))}
           {replyActions?.(data.turn)}
@@ -537,7 +545,7 @@ function ChatActionPanel({ id, uiStore, openReminder, initialAction, embedded }:
       {!action && !error && <span role="status">正在读取操作…</span>}
       {action?.kind === 'import_pdf' && <PdfAction action={action} ui={ui} submit={submit} busy={busy}
         openReader={(id) => uiStore.openReaderInMiniPanel(id, undefined, { fromChat: true })} />}
-      {action?.kind === 'collect_excerpts' && <ExcerptsAction action={action} ui={ui} submit={submit} busy={busy} openBoard={() => uiStore.openMiniPanel('synapse')} />}
+      {action?.kind === 'collect_excerpts' && <ExcerptsAction action={action} ui={ui} submit={submit} busy={busy} uiStore={uiStore} />}
       {action?.kind === 'reading_reminder' && <ReminderAction action={action} ui={ui} submit={submit} busy={busy} openReminder={openReminder} />}
       {error && <div role="alert" style={{ color: 'var(--rs-danger)' }}>{error}</div>}
       {!action && error && (
@@ -658,13 +666,17 @@ function PdfAction({ action, ui, submit, busy, openReader }: FormProps<'import_p
   )
 }
 
-function ExcerptsAction({ action, ui, submit, busy, openBoard }: FormProps<'collect_excerpts'> & { openBoard: () => void }) {
+function ExcerptsAction({ action, ui, submit, busy, uiStore }: FormProps<'collect_excerpts'> & { uiStore: ReadingSpaceUiStore }) {
   const [selected, setSelected] = useState<string[]>([])
   if (action.result) {
+    const result = action.result
+    const map = result.mindMap
     return (
       <div style={ACTION_STYLE}>
-        <span role="status">已加入 {action.result.count} 条摘录</span>
-        <ActionButton ui={ui} label="打开速记板" icon="synapse" onClick={openBoard} />
+        <span role="status">{map ? '已从 ' + result.count + ' 条摘录生成导图《' + map.title + '》' : '已加入 ' + result.count + ' 条摘录'}</span>
+        {map
+          ? <ActionButton ui={ui} label="打开导图" icon="mind" onClick={() => uiStore.revealMindMapSmart(map.id)} />
+          : <ActionButton ui={ui} label="打开速记板" icon="synapse" onClick={() => uiStore.openMiniPanel('synapse')} />}
       </div>
     )
   }
@@ -675,7 +687,8 @@ function ExcerptsAction({ action, ui, submit, busy, openBoard }: FormProps<'coll
       )}
       <div style={{ display: 'grid', gap: 6, maxHeight: 330, overflowY: 'auto' }}>
         {action.excerpts.map((excerpt) => (
-          <label key={excerpt.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 10px', borderRadius: 'var(--rs-radius-ctrl)', background: 'var(--rs-surface-subtle)' }}>
+          <div key={excerpt.id} style={{ display: 'grid', gap: 5, padding: '8px 10px', borderRadius: 'var(--rs-radius-ctrl)', background: 'var(--rs-surface-subtle)' }}>
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <input type="checkbox" checked={selected.includes(excerpt.id)} onChange={(event) => {
               const checked = event.target.checked
               setSelected((ids) => checked ? [...ids, excerpt.id] : ids.filter((id) => id !== excerpt.id))
@@ -684,11 +697,20 @@ function ExcerptsAction({ action, ui, submit, busy, openBoard }: FormProps<'coll
               <span style={{ display: 'block', color: 'var(--rs-ink-3)', fontSize: 12 }}>{excerpt.source}</span>
               <span>{excerpt.quote}</span>
             </span>
-          </label>
+            </label>
+            {excerpt.origin && (
+              <ActionButton ui={ui} label="定位原文" icon="reader" onClick={() => {
+                const origin = excerpt.origin
+                if (origin) uiStore.openReaderInMiniPanel(origin.target, origin.quote, { fromChat: true, pageNumber: origin.pageNumber })
+              }} />
+            )}
+          </div>
         ))}
       </div>
       <div style={ACTION_STYLE}>
         <ActionButton ui={ui} label="加入速记" icon="synapse" submit disabled={!selected.length} />
+        <ActionButton ui={ui} label="生成导图" icon="mind" disabled={!selected.length}
+          onClick={() => void submit({ kind: 'collect_excerpts', selectedIds: selected, target: 'mindmap' })} />
         <span style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>已选 {selected.length} 条</span>
       </div>
     </ActionForm>

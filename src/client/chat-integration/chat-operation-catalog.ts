@@ -1,4 +1,4 @@
-import type { SettingsTabId } from '../../core/types.ts'
+import type { SettingsTabId, VisualChartSubTab } from '../../core/types.ts'
 import type { RsIconName } from '../icons.tsx'
 import type { SettingsDeepLinkTarget } from '../state.ts'
 
@@ -17,7 +17,7 @@ type ChatOperationLink =
   | { kind: 'weread'; tab: 'qr' | 'paste' }
   | { kind: 'mini'; panel: 'synapse' | 'audio' }
   | { kind: 'highlights'; tab: 'cards' | 'vocab' }
-  | { kind: 'visual-charts'; subTab: 'session' | 'saved' }
+  | { kind: 'visual-charts'; subTab: VisualChartSubTab; openImporter?: boolean }
   | { kind: 'visual-sidebar' }
   | { kind: 'archive' | 'archive-batch' | 'backup-restore' | 'multi-turn' }
 
@@ -47,7 +47,7 @@ export const CHAT_OPERATION_GROUPS: readonly OperationGroup[] = [
     { id: 'library', label: '查藏书文献', icon: 'search', keywords: '查藏书、书架、找文献、馆藏、搜索' },
     { id: 'book-status', label: '修改阅读状态', icon: 'checkSquare', keywords: '待读、在读、已读' },
     { id: 'book-tags', label: '管理文献标签', icon: 'tag', keywords: '分类、批量标签、#标签' },
-    { id: 'bookshelf', label: '打开藏书文献', icon: 'archive', keywords: '打开藏书架、书架', link: { kind: 'archive' } },
+    { id: 'bookshelf', label: '打开藏书文献', icon: 'archive', keywords: '打开藏书架、书架、列表视图、经典卡片、画廊、阅读状态', link: { kind: 'archive' } },
     { id: 'book-batch', label: '批量管理藏书文献', icon: 'listOrdered', keywords: '批量管理藏书', link: { kind: 'archive-batch' } },
     { id: 'weread-sync', label: '微信读书扫码与同步', icon: 'refresh', keywords: '微信读书、扫码、增量同步、全量覆盖、WeRead', link: { kind: 'weread', tab: 'qr' } },
     { id: 'weread-paste', label: '导入微信读书笔记', icon: 'fileText', keywords: '粘贴、文本导入、微信读书、WeRead', link: { kind: 'weread', tab: 'paste' } },
@@ -60,7 +60,7 @@ export const CHAT_OPERATION_GROUPS: readonly OperationGroup[] = [
     { id: 'highlight-search', label: '查找摘录', icon: 'search', keywords: '笔记、卡片、划线、打开出处' },
     { id: 'book-highlights', label: '查看本书摘录', icon: 'highlights', keywords: '筛选、文献批注' },
     { id: 'book-notes', label: '导出读书笔记', icon: 'download', keywords: 'Markdown、批注、查词' },
-    { id: 'manage-highlights', label: '摘录卡片管理', icon: 'highlights', keywords: '编辑、标签、批量整理、导出摘录', link: { kind: 'highlights', tab: 'cards' } },
+    { id: 'manage-highlights', label: '摘录卡片管理', icon: 'highlights', keywords: '编辑、标签、批量整理、导出摘录、列表视图、原书章节排序、涂鸦笔记、远端已删', link: { kind: 'highlights', tab: 'cards' } },
     { id: 'reader-toolbar', label: '划词工具栏设置', icon: 'settings', keywords: '快解、快译、引用、追问', link: { kind: 'settings', tab: 'appearance', focus: 'selection-toolbar' } },
     { id: 'annotation-colors', label: '标注色板设置', icon: 'palette', keywords: '颜色、标签、高亮', link: { kind: 'settings', tab: 'reading', focus: 'highlight-palette' } },
   ] },
@@ -82,8 +82,10 @@ export const CHAT_OPERATION_GROUPS: readonly OperationGroup[] = [
     { id: 'mind-search', label: '查找导图', icon: 'search', keywords: '思维导图、导图节点、脑图、画布、编辑布局、导出' },
     { id: 'mind-new', label: '新建空白导图', icon: 'mind', keywords: '新建导图、新建脑图、根节点、编辑' },
     { id: 'mind-generate', label: '从文本生成导图', icon: 'sparkles', keywords: 'AI、提炼、思维导图、脑图、文字' },
-    { id: 'visual-sidebar-open', label: '打开可视化图表侧栏', icon: 'charts', keywords: '可视化回复、可视化图表、图表侧边栏、实时图解', link: { kind: 'visual-sidebar' } },
-    { id: 'visual-charts-library', label: '收藏图表库管理', icon: 'charts', keywords: '可视化图表、收藏图表、导出SVG、图表标签', link: { kind: 'visual-charts', subTab: 'saved' } },
+    { id: 'visual-sidebar-open', label: '打开可视画布侧栏', icon: 'charts', keywords: '可视化回复、可视画布、可视化图表、图表侧边栏、实时图解', link: { kind: 'visual-sidebar' } },
+    { id: 'visual-charts-library', label: '收藏图表库管理', icon: 'charts', keywords: '可视画布、可视化图表、收藏图表、导出SVG、图表标签', link: { kind: 'visual-charts', subTab: 'saved' } },
+    { id: 'visual-charts-history', label: '查看全部历史图表', icon: 'clock', keywords: '可视画布、历史图表、未收藏', link: { kind: 'visual-charts', subTab: 'history' } },
+    { id: 'visual-charts-import', label: '导入外部 SVG 或 HTML 图表', icon: 'download', keywords: '外部图表导入、导入SVG、导入HTML', link: { kind: 'visual-charts', subTab: 'saved', openImporter: true } },
   ] },
   { label: '朗读与专注', icon: 'volume', entries: [
     { id: 'speak-text', label: '朗读文字', icon: 'volume', keywords: '听、TTS、语音' },
@@ -105,11 +107,12 @@ export const CHAT_OPERATION_GROUPS: readonly OperationGroup[] = [
     { id: 'backup-zip', label: '导出全库备份', icon: 'download', keywords: 'ZIP、原件、完整知识库、完整资料库' },
     { id: 'restore', label: '从备份恢复', icon: 'upload', keywords: '合并导入、覆盖恢复', link: { kind: 'backup-restore' } },
     { id: 'appearance', label: '外观与导航', icon: 'palette', keywords: '皮肤、亮暗、按钮样式', link: { kind: 'settings', tab: 'appearance' } },
-    { id: 'dialogue', label: 'DSH 对话集成设置', icon: 'settings', keywords: 'RS、/rs、开关、关闭、启用、调用工具、操作面板、可视化回复、可视化图表', link: { kind: 'settings', tab: 'ai', focus: 'chat-integration' } },
+    { id: 'dialogue', label: 'DSH 对话集成设置', icon: 'settings', keywords: 'RS、/rs、开关、关闭、启用、调用工具、操作面板、可视化回复、可视画布、可视化图表', link: { kind: 'settings', tab: 'ai', focus: 'chat-integration' } },
     { id: 'prompts-settings', label: '对话提示词设置', icon: 'listOrdered', keywords: '提示词目录、启用、修改、自定义', link: { kind: 'settings', tab: 'ai', focus: 'chat-prompts' } },
     { id: 'ai-models', label: 'AI 模型分配', icon: 'cpu', keywords: '快解、快译、模型与提示词', link: { kind: 'settings', tab: 'ai', focus: 'ai-models' } },
     { id: 'tts-settings', label: '语音与朗读设置', icon: 'volume', keywords: 'Edge TTS、语音、恢复连接', link: { kind: 'settings', tab: 'tts' } },
     { id: 'library-storage', label: '知识库存储位置', icon: 'folder', keywords: '资料库存储位置、独立空间、备份', link: { kind: 'settings', tab: 'storage' } },
+    { id: 'weread-connector', label: '微信读书连接器设置', icon: 'weread', keywords: '微信读书续期、扫码、连接、登录状态', link: { kind: 'settings', tab: 'connectors', focus: 'weread' } },
     { id: 'obsidian', label: 'Obsidian 连接设置', icon: 'link', keywords: '挂载、同步卡片', link: { kind: 'settings', tab: 'connectors', focus: 'obsidian' } },
     { id: 'dida', label: '滴答清单与 TickTick', icon: 'calendar', keywords: '待办同步、生态连接', link: { kind: 'settings', tab: 'connectors', focus: 'dida' } },
     { id: 'web-mn', label: '浏览器与 MarginNote 接收设置', icon: 'link', keywords: '浏览器扩展、摘录、推送、桥接', link: { kind: 'settings', tab: 'connectors', focus: 'web-mn' } },

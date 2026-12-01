@@ -7,12 +7,16 @@ import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } 
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
   type AiPromptsConfig,
+  type ArchiveCardStyle,
+  type ArchiveSortBy,
+  type ArchiveViewMode,
   type BuiltinHighlightColor,
   type ButtonDisplayMode,
   type ColorLabelsConfig,
   type DshModelRoute,
   type HeatmapPaletteId,
   type HighlightPaletteItem,
+  type HighlightSortBy,
   type HomeWidgetId,
   type HomeWidgetLayoutItem,
   type HomeWidgetSize,
@@ -25,6 +29,7 @@ import {
   type RsColorMode,
   type RsSkinId,
   type RsThemeId,
+  type SortDirection,
   type SpaceId,
   type SynapseConvertBehavior,
   type ToolbarId,
@@ -56,6 +61,18 @@ const VALID_HEATMAP_PALETTES = new Set<HeatmapPaletteId>([
 ])
 const VALID_COLOR_MODES = new Set<RsColorMode>(['auto', 'light', 'dark'])
 const VALID_BUTTON_MODES = new Set<ButtonDisplayMode>(['both', 'icon', 'text'])
+const VALID_ARCHIVE_VIEW_MODES = new Set<ArchiveViewMode>(['card', 'list'])
+const VALID_ARCHIVE_CARD_STYLES = new Set<ArchiveCardStyle>(['gallery', 'classic'])
+const VALID_ARCHIVE_SORT_BY = new Set<ArchiveSortBy>([
+  'lastRead',
+  'createdAt',
+  'progress',
+  'noteCount',
+  'readingTime',
+  'title',
+])
+const VALID_HIGHLIGHT_SORT_BY = new Set<HighlightSortBy>(['bookOrder', 'updated', 'created', 'commentCount'])
+const VALID_SORT_DIRECTIONS = new Set<SortDirection>(['asc', 'desc'])
 const VALID_TTS_PRESETS = new Set<TtsCloudPresetId>(['azure', 'openai', 'dashscope', 'siliconflow', 'custom'])
 
 export const DEFAULT_NAV_TAB_ORDER: SpaceId[] = [
@@ -91,14 +108,20 @@ export function normalizeNavTabOrder(raw: unknown): SpaceId[] {
   const out: SpaceId[] = []
   if (Array.isArray(raw)) {
     for (const item of raw) {
-      if (typeof item === 'string' && VALID_SPACES.has(item as SpaceId) && !out.includes(item as SpaceId)) {
+      if (
+        typeof item === 'string' &&
+        item !== 'settings' &&
+        VALID_SPACES.has(item as SpaceId) &&
+        !out.includes(item as SpaceId)
+      ) {
         out.push(item as SpaceId)
       }
     }
   }
   for (const s of DEFAULT_NAV_TAB_ORDER) {
-    if (!out.includes(s)) out.push(s)
+    if (s !== 'settings' && !out.includes(s)) out.push(s)
   }
+  out.push('settings')
   return out
 }
 
@@ -414,10 +437,20 @@ export class ReadingSpaceConfigManager {
   private activeStore: ReadingSpaceVaultStore
   private readonly configFilePath: string
   private readonly defaultSpacePath: string
+  private existingLibraryOnly = false
 
   constructor(overrides?: Partial<ReadingSpacePluginConfig>) {
     this.defaultSpacePath = getDefaultStandaloneSpacePath()
-    this.configFilePath = getPluginConfigV2Path()
+    const explicitLib = overrides?.standaloneLibraryPath?.trim()
+      ? resolve(overrides.standaloneLibraryPath.trim())
+      : ''
+    this.configFilePath =
+      process.env.NODE_TEST_CONTEXT !== undefined &&
+      !process.env.DSH_HOME?.trim() &&
+      explicitLib !== '' &&
+      explicitLib !== resolve(this.defaultSpacePath)
+        ? join(explicitLib, '.reading-space', 'test-config-v2.json')
+        : getPluginConfigV2Path()
 
     const defaultIntegrations: IntegrationsConfig = {
       obsidianEnabled: false,
@@ -455,6 +488,32 @@ export class ReadingSpaceConfigManager {
       toolbarHiddenItems: normalizeToolbarHiddenItems(overrides?.toolbarHiddenItems),
       selectionToolbarRows: normalizeSelectionToolbarRows(overrides?.selectionToolbarRows),
       defaultMindCardStyle: normalizeMindCardStyle(overrides?.defaultMindCardStyle),
+      archiveViewMode:
+        overrides?.archiveViewMode && VALID_ARCHIVE_VIEW_MODES.has(overrides.archiveViewMode)
+          ? overrides.archiveViewMode
+          : 'card',
+      archiveCardStyle:
+        overrides?.archiveCardStyle && VALID_ARCHIVE_CARD_STYLES.has(overrides.archiveCardStyle)
+          ? overrides.archiveCardStyle
+          : 'gallery',
+      archiveSortBy:
+        overrides?.archiveSortBy && VALID_ARCHIVE_SORT_BY.has(overrides.archiveSortBy)
+          ? overrides.archiveSortBy
+          : 'lastRead',
+      archiveSortOrder:
+        overrides?.archiveSortOrder && VALID_SORT_DIRECTIONS.has(overrides.archiveSortOrder)
+          ? overrides.archiveSortOrder
+          : 'desc',
+      highlightViewMode: overrides?.highlightViewMode === 'list' ? 'list' : 'card',
+      highlightSortBy:
+        overrides?.highlightSortBy && VALID_HIGHLIGHT_SORT_BY.has(overrides.highlightSortBy)
+          ? overrides.highlightSortBy
+          : 'updated',
+      highlightSortOrder:
+        overrides?.highlightSortOrder && VALID_SORT_DIRECTIONS.has(overrides.highlightSortOrder)
+          ? overrides.highlightSortOrder
+          : 'desc',
+      showCardTimestamp: Boolean(overrides?.showCardTimestamp),
       homeWidgets: normalizeHomeWidgets(overrides?.homeWidgets),
       synapseConvertBehavior: normalizeSynapseConvertBehavior(overrides?.synapseConvertBehavior),
       miniDockChatCorner: normalizeMiniDockChatCorner(overrides?.miniDockChatCorner),
@@ -499,6 +558,7 @@ export class ReadingSpaceConfigManager {
       absStandalone === resolve(getLegacyStandaloneSpacePath())
     return new ReadingSpaceVaultStore(absStandalone, {
       allowStandaloneSeed: isDefaultSpace,
+      requireExistingRoot: !isDefaultSpace && this.existingLibraryOnly,
     })
   }
 
@@ -521,6 +581,31 @@ export class ReadingSpaceConfigManager {
       hiddenNavTabs: normalizeHiddenNavTabs(this.config.hiddenNavTabs),
       toolbarHiddenItems: normalizeToolbarHiddenItems(this.config.toolbarHiddenItems),
       defaultMindCardStyle: normalizeMindCardStyle(this.config.defaultMindCardStyle),
+      archiveViewMode:
+        this.config.archiveViewMode && VALID_ARCHIVE_VIEW_MODES.has(this.config.archiveViewMode)
+          ? this.config.archiveViewMode
+          : 'card',
+      archiveCardStyle:
+        this.config.archiveCardStyle && VALID_ARCHIVE_CARD_STYLES.has(this.config.archiveCardStyle)
+          ? this.config.archiveCardStyle
+          : 'gallery',
+      archiveSortBy:
+        this.config.archiveSortBy && VALID_ARCHIVE_SORT_BY.has(this.config.archiveSortBy)
+          ? this.config.archiveSortBy
+          : 'lastRead',
+      archiveSortOrder:
+        this.config.archiveSortOrder && VALID_SORT_DIRECTIONS.has(this.config.archiveSortOrder)
+          ? this.config.archiveSortOrder
+          : 'desc',
+      highlightSortBy:
+        this.config.highlightSortBy && VALID_HIGHLIGHT_SORT_BY.has(this.config.highlightSortBy)
+          ? this.config.highlightSortBy
+          : 'updated',
+      highlightSortOrder:
+        this.config.highlightSortOrder && VALID_SORT_DIRECTIONS.has(this.config.highlightSortOrder)
+          ? this.config.highlightSortOrder
+          : 'desc',
+      showCardTimestamp: Boolean(this.config.showCardTimestamp),
       homeWidgets: normalizeHomeWidgets(this.config.homeWidgets),
       synapseConvertBehavior: normalizeSynapseConvertBehavior(this.config.synapseConvertBehavior),
       miniDockChatCorner: normalizeMiniDockChatCorner(this.config.miniDockChatCorner),
@@ -567,7 +652,16 @@ export class ReadingSpaceConfigManager {
       return this.activeStore
     }
     const absStandalone = resolve(this.config.standaloneLibraryPath)
-    return new ReadingSpaceVaultStore(absStandalone, { allowStandaloneSeed: false })
+    return new ReadingSpaceVaultStore(absStandalone, { allowStandaloneSeed: false, requireExistingRoot: this.existingLibraryOnly })
+  }
+
+  getStandaloneLibraryError(): string | undefined {
+    try {
+      this.getStandaloneStore().getLibraryPath()
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+    return undefined
   }
 
   /**
@@ -621,6 +715,7 @@ export class ReadingSpaceConfigManager {
       try {
         const saved = JSON.parse(await readFile(this.configFilePath, 'utf8')) as Partial<ReadingSpacePluginConfig>
         this.applyPatchInMemory(saved)
+        this.existingLibraryOnly = Boolean(saved.standaloneLibraryPath?.trim())
       } catch {
         // Keep clean defaults on malformed JSON
       }
@@ -632,7 +727,7 @@ export class ReadingSpaceConfigManager {
     }
 
     this.activeStore = this.buildActiveStore()
-    await this.activeStore.initialize()
+    if (!this.isStandaloneMode() || !this.getStandaloneLibraryError()) await this.activeStore.initialize()
     return this.getConfig()
   }
 
@@ -653,6 +748,14 @@ export class ReadingSpaceConfigManager {
     toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
     selectionToolbarRows?: ReadingSpacePluginConfig['selectionToolbarRows']
     defaultMindCardStyle?: MindCardStyle
+    archiveViewMode?: ArchiveViewMode
+    archiveCardStyle?: ArchiveCardStyle
+    archiveSortBy?: ArchiveSortBy
+    archiveSortOrder?: SortDirection
+    highlightSortBy?: HighlightSortBy
+    highlightViewMode?: ArchiveViewMode
+    highlightSortOrder?: SortDirection
+    showCardTimestamp?: boolean
     homeWidgets?: HomeWidgetLayoutItem[]
     synapseConvertBehavior?: SynapseConvertBehavior
     miniDockChatCorner?: MiniDockChatCorner
@@ -672,14 +775,28 @@ export class ReadingSpaceConfigManager {
     integrations?: Partial<IntegrationsConfig>
   }): Promise<ReadingSpacePluginConfig> {
     const previousChatIntegration = this.config.chatIntegration
+    const previousPath = this.config.standaloneLibraryPath
+    const previousStore = this.activeStore
+    const previousProtection = this.existingLibraryOnly
+    const selectingLibrary = !!patch.standaloneLibraryPath?.trim()
     this.applyPatchInMemory(patch as Partial<ReadingSpacePluginConfig>)
     const appliedChatIntegration = this.config.chatIntegration
     try {
+      if (selectingLibrary) this.existingLibraryOnly = false
       this.activeStore = this.buildActiveStore()
       await this.activeStore.initialize()
+      if (selectingLibrary) {
+        this.existingLibraryOnly = true
+        this.activeStore = this.buildActiveStore()
+      }
       await this.persist()
     } catch (error) {
       if (this.config.chatIntegration === appliedChatIntegration) this.config.chatIntegration = previousChatIntegration
+      if (selectingLibrary) {
+        this.config.standaloneLibraryPath = previousPath
+        this.activeStore = previousStore
+        this.existingLibraryOnly = previousProtection
+      }
       throw error
     }
     return this.getConfig()
@@ -727,6 +844,30 @@ export class ReadingSpaceConfigManager {
     }
     if (patch.defaultMindCardStyle !== undefined) {
       this.config.defaultMindCardStyle = normalizeMindCardStyle(patch.defaultMindCardStyle)
+    }
+    if (patch.archiveViewMode !== undefined && VALID_ARCHIVE_VIEW_MODES.has(patch.archiveViewMode)) {
+      this.config.archiveViewMode = patch.archiveViewMode
+    }
+    if (patch.archiveCardStyle !== undefined && VALID_ARCHIVE_CARD_STYLES.has(patch.archiveCardStyle)) {
+      this.config.archiveCardStyle = patch.archiveCardStyle
+    }
+    if (patch.archiveSortBy !== undefined && VALID_ARCHIVE_SORT_BY.has(patch.archiveSortBy)) {
+      this.config.archiveSortBy = patch.archiveSortBy
+    }
+    if (patch.archiveSortOrder !== undefined && VALID_SORT_DIRECTIONS.has(patch.archiveSortOrder)) {
+      this.config.archiveSortOrder = patch.archiveSortOrder
+    }
+    if (patch.highlightSortBy !== undefined && VALID_HIGHLIGHT_SORT_BY.has(patch.highlightSortBy)) {
+      this.config.highlightSortBy = patch.highlightSortBy
+    }
+    if (patch.highlightViewMode === 'card' || patch.highlightViewMode === 'list') {
+      this.config.highlightViewMode = patch.highlightViewMode
+    }
+    if (patch.highlightSortOrder !== undefined && VALID_SORT_DIRECTIONS.has(patch.highlightSortOrder)) {
+      this.config.highlightSortOrder = patch.highlightSortOrder
+    }
+    if (typeof patch.showCardTimestamp === 'boolean') {
+      this.config.showCardTimestamp = patch.showCardTimestamp
     }
     if (patch.homeWidgets !== undefined) {
       this.config.homeWidgets = normalizeHomeWidgets(patch.homeWidgets)

@@ -40,9 +40,14 @@ export type ChatAction =
   | {
       id: string
       kind: 'collect_excerpts'
-      excerpts: Array<{ id: string; quote: string; source: string }>
+      excerpts: Array<{
+        id: string
+        quote: string
+        source: string
+        origin?: { target: string; quote: string; pageNumber?: number }
+      }>
       matchedCount?: number
-      result?: { selectedIds: string[]; count: number }
+      result?: { selectedIds: string[]; count: number; mindMap?: { id: string; title: string } }
     }
   | {
       id: string
@@ -57,7 +62,7 @@ export type ChatAction =
 
 export type ChatActionSubmission =
   | { kind: 'import_pdf'; fileIndex: number; title: string; tags: string[] }
-  | { kind: 'collect_excerpts'; selectedIds: string[] }
+  | { kind: 'collect_excerpts'; selectedIds: string[]; target?: 'synapse' | 'mindmap' }
   | { kind: 'reading_reminder'; archiveId: string; title: string; dueAt: number; recurrence: TodoRecurrenceRule }
 
 export function isChatActionId(value: unknown): value is string {

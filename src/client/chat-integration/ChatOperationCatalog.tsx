@@ -86,7 +86,7 @@ export function openChatOperationLink(
       uiStore.openVisualChartsSidebar({ subTab: 'session' })
       return
     case 'visual-charts':
-      uiStore.navigateToVisualCharts({ subTab: link.subTab })
+      uiStore.navigateToVisualCharts({ subTab: link.subTab, openImporter: link.openImporter })
       break
     case 'settings':
       uiStore.navigateToSettings(link.tab, { focusSection: link.focus })

@@ -32,6 +32,12 @@ export type MiniDockPanelId = 'reader' | 'mind' | 'query' | 'synapse' | 'audio'
 
 export type ArchiveItemType = 'markdown' | 'article' | 'book' | 'pdf' | 'epub'
 export type ReadingStatus = 'unread' | 'reading' | 'finished'
+export type ArchiveViewMode = 'card' | 'list'
+export type ArchiveCardStyle = 'gallery' | 'classic'
+export type SortDirection = 'asc' | 'desc'
+export type ArchiveSortBy = 'lastRead' | 'createdAt' | 'progress' | 'noteCount' | 'readingTime' | 'title'
+export type HighlightSortBy = 'bookOrder' | 'updated' | 'created' | 'commentCount'
+export type WeReadRemoteDeletePolicy = 'ask' | 'tag' | 'delete'
 
 export type AnnotationStyle = 'highlight' | 'underline' | 'wavy'
 export type BuiltinHighlightColor = 'yellow' | 'green' | 'blue' | 'purple' | 'red'
@@ -93,11 +99,14 @@ export interface ArchiveItem {
   createdAt: number
   updatedAt: number
   lastReadAt?: number
+  /** True when user manually changed readingStatus locally so WeRead sync preserves it while recording remote status */
+  localStatusOverride?: boolean
   wereadMeta?: WeReadArchiveMetadata
 }
 
 export interface WeReadArchiveMetadata {
   bookId: string
+  accountVid?: string
   kind: 'book' | 'article'
   category?: string
   progress?: number
@@ -111,9 +120,25 @@ export interface WeReadArchiveMetadata {
   readerUrl?: string
   chapterCount?: number
   bookmarkCount?: number
+  doodleCount?: number
+  doodleChecked?: boolean
   thoughtCount?: number
   watermark?: string
+  /** Tombstone list of synced highlight IDs deleted locally by the user so incremental sync never resurrects them */
+  dismissedHighlightIds?: string[]
+  /** Schema version marker once legacy out-of-order WeRead chapters & positions have been normalized */
+  orderNormalizedVersion?: number
 }
+
+export interface ArchiveNoteMetrics {
+  totalCards: number
+  highlightCards: number
+  doodleCards: number
+  commentCount: number
+  latestCardAt: number
+}
+
+export type HighlightFeatureFilter = 'doodle' | 'withComment' | 'noComment' | 'remoteDeleted'
 
 export interface OptimizedComment {
   id: string
@@ -122,6 +147,12 @@ export interface OptimizedComment {
   timestamp: string
   created: number
   updated: number
+  /** Stable remote WeRead comment ID when synced from WeRead personal thoughts */
+  wereadSourceId?: string
+  /** True when user edited a synced WeRead thought locally (protected from sync/full overwrite) */
+  localEdited?: boolean
+  /** Preserved original WeRead thought text before local edit, shown on demand for comparison or 1-click restore */
+  wereadOriginalContent?: string
 }
 
 // ── Cross-Format Precision Anchor Metadata (Compatible with Obsidian ReadingSpace shards) ──
@@ -155,6 +186,7 @@ export interface HighlightAnchorMeta {
   messageId?: string
   role?: 'user' | 'assistant' | 'reasoning'
   wereadStyle?: { color: HighlightColor; style: AnnotationStyle }
+  wereadLocalStyleOverride?: { color?: boolean; style?: boolean }
 
   // EPUB DOM Range fields (matching Obsidian `epub-highlight-manager.ts`)
   id?: string
@@ -178,6 +210,23 @@ export interface HighlightAnchorMeta {
   normRects?: PdfNormalizedRect[]
   /** Optional base64 PNG snapshot when user crops a formula/diagram/scanned region on PDF */
   cropImageDataUrl?: string
+  /** Relative path inside `.reading-space/weread-assets/...` for synced WeRead Pencil/Doodle page snapshot */
+  imageAssetPath?: string
+  imageWidth?: number
+  imageHeight?: number
+  /** Source WeRead doodle snapshot URL used to detect remote doodle edits idempotently */
+  wereadDoodleUrl?: string
+  /** WeRead character range string (e.g. `"3537-3551"`) for in-chapter position ordering */
+  wereadRange?: string
+  /** WeRead chapter index/uid for book-order sorting */
+  chapterIdx?: number
+  /** Remote creation/update timestamps (epoch ms) from WeRead */
+  remoteCreatedAt?: number
+  remoteUpdatedAt?: number
+  /** Epoch ms when remote deletion was detected while retaining the local card with `#远端已删` */
+  wereadRemoteDeletedAt?: number
+  /** Tombstone list of `wr-cmt:*` comment IDs deleted locally on this card */
+  dismissedWeReadCommentIds?: string[]
   range?: {
     startPage?: number
     endPage?: number
@@ -429,6 +478,7 @@ export interface WeReadRemoteBookItem {
   reviewCount: number
   bookmarkCount: number
   readUpdateTime?: number
+  lastReadAt?: number
   finishReading?: boolean
   progress?: number
   readingSeconds?: number
@@ -444,18 +494,52 @@ export interface WeReadRemoteBookPreview {
   chapterCount: number
   bookmarkCount: number
   reviewCount: number
+  doodleCount?: number
   metadata?: WeReadArchiveMetadata
   bookReviews?: Array<{ text: string; stars?: number }>
   readingSecondsByDay?: Record<string, number>
+  /** False when a shelf-only preview did not read the remote notes. */
+  notesComplete?: boolean
   entries: Array<
     WeReadParsedEntry & {
       bookmarkId?: string
       reviewId?: string
       chapterUid?: number
+      chapterIdx?: number
+      wereadRange?: string
+      remoteCreatedAt?: number
+      remoteUpdatedAt?: number
+      thoughts?: Array<{
+        reviewId: string
+        content: string
+        createdAt?: number
+        updatedAt?: number
+      }>
       color?: HighlightColor
       style?: AnnotationStyle
+      pencilImageUrl?: string
+      pencilImageWidth?: number
+      pencilImageHeight?: number
     }
   >
+}
+
+export interface WeReadPendingRemoteDeleteGroup {
+  archiveId: string
+  bookId: string
+  bookTitle: string
+  highlightIds: string[]
+  protectedHighlightIds: string[]
+  detectedAt: number
+}
+
+export interface WeReadRateGuardWarning {
+  triggered: boolean
+  reason: string
+  recentManualCount10m: number
+  lastManualSyncAt?: number
+  lastFullSyncAt?: number
+  targetBookCount?: number
 }
 
 export interface WeReadSyncBatchResult {
@@ -465,6 +549,7 @@ export interface WeReadSyncBatchResult {
   totalBooks: number
   totalHighlights: number
   totalThoughts: number
+  pendingRemoteDeletes?: WeReadPendingRemoteDeleteGroup[]
 }
 
 export type WeReadSyncMode = 'incremental' | 'full'
@@ -472,23 +557,29 @@ export type WeReadSyncMode = 'incremental' | 'full'
 export interface WeReadSyncJob {
   id: string
   mode: WeReadSyncMode
-  state: 'running' | 'completed' | 'failed' | 'paused' | 'interrupted'
+  state: 'running' | 'stopping' | 'stopped' | 'completed' | 'failed' | 'paused' | 'interrupted'
+  canResume?: boolean
   total?: number
   processed: number
   skipped: number
   updated: number
   highlights: number
+  pendingRemoteDeleteCount?: number
+  taggedRemoteDeleted?: number
+  removedRemoteDeleted?: number
   failures: WeReadSyncBatchResult['failures']
   updatedBooks: Array<{ bookId: string; progress?: number }>
   currentTitle?: string
   message?: string
   startedAt: number
   updatedAt: number
+  finishedAt?: number
 }
 
 export interface WeReadSyncJobStatus {
   busy: boolean
   job?: WeReadSyncJob
+  attachedExisting?: boolean
 }
 
 export type WeReadSyncSchedule = 'off' | 'startup' | '6h' | '12h' | 'daily'
@@ -497,6 +588,7 @@ export interface WeReadSyncOptions {
   schedule: WeReadSyncSchedule
   includeShelf: boolean
   includeDailyReading: boolean
+  remoteDeletePolicy?: WeReadRemoteDeletePolicy
 }
 
 export interface WeReadSyncStatus extends WeReadSyncOptions {
@@ -504,8 +596,14 @@ export interface WeReadSyncStatus extends WeReadSyncOptions {
   lastSyncedAt?: number
   nextRunAt?: number
   pauseReason?: string
+  retryAfterAt?: number
   canRecheckAuthorization?: boolean
+  hasSavedCredentials?: boolean
   dailyReadingAvailable?: boolean
+  recentManualCount10m?: number
+  lastManualSyncAt?: number
+  lastFullSyncAt?: number
+  pendingRemoteDeletes?: WeReadPendingRemoteDeleteGroup[]
 }
 
 export interface WeReadParsedEntry {
@@ -528,7 +626,12 @@ export interface WeReadImportResult {
   archive: ArchiveItem
   importedHighlights: number
   thoughtCount: number
+  doodleCount?: number
   chapterCount: number
+  remoteDeletedIds?: string[]
+  protectedRemoteDeletedIds?: string[]
+  taggedRemoteDeletedCount?: number
+  removedRemoteDeletedCount?: number
 }
 
 export interface MindGroupFrame {
@@ -585,6 +688,8 @@ export interface MindMapDoc {
 }
 
 export type VisualChartKind = 'diagram' | 'comparison' | 'process' | 'chart' | 'summary' | 'interactive'
+export type VisualChartSourceKind = 'chat_reply' | 'manual_import'
+export type VisualChartSubTab = 'session' | 'history' | 'saved'
 
 export interface VisualChartDoc {
   id: string
@@ -593,6 +698,9 @@ export interface VisualChartDoc {
   kind: VisualChartKind
   widgetCode: string
   tags: string[]
+  /** True when explicitly bookmarked into Saved Library (`true` by default for legacy files & manual imports; `false` for auto-archived chat history). */
+  starred?: boolean
+  sourceKind?: VisualChartSourceKind
   sessionId?: string
   turn?: number
   linkedArchiveId?: string
@@ -688,6 +796,11 @@ export interface BackupImportResult {
 }
 
 // ── Neural Speech & Multi-Cloud TTS Configuration (`smart-audio` + Azure Official Edge Voices) ──
+
+export interface ReadingSpaceStatusNotice {
+  kind: 'flashcards' | 'weread' | 'restore'
+  message: string
+}
 
 export type TtsProviderKind = 'edge' | 'https' | 'browser'
 export type TtsCloudPresetId = 'azure' | 'openai' | 'dashscope' | 'siliconflow' | 'custom'
@@ -829,6 +942,21 @@ export interface ReadingSpacePluginConfig {
   toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
   /** Default visual card style for MindMap nodes. */
   defaultMindCardStyle?: MindCardStyle
+  /** Preferred view mode in Archive Space (`'card'` | `'list'`, `'card'` by default). */
+  archiveViewMode?: ArchiveViewMode
+  /** Preferred card layout in Archive Space (`'gallery'` | `'classic'`, `'gallery'` by default). */
+  archiveCardStyle?: ArchiveCardStyle
+  /** Default sort field in Archive Space (`'lastRead'` by default). */
+  archiveSortBy?: ArchiveSortBy
+  /** Default sort direction in Archive Space (`'desc'` by default). */
+  archiveSortOrder?: SortDirection
+  /** Default sort field in Highlight Cards Space when viewing all books (`'updated'` by default). */
+  highlightSortBy?: HighlightSortBy
+  highlightViewMode?: ArchiveViewMode
+  /** Default sort direction in Highlight Cards Space (`'desc'` by default). */
+  highlightSortOrder?: SortDirection
+  /** Whether to show timestamps directly on highlight/archive card faces (`false` by default). */
+  showCardTimestamp?: boolean
   /** Customizable iPhone-style Home Overview widget layout (order, visibility, S/M/L size). */
   homeWidgets?: HomeWidgetLayoutItem[]
   /** Default action when converting a Synapse staging item into a QuickNote/Todo (`'ask'` | `'move'` | `'keep'`). */

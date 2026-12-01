@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { CHAT_SHORTCUT_SOURCE, isChatOperationMenuRequest, matchChatAlias } from './core/chat-shortcuts.ts'
+import { buildReadingSpaceIntentPrompt, CHAT_SHORTCUT_SOURCE, isChatOperationMenuRequest, matchChatAlias } from './core/chat-shortcuts.ts'
 import type { ReadingSpacePluginConfig } from './core/types.ts'
 import { buildVisualReplySystemPrompt } from './core/visual-widget.ts'
 import { ReadingSpaceChatActions, type ChatAttachmentReader, type ChatSessionQuery } from './host/chat-actions.ts'
@@ -132,9 +132,7 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     } else if (!toolsEnabled) {
       hint = '用户使用了 ReadingSpace 对话简写，当前已关闭 AI 调用 ReadingSpace 工具。请提示用户可手动操作，勿用其他工具绕过此设置。'
     } else {
-      hint = panelsEnabled
-        ? '用户使用了 ReadingSpace 对话简写，请用 ReadingSpace 工具处理简写后的请求。查手册或提示词用 rs_help；打开 PDF 导入、摘录选择或阅读提醒面板用 rs_prepare_action，交由用户在面板确认。'
-        : '用户使用了 ReadingSpace 对话简写，当前已关闭回答内操作面板。查询可用 ReadingSpace 工具后给文字结果；需要面板确认的操作请指引用户前往工作台。'
+      hint = '用户使用了 ReadingSpace 对话简写。\n' + buildReadingSpaceIntentPrompt(toolsEnabled, panelsEnabled)
     }
     const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
     const context = createUserMessage({
@@ -203,6 +201,15 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
   ctx.inject(['systemPrompt'], (spCtx) => {
     const sp = spCtx.systemPrompt ?? (spCtx.get?.('systemPrompt') as HostCordisContext['systemPrompt'])
     if (!sp || typeof sp.section !== 'function') return
+    spCtx.effect(() => sp.section({
+      name: 'dsh-readingspace:intent',
+      order: 675,
+      interpolate: false,
+      text: () => {
+        const { toolsEnabled, panelsEnabled } = configMgr.getChatIntegration()
+        return buildReadingSpaceIntentPrompt(toolsEnabled, panelsEnabled)
+      },
+    }), 'dsh-readingspace: intent routing')
     spCtx.effect(
       () =>
         sp.section({
@@ -254,6 +261,7 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
       return () => {
         disposed = true
         stop?.()
+        return wereadSync.shutdown()
       }
     }, 'dsh-readingspace: scheduled WeRead sync')
 

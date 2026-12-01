@@ -5,6 +5,10 @@ export const MAX_VISUAL_WIDGET_BYTES = 160_000
 export const MAX_VISUAL_WIDGET_TITLE = 80
 export const MAX_VISUAL_WIDGET_SUMMARY = 280
 
+export function visualWidgetContentPolicy(nonce?: string): string {
+  return `default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}`
+}
+
 export const VISUAL_CHART_KINDS: readonly VisualChartKind[] = [
   'diagram',
   'comparison',
@@ -73,8 +77,8 @@ function sanitizeStyleCss(css: string): string {
 }
 
 /**
- * Deterministic cross-platform whitelist sanitizer for AI-generated SVG & HTML/CSS widgets.
- * Strips scripts, event handlers, external trackers, and unsafe URIs while preserving:
+ * Normalize SVG and HTML/CSS before storage. The browser previews enforce a sandbox and CSP.
+ * Removes common active markup while preserving:
  * - Inline SVG (`<svg viewBox="...">`, shapes, gradients, `<defs>`, `<marker>`, `<text>`)
  * - Semantic HTML cards, comparison grids, `<details>/<summary>` accordions
  * - Pure CSS `<input type="radio|checkbox">` + `<label>` multi-tab interactive layouts
@@ -127,22 +131,32 @@ export function sanitizeVisualWidgetHtml(raw: string): string {
 
 export function extractStandaloneSvgFromWidget(widgetCode: string, title = 'ReadingSpace Visual Chart'): string {
   const sanitized = sanitizeVisualWidgetHtml(widgetCode)
-  const svgMatch = /<svg\b[\s\S]*?<\/svg>/i.exec(sanitized)
+  const svgMatch = /^<svg\b[\s\S]*<\/svg>$/i.exec(sanitized)
   if (svgMatch) {
     let svg = svgMatch[0]
     if (!/\bxmlns=/.test(svg)) {
       svg = svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
     }
-    return svg
+    const start = svg.match(/^<svg\b[^>]*>/i)?.[0] ?? ''
+    const box = start.match(/\bviewBox\s*=\s*["']([^"']+)["']/i)?.[1].trim().split(/[\s,]+/).map(Number)
+    const dimensions = (name: string) => Number(start.match(new RegExp(`\\b${name}\\s*=\\s*["']([0-9.]+)(?:px)?["']`, 'i'))?.[1])
+    const width = (box?.length === 4 ? box[2] : dimensions('width')) || 800
+    const height = (box?.length === 4 ? box[3] : dimensions('height')) || 450
+    const safeWidth = Number.isFinite(width) && width > 0 ? width : 800
+    const safeHeight = Number.isFinite(height) && height > 0 ? height : 450
+    // Load the supplied SVG in SVG image mode, including when the exported file is opened directly.
+    const data = encodeURIComponent(new TextDecoder().decode(new TextEncoder().encode(svg)))
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${safeWidth}" height="${safeHeight}" viewBox="0 0 ${safeWidth} ${safeHeight}"><image width="${safeWidth}" height="${safeHeight}" href="data:image/svg+xml,${data}"/></svg>`
   }
   const escapedTitle = title
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-  return [
+  const content = [
     '<!doctype html>',
     '<html lang="zh-CN"><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="${visualWidgetContentPolicy()}">`,
     `<title>${escapedTitle}</title>`,
     '<style>',
     ':root{--font-sans:-apple-system,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;--font-mono:"SF Mono",Consolas,monospace;--color-background-primary:#ffffff;--color-background-secondary:#f7f7f5;--color-text-primary:#1c1917;--color-text-secondary:#57534e;--color-text-tertiary:#78716c;--color-text-info:#2563eb;--color-border-tertiary:rgba(120,113,108,0.24);}@media(prefers-color-scheme:dark){:root{--color-background-primary:#18181b;--color-background-secondary:#232329;--color-text-primary:#f4f4f5;--color-text-secondary:#a1a1aa;--color-text-tertiary:#71717a;--color-text-info:#60a5fa;--color-border-tertiary:rgba(255,255,255,0.16);}}body{margin:24px;font-family:var(--font-sans);background:var(--color-background-primary);color:var(--color-text-primary);}',
@@ -150,6 +164,8 @@ export function extractStandaloneSvgFromWidget(widgetCode: string, title = 'Read
     sanitized,
     '</body></html>',
   ].join('\n')
+  const srcDoc = content.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapedTitle}</title></head><body style="margin:0"><iframe title="${escapedTitle}" sandbox srcdoc="${srcDoc}" style="display:block;width:100%;height:100vh;border:0"></iframe></body></html>`
 }
 
 export function isValidVisualReplyPayload(value: unknown): value is VisualReplyTurnPayload {

@@ -3,8 +3,12 @@ import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } 
 import type {
   AiPromptsConfig,
   AnnotationStyle,
+  ArchiveCardStyle,
   ArchiveItem,
   ArchiveItemType,
+  ArchiveNoteMetrics,
+  ArchiveSortBy,
+  ArchiveViewMode,
   BackupImportResult,
   BackupRestoreMode,
   BridgeRuntimeStatus,
@@ -20,7 +24,9 @@ import type {
   HeatmapPaletteId,
   HighlightAnchorMeta,
   HighlightColor,
+  HighlightFeatureFilter,
   HighlightPaletteItem,
+  HighlightSortBy,
   HighlightSourceKind,
   HomeWidgetId,
   HomeWidgetLayoutItem,
@@ -46,11 +52,13 @@ import type {
   QuickQueryTemplate,
   ReadingActivityDay,
   ReadingSpaceOverview,
+  ReadingSpaceStatusNotice,
   ReadingSpacePluginConfig,
   ReadingStatus,
   RsColorMode,
   RsSkinId,
   RsThemeId,
+  SortDirection,
   SpaceId,
   SynapseConvertBehavior,
   SynapsePromptItem,
@@ -61,11 +69,13 @@ import type {
   TtsEngineConfig,
   VisualChartDoc,
   VisualChartKind,
+  VisualChartSourceKind,
   VocabMasteryLevel,
   WeReadAuthSessionInfo,
   WeReadImportPreview,
   WeReadImportResult,
   WeReadQrLoginState,
+  WeReadRateGuardWarning,
   WeReadRemoteBookItem,
   WeReadRemoteBookPreview,
   WeReadSyncJob,
@@ -225,14 +235,20 @@ export function normalizeClientNavTabOrder(raw: unknown): SpaceId[] {
   const out: SpaceId[] = []
   if (Array.isArray(raw)) {
     for (const item of raw) {
-      if (typeof item === 'string' && CLIENT_VALID_SPACES.has(item as SpaceId) && !out.includes(item as SpaceId)) {
+      if (
+        typeof item === 'string' &&
+        item !== 'settings' &&
+        CLIENT_VALID_SPACES.has(item as SpaceId) &&
+        !out.includes(item as SpaceId)
+      ) {
         out.push(item as SpaceId)
       }
     }
   }
   for (const s of CLIENT_DEFAULT_NAV_TAB_ORDER) {
-    if (!out.includes(s)) out.push(s)
+    if (s !== 'settings' && !out.includes(s)) out.push(s)
   }
+  out.push('settings')
   return out
 }
 
@@ -530,6 +546,26 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
       r.defaultMindCardStyle === 'compact'
         ? r.defaultMindCardStyle
         : 'classic',
+    archiveViewMode: r.archiveViewMode === 'list' ? 'list' : 'card',
+    archiveCardStyle: r.archiveCardStyle === 'classic' ? 'classic' : 'gallery',
+    archiveSortBy:
+      r.archiveSortBy === 'createdAt' ||
+      r.archiveSortBy === 'progress' ||
+      r.archiveSortBy === 'noteCount' ||
+      r.archiveSortBy === 'readingTime' ||
+      r.archiveSortBy === 'title'
+        ? r.archiveSortBy
+        : 'lastRead',
+    archiveSortOrder: r.archiveSortOrder === 'asc' ? 'asc' : 'desc',
+    highlightViewMode: r.highlightViewMode === 'list' ? 'list' : 'card',
+    highlightSortBy:
+      r.highlightSortBy === 'bookOrder' ||
+      r.highlightSortBy === 'created' ||
+      r.highlightSortBy === 'commentCount'
+        ? r.highlightSortBy
+        : 'updated',
+    highlightSortOrder: r.highlightSortOrder === 'asc' ? 'asc' : 'desc',
+    showCardTimestamp: Boolean(r.showCardTimestamp),
     homeWidgets: normalizeClientHomeWidgets(r.homeWidgets),
     synapseConvertBehavior:
       r.synapseConvertBehavior === 'move' || r.synapseConvertBehavior === 'keep' ? r.synapseConvertBehavior : 'ask',
@@ -817,16 +853,25 @@ export async function fetchSynthesizedTtsBlob(
 
 export const rsApi = {
   chatShortcuts: async (signal?: AbortSignal) => {
-    const value = await callReadingSpaceApi<{ chatAliases?: unknown; chatPrompts?: unknown; chatIntegration?: unknown }>('config.chatShortcuts', {}, signal)
+    const value = await callReadingSpaceApi<{
+      chatAliases?: unknown
+      chatPrompts?: unknown
+      chatIntegration?: unknown
+      dismissedVisualWidgetIds?: unknown
+    }>('config.chatShortcuts', {}, signal)
     return {
       chatAliases: normalizeChatAliases(value.chatAliases),
       chatPrompts: normalizeChatPrompts(value.chatPrompts),
       chatIntegration: normalizeChatIntegration(value.chatIntegration),
+      dismissedVisualWidgetIds: Array.isArray(value.dismissedVisualWidgetIds)
+        ? value.dismissedVisualWidgetIds.map(String)
+        : [],
     }
   },
   overview: async (signal?: AbortSignal) => {
     const raw = await callReadingSpaceApi<{
-      overview: ReadingSpaceOverview
+      overview: ReadingSpaceOverview | null
+      libraryError?: string
       config?: Partial<ReadingSpacePluginConfig>
       dshQueryReady?: boolean
       dshModels?: {
@@ -841,6 +886,7 @@ export const rsApi = {
     }>('overview', {}, signal)
     return {
       overview: raw.overview,
+      libraryError: raw.libraryError,
       config: normalizePluginConfig(raw.config),
       dshQueryReady: Boolean(raw.dshQueryReady),
       dshModels: {
@@ -861,14 +907,14 @@ export const rsApi = {
     }
   },
 
-  listArchives: async (params?: { status?: ReadingStatus | 'all'; itemType?: ArchiveItemType | 'all'; query?: string }, signal?: AbortSignal) => {
-    const res = await callReadingSpaceApi<{ archives?: ArchiveItem[] }>('archives.list', params ?? {}, signal)
+  listArchives: async (params?: { status?: ReadingStatus | 'all'; itemType?: ArchiveItemType | 'all'; query?: string; includeNoteMetrics?: boolean }, signal?: AbortSignal) => {
+    const res = await callReadingSpaceApi<{ archives?: ArchiveItem[]; noteMetrics?: Record<string, ArchiveNoteMetrics> }>('archives.list', params ?? {}, signal)
     const archives = (Array.isArray(res?.archives) ? res.archives : []).map((a) => ({
       ...a,
       itemType: inferItemTypeFromPath(a.notePath, a.itemType),
       tags: Array.isArray(a.tags) ? a.tags : [],
     }))
-    return { archives }
+    return { archives, noteMetrics: res.noteMetrics ?? {} }
   },
 
   createArchive: (params: {
@@ -923,6 +969,8 @@ export const rsApi = {
       readingStatus?: ReadingStatus
       addMinutes?: number
       lastLocation?: ArchiveItem['lastLocation']
+      readingOpened?: boolean
+      restoreRemoteStatus?: boolean
     },
   ) => callReadingSpaceApi<{ archive: ArchiveItem | null }>('archives.progress', { archiveId, ...patch }),
 
@@ -1050,6 +1098,11 @@ export const rsApi = {
     color?: HighlightColor | 'all'
     sourceKind?: HighlightSourceKind | 'all'
     tag?: string
+    feature?: HighlightFeatureFilter
+    createdAfter?: number
+    createdBefore?: number
+    sortBy?: HighlightSortBy
+    sortOrder?: SortDirection
     limit?: number
   }) => {
     const res = await callReadingSpaceApi<{ highlights?: OptimizedHighlight[] }>('highlights.list', params ?? {})
@@ -1067,6 +1120,7 @@ export const rsApi = {
     removeTags?: string[]
     color?: HighlightColor
     style?: AnnotationStyle
+    restoreWeReadStyle?: boolean
   }) =>
     callReadingSpaceApi<{
       updatedCount: number
@@ -1110,6 +1164,12 @@ export const rsApi = {
       comment,
     }),
 
+  restoreOriginalComment: (highlightId: string, commentId: string) =>
+    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.restoreOriginalComment', {
+      highlightId,
+      commentId,
+    }),
+
   deleteComment: (highlightId: string, commentId: string) =>
     callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.deleteComment', {
       highlightId,
@@ -1149,6 +1209,11 @@ export const rsApi = {
   wereadRecheckAuthorization: () =>
     callReadingSpaceApi<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }>('weread.recheckAuthorization'),
 
+  wereadVerifySession: (forceResume = false) =>
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }>('weread.verifySession', {
+      forceResume,
+    }),
+
   wereadUpdateSettings: (patch: Partial<WeReadSyncOptions>) =>
     callReadingSpaceApi<{ sync: WeReadSyncStatus }>('weread.settings', patch),
 
@@ -1162,10 +1227,13 @@ export const rsApi = {
     callReadingSpaceApi<{ session: WeReadAuthSessionInfo }>('weread.saveCookie', { cookie }),
 
   wereadLogout: () =>
-    callReadingSpaceApi<{ session: WeReadAuthSessionInfo }>('weread.logout'),
+    callReadingSpaceApi<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }>('weread.logout'),
 
-  wereadListNotebooks: () =>
-    callReadingSpaceApi<{ books: WeReadRemoteBookItem[] }>('weread.notebooks'),
+  wereadListNotebooks: (options?: { forceRefresh?: boolean; useCache?: boolean }) =>
+    callReadingSpaceApi<{ books: WeReadRemoteBookItem[] }>('weread.notebooks', {
+      forceRefresh: Boolean(options?.forceRefresh),
+      useCache: options?.useCache ?? !options?.forceRefresh,
+    }),
 
   wereadPreviewBook: (bookId: string, meta?: WeReadRemoteBookItem) =>
     callReadingSpaceApi<{ preview: WeReadRemoteBookPreview }>('weread.bookPreview', { bookId, meta }),
@@ -1173,10 +1241,57 @@ export const rsApi = {
   wereadGetSyncJob: (signal?: AbortSignal) =>
     callReadingSpaceApi<WeReadSyncJobStatus>('weread.syncJob', {}, signal),
 
-  wereadStartSync: (mode: WeReadSyncMode, tags: string[], bookIds?: string[]) =>
-    callReadingSpaceApi<{ job: WeReadSyncJob }>('weread.startSync', {
-      mode, tags, bookIds, confirmOverwrite: mode === 'full',
-    }, AbortSignal.timeout(10_000)),
+  nextStatusNotice: () => callReadingSpaceApi<{ notice?: ReadingSpaceStatusNotice }>('notices.next'),
+
+  claimDueReadingReminder: () => callReadingSpaceApi<{ reminder?: QuickNoteRecord }>('notices.dueReminder'),
+
+  wereadCancelSync: (jobId: string) =>
+    callReadingSpaceApi<WeReadSyncJobStatus>('weread.cancelSync', { jobId }, AbortSignal.timeout(5_000)),
+
+  wereadStartSync: (
+    mode: WeReadSyncMode,
+    tags: string[],
+    bookIds?: string[],
+    options?: {
+      restoreDismissed?: boolean
+      checkRateGuard?: boolean
+      forceBypassGuard?: boolean
+      targetBookCount?: number
+      preview?: boolean
+      resumeJobId?: string
+    },
+  ) =>
+    callReadingSpaceApi<Partial<WeReadSyncJobStatus> & { guardWarning?: WeReadRateGuardWarning }>(
+      'weread.startSync',
+      {
+        mode,
+        tags,
+        bookIds,
+        confirmOverwrite: mode === 'full',
+        restoreDismissed: Boolean(options?.restoreDismissed),
+        checkRateGuard: Boolean(options?.checkRateGuard),
+        forceBypassGuard: Boolean(options?.forceBypassGuard),
+        targetBookCount: options?.targetBookCount,
+        preview: options?.preview,
+        resumeJobId: options?.resumeJobId,
+      },
+      AbortSignal.timeout(10_000),
+    ),
+
+  wereadResolveRemoteDeletes: (
+    action: 'delete' | 'tag' | 'dismiss',
+    options?: { archiveId?: string; forceDeleteProtected?: boolean },
+  ) =>
+    callReadingSpaceApi<{
+      removedCount: number
+      taggedCount: number
+      sync: WeReadSyncStatus
+      overview: ReadingSpaceOverview
+    }>('weread.resolveRemoteDeletes', {
+      action,
+      archiveId: options?.archiveId,
+      forceDeleteProtected: Boolean(options?.forceDeleteProtected),
+    }),
 
   translateParagraphs: (paragraphs: string[], signal?: AbortSignal) =>
     callReadingSpaceApi<{ translations: string[]; model: string }>(
@@ -1214,8 +1329,8 @@ export const rsApi = {
     tags?: string[]
   }) => callReadingSpaceApi<{ clientNoteId: string; notePath: string }>('quicknotes.upsert', params),
 
-  toggleTodo: (clientNoteId: string) =>
-    callReadingSpaceApi<{ item: QuickNoteRecord | null }>('quicknotes.toggleTodo', { clientNoteId }),
+  toggleTodo: (clientNoteId: string, reminderDueAt?: number) =>
+    callReadingSpaceApi<{ item: QuickNoteRecord | null }>('quicknotes.toggleTodo', { clientNoteId, reminderDueAt }),
 
   deleteQuickNote: (clientNoteId: string) =>
     callReadingSpaceApi<{
@@ -1347,8 +1462,14 @@ export const rsApi = {
     ),
 
   listVisualCharts: async () => {
-    const res = await callReadingSpaceApi<{ visualCharts?: VisualChartDoc[] }>('visualCharts.list')
-    return { visualCharts: Array.isArray(res.visualCharts) ? res.visualCharts : [] }
+    const res = await callReadingSpaceApi<{
+      visualCharts?: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
+    }>('visualCharts.list')
+    return {
+      visualCharts: Array.isArray(res.visualCharts) ? res.visualCharts : [],
+      dismissedVisualWidgetIds: Array.isArray(res.dismissedVisualWidgetIds) ? res.dismissedVisualWidgetIds : [],
+    }
   },
 
   saveVisualChart: (params: {
@@ -1358,21 +1479,65 @@ export const rsApi = {
     kind?: VisualChartKind
     widgetCode: string
     tags?: string[]
+    starred?: boolean
+    sourceKind?: VisualChartSourceKind
     sessionId?: string
     turn?: number
     linkedArchiveId?: string
+    createdAt?: number
   }) =>
     callReadingSpaceApi<{
       chart: VisualChartDoc
       visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
       overview: ReadingSpaceOverview
     }>('visualCharts.save', params),
+
+  setVisualChartStarred: (
+    chartId: string,
+    starred: boolean,
+    widget?: {
+      title: string
+      summary?: string
+      kind?: VisualChartKind
+      widgetCode: string
+      tags?: string[]
+      sessionId?: string
+      turn?: number
+      createdAt?: number
+    },
+  ) =>
+    callReadingSpaceApi<{
+      chart: VisualChartDoc | null
+      visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
+      overview: ReadingSpaceOverview
+    }>('visualCharts.setStarred', { chartId, starred, widget }),
+
+  syncVisualChartHistoryBatch: (
+    items: Array<{
+      id: string
+      title: string
+      summary?: string
+      kind?: VisualChartKind
+      widgetCode: string
+      sessionId?: string
+      turn?: number
+      createdAt?: number
+    }>,
+  ) =>
+    callReadingSpaceApi<{
+      syncedCount: number
+      visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
+    }>('visualCharts.syncHistoryBatch', { items }),
 
   deleteVisualChart: (chartId: string) =>
     callReadingSpaceApi<{
       deleted: boolean
       removedId: string
       visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
       overview: ReadingSpaceOverview
     }>('visualCharts.delete', { chartId }),
 
@@ -1380,8 +1545,17 @@ export const rsApi = {
     callReadingSpaceApi<{
       removedCount: number
       visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
       overview: ReadingSpaceOverview
     }>('visualCharts.batchDelete', { ids }),
+
+  clearUnstarredVisualCharts: () =>
+    callReadingSpaceApi<{
+      removedCount: number
+      visualCharts: VisualChartDoc[]
+      dismissedVisualWidgetIds?: string[]
+      overview: ReadingSpaceOverview
+    }>('visualCharts.clearUnstarred', {}),
 
   globalSearch: (query: string, signal?: AbortSignal) =>
     callReadingSpaceApi<GlobalSearchResult>('search.global', { query }, signal),
@@ -1466,6 +1640,14 @@ export const rsApi = {
     toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
     selectionToolbarRows?: ReadingSpacePluginConfig['selectionToolbarRows']
     defaultMindCardStyle?: MindCardStyle
+    archiveViewMode?: ArchiveViewMode
+    archiveCardStyle?: ArchiveCardStyle
+    archiveSortBy?: ArchiveSortBy
+    archiveSortOrder?: 'asc' | 'desc'
+    highlightSortBy?: HighlightSortBy
+    highlightViewMode?: ArchiveViewMode
+    highlightSortOrder?: 'asc' | 'desc'
+    showCardTimestamp?: boolean
     homeWidgets?: HomeWidgetLayoutItem[]
     synapseConvertBehavior?: SynapseConvertBehavior
     miniDockChatCorner?: MiniDockChatCorner

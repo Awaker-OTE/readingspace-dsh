@@ -8,7 +8,7 @@ import type {
   OptimizedHighlight,
 } from '../../core/types.ts'
 import { rsApi } from '../api.ts'
-import { FloatingMiniDock, FloatingPomodoroMiniWindow } from '../FloatingMiniDock.tsx'
+import { FloatingMiniDock, FloatingPomodoroMiniWindow, ReadingSpaceNoticeBanner } from '../FloatingMiniDock.tsx'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { SelectionToolbar, type RectLike } from '../reader/SelectionToolbar.tsx'
 import {
@@ -1286,6 +1286,28 @@ export function GlobalChatCompanionHost({
 
   useEffect(() => {
     if (typeof document === 'undefined') return
+    let pendingSelection: ReturnType<typeof setTimeout> | undefined
+    const inToolbar = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-rs-selection-toolbar]'))
+    const dismiss = () => {
+      clearTimeout(pendingSelection)
+      setChatSelection(null)
+    }
+    const outside = (event: PointerEvent) => { if (!inToolbar(event.target)) dismiss() }
+    const onFocus = (event: FocusEvent) => {
+      if (!inToolbar(event.target) && event.target instanceof Element &&
+        event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) dismiss()
+    }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss() }
+    const onScroll = (event: Event) => {
+      if (inToolbar(event.target) || inToolbar(document.activeElement)) return
+      setChatSelection((previous) => (previous ? null : previous))
+    }
+    const onSelection = () => {
+      if (!inToolbar(document.activeElement) && window.getSelection()?.isCollapsed) {
+        setChatSelection((previous) => previous?.mode === 'create' ? null : previous)
+      }
+    }
     const onMouseUp = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null
       if (!target || target.closest(CHAT_EXCLUDED_SELECTOR)) {
@@ -1294,7 +1316,8 @@ export function GlobalChatCompanionHost({
       const clickX = ev.clientX
       const clickY = ev.clientY
 
-      setTimeout(() => {
+      clearTimeout(pendingSelection)
+      pendingSelection = setTimeout(() => {
         const sel = window.getSelection()
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           // Check if user clicked an existing painted chat highlight inside DSH Chat!
@@ -1370,7 +1393,20 @@ export function GlobalChatCompanionHost({
     }
 
     document.addEventListener('mouseup', onMouseUp)
-    return () => document.removeEventListener('mouseup', onMouseUp)
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', onFocus)
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    document.addEventListener('selectionchange', onSelection)
+    return () => {
+      clearTimeout(pendingSelection)
+      document.removeEventListener('mouseup', onMouseUp)
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', onFocus)
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('selectionchange', onSelection)
+    }
   }, [getActiveSessionId, uiStore])
 
   const reloadOverviewNoop = async () => {
@@ -1378,6 +1414,8 @@ export function GlobalChatCompanionHost({
   }
 
   const workbenchMounted = isWorkbenchMountedOnScreen()
+  const chatSessionId = getActiveSessionId()
+  useEffect(() => { setChatSelection(null) }, [chatSessionId, workbenchMounted])
 
   if (typeof document === 'undefined') return null
 
@@ -1393,7 +1431,7 @@ export function GlobalChatCompanionHost({
       <ChatHighlightSvgOverlay hidden={workbenchMounted} />
 
       {/* Floating Selection Toolbar for DSH Chat Bubbles — Create & Edit Modes + Dodges Native Selection Bar! */}
-      {chatSelection && (
+      {chatSelection && !workbenchMounted && (
         <SelectionToolbar
           uiStore={uiStore}
           mode={chatSelection.mode}
@@ -1512,7 +1550,7 @@ export function GlobalChatCompanionHost({
           }}
           onAddToSynapse={async (text) => {
             const cleanText = text
-              .replace(/<\/?readingspace-(?:card|note|synapse-bundle|mindmap(?:-subtree)?)\b[^>]*>/gi, ' ')
+              .replace(/<\/?readingspace-(?:card|note|notes-bundle|synapse-bundle|mindmap(?:-subtree)?)\b[^>]*>/gi, ' ')
               .replace(/\s+/g, ' ')
               .trim()
             await rsApi.upsertSynapse({
@@ -1554,6 +1592,9 @@ export function GlobalChatCompanionHost({
 
       {/* Standalone Draggable Floating Pomodoro Mini Clock (#13 Item 2) */}
       <FloatingPomodoroMiniWindow uiStore={uiStore} />
+      <ReadingSpaceNoticeBanner uiStore={uiStore} openWorkspace={() => {
+        if (!workbenchMounted) onPromoteToFullWorkspace('home')
+      }} />
 
       {/* Collapsible Mini-Dock when chatting in DSH without ReadingSpace Workbench open */}
       {!workbenchMounted && (
@@ -1654,7 +1695,7 @@ export function GlobalChatCompanionHost({
                 const target = ui.dueReminderTodo
                 uiStore.setDueReminderTodo(null)
                 if (!target) return
-                await rsApi.toggleTodo(target.clientNoteId)
+                await rsApi.toggleTodo(target.clientNoteId, target.dueAt)
                 uiStore.bumpRefresh()
                 uiStore.showToast('已完成阅读待办')
               }}

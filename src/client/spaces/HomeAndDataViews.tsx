@@ -2559,7 +2559,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       {results && (
         <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--rs-ink-2)' }}>
-            检索命中：藏书文献 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 导图节点 {results.mindMaps.length} · 可视化图表 {(results.visualCharts ?? []).length}
+            检索命中：藏书文献 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 导图节点 {results.mindMaps.length} · 可视画布 {(results.visualCharts ?? []).length}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {results.archives.map((a) => (
@@ -2652,7 +2652,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="charts" size={13.5} />
-                  <span>可视化图表《{ch.title}》</span>
+                  <span>可视画布《{ch.title}》</span>
                 </span>
                 {ch.summary && <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>{ch.summary}</span>}
               </div>

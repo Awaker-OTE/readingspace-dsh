@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import type {
   WeReadArchiveMetadata,
   WeReadAuthSessionInfo,
+  WeReadPendingRemoteDeleteGroup,
   WeReadQrLoginState,
+  WeReadRateGuardWarning,
   WeReadRemoteBookItem,
   WeReadRemoteBookPreview,
+  WeReadRemoteDeletePolicy,
   WeReadImportResult,
   WeReadSyncBatchResult,
   WeReadSyncJob,
@@ -17,23 +20,55 @@ import type {
   WeReadSyncOptions,
   WeReadSyncStatus,
 } from '../core/types.ts'
-import type { ReadingSpaceVaultStore } from '../core/vault-store.ts'
+import { ReadingSpaceVaultStore } from '../core/vault-store.ts'
+import { inferChapterOrderFromTitle, parseWeReadRangeOffsets } from '../core/book-order.ts'
 
 const WEREAD_AUTH_REL = '.reading-space/metadata/weread-auth.json'
 const WEREAD_SYNC_REL = '.reading-space/metadata/weread-sync.json'
 const WEREAD_JOB_REL = '.reading-space/metadata/weread-job.json'
 const MIN_SYNC_GAP = 30 * 60_000
-const LOGIN_EXPIRED = '微信读书登录已过期，自动同步已暂停，请重新扫码授权。'
-const LOGIN_MISSING = '微信读书登录已失效，请重新扫码授权。'
+const NOTEBOOKS_CACHE_TTL_MS = 60_000
+const MANUAL_GUARD_WINDOW_MS = 10 * 60_000
+const MANUAL_RAPID_GAP_MS = 45_000
+const MANUAL_MAX_BURST_10M = 4
+const FULL_SYNC_LARGE_BOOK_THRESHOLD = 20
+const FULL_SYNC_COOLDOWN_MS = 24 * 3_600_000
+const LOGIN_EXPIRED = '微信读书登录已过期，自动同步已暂停；可点击「检测并续期连接」恢复或重新扫码。'
+const LOGIN_MISSING = '尚未绑定微信读书账号，请先扫码或粘贴 Cookie 登录。'
 const SYNC_HOURS = { '6h': 6, '12h': 12, daily: 24 } as const
-const DEFAULT_SYNC: WeReadSyncOptions = { schedule: 'off', includeShelf: false, includeDailyReading: false }
+const DEFAULT_SYNC: WeReadSyncOptions = {
+  schedule: 'off',
+  includeShelf: false,
+  includeDailyReading: false,
+  remoteDeletePolicy: 'ask',
+}
 
 type JsonObject = Record<string, unknown>
-type RenewalBudget = { used: boolean }
-type WeReadSyncState = WeReadSyncStatus & { readingSecondsByDay?: Record<string, number> }
-type WeReadJobRecord = WeReadSyncJob & { ownerPid: number }
+type RenewalBudget = { used: boolean; accountVid?: string; signal?: AbortSignal; checkStop?: () => void }
+type WeReadSyncState = WeReadSyncStatus & {
+  accountVid?: string
+  bindingId?: string
+  readingSecondsByDay?: Record<string, number>
+  recentManualTimestamps?: number[]
+}
+type WeReadJobPlan = {
+  accountVid?: string
+  bindingId?: string
+  selection?: string[]
+  books?: WeReadRemoteBookItem[]
+  tags: string[]
+  restoreDismissed?: boolean
+  remoteDeletePolicy: WeReadRemoteDeletePolicy
+  scheduled?: boolean
+}
+type WeReadJobRecord = WeReadSyncJob & { ownerPid: number; plan?: WeReadJobPlan }
 
-class WeReadPauseError extends Error {}
+class WeReadPauseError extends Error {
+  retryAfterAt?: number
+}
+export class WeReadLeaseBusy extends Error {
+  constructor() { super('微信读书正在同步，请稍候') }
+}
 
 function obj(value: unknown): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {}
@@ -76,8 +111,15 @@ function needsAccountAvatar(bookId: string, metadata?: WeReadArchiveMetadata): b
   return bookId.startsWith('MP_WXS_') && !metadata?.avatarCheckedAt
 }
 
+function needsDoodleBackfill(book: Partial<WeReadRemoteBookItem>, metadata?: WeReadArchiveMetadata): boolean {
+  const hasRemoteReviews =
+    (book.reviewCount ?? 0) > 0 ||
+    (book.bookmarkCount !== undefined ? (book.noteCount ?? 0) > book.bookmarkCount : (book.noteCount ?? 0) > 0)
+  return hasRemoteReviews && !metadata?.doodleChecked
+}
+
 function hasEmptySyncedNotes(metadata?: WeReadArchiveMetadata): boolean {
-  if (metadata?.bookmarkCount !== 0 || metadata.thoughtCount !== 0 || !metadata.watermark) return false
+  if (metadata?.bookmarkCount !== 0 || metadata.thoughtCount !== 0 || metadata.doodleCount || !metadata.watermark) return false
   try {
     const [, count] = JSON.parse(metadata.watermark) as unknown[]
     return count === 0
@@ -87,7 +129,7 @@ function hasEmptySyncedNotes(metadata?: WeReadArchiveMetadata): boolean {
 }
 
 function readBookMetrics(progress: JsonObject, fallback?: Partial<WeReadRemoteBookItem>): Partial<WeReadArchiveMetadata> {
-  const lastReadAt = timestamp(progress.readingBookDate ?? progress.lastReadTime ?? progress.updateTime) ?? fallback?.readUpdateTime
+  const lastReadAt = timestamp(progress.readingBookDate ?? progress.lastReadTime ?? progress.lastReadingTime) ?? fallback?.lastReadAt
   const finishedAt = timestamp(progress.finishedDate ?? progress.finishTime)
   const status = number(progress.markedStatus)
   const readingSeconds = number(progress.readingTime ?? progress.readTime) ?? fallback?.readingSeconds
@@ -123,14 +165,49 @@ function isSyncOwnerAlive(pid: number): boolean {
     process.kill(pid, 0)
     return true
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+async function readSyncLease(file: string): Promise<{ busy: boolean; pid?: number; jobId?: string; exists?: boolean }> {
+  const content = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (content === undefined) return { busy: false }
+  const [owner, jobId] = content.split('\n')
+  const pid = Number(owner)
+  if (Number.isSafeInteger(pid) && pid > 0) return { busy: isSyncOwnerAlive(pid), pid, jobId, exists: true }
+  // Legacy versions briefly created an empty lease before writing their PID.
+  const info = await stat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!info) return { busy: false }
+  const initializing = !content.trim() && Date.now() - info.mtimeMs < 5_000
+  return { busy: initializing || Boolean(content.trim()), exists: true }
+}
+
+async function writeJobRecord(file: string, data: WeReadJobRecord): Promise<void> {
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, JSON.stringify(data), { mode: 0o600 })
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
   }
 }
 
 function checkAccess(status: number, body: JsonObject, retryAfter: string | null): void {
   const message = String(body.errmsg ?? body.errMsg ?? body.message ?? '')
   if (status === 403 || status === 429 || retryAfter || /风控|频繁|rate limit|too many|captcha/i.test(message)) {
-    throw new WeReadPauseError(`微信读书限制了请求（HTTP ${status}），自动同步已暂停，请重新扫码或稍后再试。`)
+    const now = Date.now()
+    const value = retryAfter?.trim() ?? ''
+    const until = /^\d+$/.test(value) ? now + Number(value) * 1000
+      : /^[a-z]{3}/i.test(value) ? Date.parse(value) : NaN
+    const error = new WeReadPauseError(`微信读书限制了请求（HTTP ${status}），自动同步已暂停。冷却结束后可重新检测连接。`)
+    error.retryAfterAt = Number.isNaN(until) ? now + MIN_SYNC_GAP : Math.max(now, Math.min(until, 8.64e15))
+    throw error
   }
 }
 
@@ -156,6 +233,7 @@ function parseBookRow(row: JsonObject): WeReadRemoteBookItem | undefined {
     reviewCount,
     bookmarkCount,
     readUpdateTime: timestamp(row.sort ?? row.updateTime ?? row.lastReadingTime ?? progress.updateTime),
+    lastReadAt: timestamp(progress.readingBookDate ?? progress.lastReadTime ?? progress.lastReadingTime ?? row.lastReadingTime),
     progress: percent(progress.readingProgress ?? progress.progress ?? row.readingProgress ?? book.readingProgress),
     readingSeconds: number(progress.readingTime ?? progress.readTime ?? row.readingTime),
     finishReading: finished === 1 || finished === true || number(progress.markedStatus ?? row.markedStatus) === 4,
@@ -190,6 +268,7 @@ const DEFAULT_WEREAD_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
 
 interface PersistedWeReadAuth {
+  ownershipRecorded?: boolean
   cookies: Record<string, string>
   vid?: string
   userName?: string
@@ -502,10 +581,17 @@ function serializeCookieHeader(cookies: Record<string, string>): string {
 
 export class WeReadSyncService {
   private syncStateWrite = Promise.resolve()
+  private renewalInFlight = new Map<string, Promise<boolean>>()
+  private notebooksCache = new Map<
+    string,
+    { at: number; includeShelf: boolean; accountVid: string; rawBooks: WeReadRemoteBookItem[] }
+  >()
   private pendingSessions = new Map<
     string,
     {
       uid: string
+      libraryPath: string
+      bindingId?: string
       qrUrl: string
       qrSvgDataUrl: string
       createdAt: number
@@ -539,6 +625,62 @@ export class WeReadSyncService {
     await chmod(file, 0o600).catch(() => {})
   }
 
+  private async withAuthLease<T>(path: string, operation: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + 15_000
+    for (;;) {
+      try {
+        return await this.withSyncLease(path, operation, undefined, WEREAD_AUTH_REL)
+      } catch (error) {
+        if (!(error instanceof WeReadLeaseBusy) || Date.now() >= deadline) throw error
+        await wait(40)
+      }
+    }
+  }
+
+  private async boundAccount(store: ReadingSpaceVaultStore): Promise<string> {
+    const path = store.getLibraryPath()
+    const auth = await this.loadAuth(path)
+    if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
+    if (auth.ownershipRecorded) return auth.cookies.wr_vid
+    return this.withAuthLease(path, async () => {
+      const current = await this.loadAuth(path)
+      if (!current) throw new WeReadPauseError(LOGIN_MISSING)
+      if (!current.ownershipRecorded) {
+        await store.claimLegacyWeReadArchives(current.cookies.wr_vid)
+        await this.saveAuth(path, { ...current, ownershipRecorded: true })
+      }
+      return current.cookies.wr_vid
+    })
+  }
+
+  private async changeBinding(path: string, next: PersistedWeReadAuth | null, qrUid?: string): Promise<void> {
+    await this.withSyncLease(path, () => this.withAuthLease(path, async () => {
+      const pendingQr = qrUid ? this.pendingSessions.get(qrUid) : undefined
+      if (qrUid && (!pendingQr || pendingQr.bindingId !== (await this.readSyncState(path)).bindingId)) {
+        throw new Error('该扫码会话已失效，请刷新二维码')
+      }
+      const old = await this.loadAuth(path)
+      if (old && !old.ownershipRecorded) await new ReadingSpaceVaultStore(path).claimLegacyWeReadArchives(old.cookies.wr_vid)
+      // Clear account-specific state before the credential change. A failed write cannot expose another account's pending deletes.
+      await this.updateSyncState(path, (state) => {
+        const switching = !next || old?.cookies.wr_vid !== next.cookies.wr_vid
+        const cooling = (state.retryAfterAt ?? 0) > Date.now()
+        return {
+          ...state, accountVid: next?.cookies.wr_vid, bindingId: randomUUID(),
+          ...(switching ? { pendingRemoteDeletes: undefined, readingSecondsByDay: undefined, lastSyncedAt: undefined } : {}),
+          pauseReason: cooling ? state.pauseReason : undefined, retryAfterAt: cooling ? state.retryAfterAt : undefined,
+          nextRunAt: next && !cooling ? nextSyncTime(state.schedule, Date.now()) : undefined,
+        }
+      })
+      if (next) await this.saveAuth(path, { ...next, ownershipRecorded: true })
+      else await rm(this.resolveAuthFilePath(path), { force: true })
+      this.notebooksCache.delete(path)
+      for (const [id, pending] of this.pendingSessions) {
+        if (pending.libraryPath === path) this.pendingSessions.delete(id)
+      }
+    }))
+  }
+
   async getSessionStatus(standaloneLibraryPath: string): Promise<WeReadAuthSessionInfo> {
     const auth = await this.loadAuth(standaloneLibraryPath)
     if (!auth || (!auth.cookies.wr_skey || !auth.cookies.wr_vid)) {
@@ -554,13 +696,7 @@ export class WeReadSyncService {
   }
 
   async logout(standaloneLibraryPath: string): Promise<{ loggedOut: true }> {
-    this.pendingSessions.clear()
-    if (!existsSync(join(standaloneLibraryPath, '.obsidian'))) {
-      const file = this.resolveAuthFilePath(standaloneLibraryPath)
-      if (existsSync(file)) {
-        await rm(file, { force: true })
-      }
-    }
+    await this.changeBinding(standaloneLibraryPath, null)
     return { loggedOut: true }
   }
 
@@ -579,12 +715,13 @@ export class WeReadSyncService {
       avatar: decodeURIComponent(cookies.wr_avatar || '') || undefined,
       updatedAt: Date.now(),
     }
-    await this.saveAuth(standaloneLibraryPath, auth)
-    await this.clearSyncPause(standaloneLibraryPath)
+    await this.changeBinding(standaloneLibraryPath, auth)
     return this.getSessionStatus(standaloneLibraryPath)
   }
 
-  async startQrLogin(): Promise<WeReadQrLoginState> {
+  async startQrLogin(standaloneLibraryPath: string): Promise<WeReadQrLoginState> {
+    const state = await this.readSyncState(standaloneLibraryPath)
+    if ((state.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(state.pauseReason)
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 12_000)
     try {
@@ -594,8 +731,10 @@ export class WeReadSyncService {
           headers: { 'user-agent': DEFAULT_WEREAD_UA },
           signal: ctrl.signal,
         })
+        checkAccess(homeRes.status, {}, homeRes.headers.get('retry-after'))
         webCookies = parseSetCookieHeaders(homeRes)
-      } catch {
+      } catch (error) {
+        if (error instanceof WeReadPauseError) throw error
         // Ignore initial warm-up failure
       }
 
@@ -612,10 +751,11 @@ export class WeReadSyncService {
         signal: ctrl.signal,
       })
       webCookies = { ...webCookies, ...parseSetCookieHeaders(uidRes) }
+      const data = obj(await uidRes.json().catch(() => ({})))
+      checkAccess(uidRes.status, data, uidRes.headers.get('retry-after'))
       if (!uidRes.ok) {
         throw new Error(`获取微信读书登录码失败 (HTTP ${uidRes.status})`)
       }
-      const data = (await uidRes.json()) as { uid?: string }
       const uid = String(data?.uid || '').trim()
       if (!uid) {
         throw new Error('微信读书未返回有效的扫码会话 UID，可使用下方浏览器 Cookie 授权方式登录')
@@ -631,6 +771,8 @@ export class WeReadSyncService {
       }
       this.pendingSessions.set(uid, {
         uid,
+        libraryPath: standaloneLibraryPath,
+        bindingId: state.bindingId,
         qrUrl,
         qrSvgDataUrl,
         createdAt: now,
@@ -644,6 +786,9 @@ export class WeReadSyncService {
         status: 'waiting',
         message: '请使用手机微信扫描二维码，并在手机上点击确认登录微信读书',
       }
+    } catch (error) {
+      if (error instanceof WeReadPauseError) await this.pause(standaloneLibraryPath, error)
+      throw error
     } finally {
       clearTimeout(timer)
     }
@@ -658,8 +803,8 @@ export class WeReadSyncService {
     const qrUrl = pending?.qrUrl || `${WEREAD_WEB_ORIGIN}/web/confirm?pf=2&uid=${encodeURIComponent(cleanUid)}`
     const qrSvgDataUrl = pending?.qrSvgDataUrl || encodeQrSvgDataUrl(qrUrl)
 
-    if (!pending || Date.now() - pending.createdAt > 3 * 60_000) {
-      this.pendingSessions.delete(cleanUid)
+    if (!pending || pending.libraryPath !== standaloneLibraryPath || Date.now() - pending.createdAt > 3 * 60_000) {
+      if (pending?.libraryPath === standaloneLibraryPath) this.pendingSessions.delete(cleanUid)
       return {
         uid: cleanUid,
         qrUrl,
@@ -672,6 +817,8 @@ export class WeReadSyncService {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 8_000)
     try {
+      const state = await this.readSyncState(standaloneLibraryPath)
+      if ((state.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(state.pauseReason)
       const infoRes = await fetch(`${WEREAD_WEB_ORIGIN}/web/login/getinfo`, {
         method: 'POST',
         headers: {
@@ -759,8 +906,7 @@ export class WeReadSyncService {
         if (typeof info.avatar === 'string' && info.avatar) mergedCookies.wr_avatar = info.avatar
 
         if (mergedCookies.wr_vid && mergedCookies.wr_skey) {
-          this.pendingSessions.delete(cleanUid)
-          await this.saveAuth(standaloneLibraryPath, {
+          await this.changeBinding(standaloneLibraryPath, {
             cookies: mergedCookies,
             vid: mergedCookies.wr_vid,
             userName:
@@ -772,8 +918,7 @@ export class WeReadSyncService {
               decodeURIComponent(mergedCookies.wr_avatar || '') ||
               undefined,
             updatedAt: Date.now(),
-          })
-          await this.clearSyncPause(standaloneLibraryPath)
+          }, cleanUid)
           const session = await this.getSessionStatus(standaloneLibraryPath)
           return {
             uid: cleanUid,
@@ -806,6 +951,7 @@ export class WeReadSyncService {
     } catch (err) {
       if (err instanceof WeReadPauseError) {
         this.pendingSessions.delete(cleanUid)
+        await this.pause(standaloneLibraryPath, err)
         return { uid: cleanUid, qrUrl, qrSvgDataUrl, status: 'error', message: err.message }
       }
       return {
@@ -820,31 +966,81 @@ export class WeReadSyncService {
     }
   }
 
-  private async renewSession(libraryPath: string, auth: PersistedWeReadAuth): Promise<boolean> {
-    const response = await fetch(`${WEREAD_WEB_ORIGIN}/web/login/renewal`, {
-      method: 'POST',
-      headers: {
-        'user-agent': DEFAULT_WEREAD_UA,
-        'content-type': 'application/json;charset=UTF-8',
-        origin: WEREAD_WEB_ORIGIN,
-        referer: `${WEREAD_WEB_ORIGIN}/`,
-        cookie: serializeCookieHeader(auth.cookies),
-      },
-      body: JSON.stringify({ rq: '%2Fweb%2Fbook%2Fread' }),
-      signal: AbortSignal.timeout(12_000),
-      redirect: 'error',
+  private async renewSession(libraryPath: string, staleAuth: PersistedWeReadAuth, budget?: RenewalBudget): Promise<boolean> {
+    const existingFlight = this.renewalInFlight.get(libraryPath)
+    if (existingFlight) {
+      return existingFlight
+    }
+
+    const task = this.withAuthLease(libraryPath, async (): Promise<boolean> => {
+      const latestOnDisk = await this.loadAuth(libraryPath)
+      if (!latestOnDisk || latestOnDisk.cookies.wr_vid !== staleAuth.cookies.wr_vid) return false
+      // Another concurrent caller already rotated `wr_skey` while we waited
+      if (latestOnDisk.cookies.wr_skey && latestOnDisk.cookies.wr_skey !== staleAuth.cookies.wr_skey) {
+        return true
+      }
+
+      const mergedCookies: Record<string, string> = { ...latestOnDisk.cookies }
+
+      budget?.checkStop?.()
+      const timeout = AbortSignal.timeout(12_000)
+      const response = await fetch(`${WEREAD_WEB_ORIGIN}/web/login/renewal`, {
+        method: 'POST',
+        headers: {
+          'user-agent': DEFAULT_WEREAD_UA,
+          'content-type': 'application/json;charset=UTF-8',
+          origin: WEREAD_WEB_ORIGIN,
+          referer: `${WEREAD_WEB_ORIGIN}/`,
+          cookie: serializeCookieHeader(mergedCookies),
+        },
+        body: JSON.stringify({ rq: '%2Fweb%2Fbook%2Fread' }),
+        signal: budget?.signal ? AbortSignal.any([timeout, budget.signal]) : timeout,
+        redirect: 'error',
+      })
+      const data = obj(await response.json().catch(() => ({})))
+      checkAccess(response.status, data, response.headers.get('retry-after'))
+      if (!response.ok) return false
+
+      const nextCookies: Record<string, string> = {
+        ...mergedCookies,
+        ...parseSetCookieHeaders(response),
+      }
+      if (typeof data.accessToken === 'string' && data.accessToken) {
+        nextCookies.wr_skey = data.accessToken
+      }
+      if (typeof data.refreshToken === 'string' && data.refreshToken) {
+        nextCookies.wr_rt = data.refreshToken
+      }
+      if (data.vid !== undefined && String(data.vid).trim()) {
+        nextCookies.wr_vid = String(data.vid).trim()
+      }
+      if (nextCookies.wr_vid !== staleAuth.cookies.wr_vid) return false
+
+      const recheckDisk = await this.loadAuth(libraryPath)
+      if (!recheckDisk) return false
+      if (recheckDisk.cookies.wr_skey !== latestOnDisk.cookies.wr_skey) return true
+
+      const skeyRotated = Boolean(nextCookies.wr_skey && nextCookies.wr_skey !== latestOnDisk.cookies.wr_skey)
+      const explicitSucc = number(data.succ) === 1 || typeof data.accessToken === 'string'
+      if (!nextCookies.wr_skey || (!skeyRotated && !explicitSucc)) return false
+
+      await this.saveAuth(libraryPath, {
+        ...recheckDisk,
+        vid: nextCookies.wr_vid || recheckDisk.vid,
+        cookies: nextCookies,
+        updatedAt: Date.now(),
+      })
+      return true
     })
-    const data = obj(await response.json().catch(() => ({})))
-    checkAccess(response.status, data, response.headers.get('retry-after'))
-    if (!response.ok) return false
-    const cookies = { ...auth.cookies, ...parseSetCookieHeaders(response) }
-    if (typeof data.accessToken === 'string' && data.accessToken) cookies.wr_skey = data.accessToken
-    const currentAuth = await this.loadAuth(libraryPath)
-    if (!currentAuth) return false
-    if (currentAuth.cookies.wr_skey !== auth.cookies.wr_skey) return true
-    if (!cookies.wr_skey || cookies.wr_skey === auth.cookies.wr_skey) return false
-    await this.saveAuth(libraryPath, { ...auth, cookies, updatedAt: Date.now() })
-    return true
+
+    this.renewalInFlight.set(libraryPath, task)
+    try {
+      return await task
+    } finally {
+      if (this.renewalInFlight.get(libraryPath) === task) {
+        this.renewalInFlight.delete(libraryPath)
+      }
+    }
   }
 
   private async requestWeReadJson(
@@ -854,8 +1050,16 @@ export class WeReadSyncService {
   ): Promise<JsonObject> {
     const auth = await this.loadAuth(libraryPath)
     if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
+    if (options.budget) {
+      options.budget.accountVid ??= auth.cookies.wr_vid
+      if (options.budget.accountVid !== auth.cookies.wr_vid) throw new Error('微信读书绑定账号已变更，请刷新书架')
+    }
+    const state = await this.readSyncState(libraryPath)
+    if ((state.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(state.pauseReason)
 
     const route = new URL(url).pathname
+    options.budget?.checkStop?.()
+    const timeout = AbortSignal.timeout(14_000)
     const response = await fetch(url, {
       method: options.body === undefined ? 'GET' : 'POST',
       headers: {
@@ -867,18 +1071,22 @@ export class WeReadSyncService {
         ...(options.body !== undefined ? { 'content-type': 'application/json;charset=UTF-8' } : {}),
       },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: AbortSignal.timeout(14_000),
+      signal: options.budget?.signal ? AbortSignal.any([timeout, options.budget.signal]) : timeout,
       redirect: 'error',
     }).catch((error: unknown) => {
+      options.budget?.signal?.throwIfAborted()
       const reason = error instanceof Error && error.name === 'TimeoutError' ? '请求超时' : '网络请求失败'
       throw new Error(`微信读书 ${route} ${reason}`)
     })
     const raw = await response.json().catch(() => undefined)
     const json = obj(raw)
+    if ((await this.loadAuth(libraryPath))?.cookies.wr_vid !== auth.cookies.wr_vid) {
+      throw new Error('微信读书绑定账号已变更，请刷新书架')
+    }
     try {
       checkAccess(response.status, json, response.headers.get('retry-after'))
     } catch (error) {
-      if (error instanceof WeReadPauseError) await this.pause(libraryPath, error.message)
+      if (error instanceof WeReadPauseError) await this.pause(libraryPath, error)
       throw error
     }
     const code = number(json.errcode ?? json.errCode)
@@ -887,9 +1095,9 @@ export class WeReadSyncService {
       if (!budget.used) {
         budget.used = true
         try {
-          if (await this.renewSession(libraryPath, auth)) return this.requestWeReadJson(libraryPath, url, { ...options, budget })
+          if (await this.renewSession(libraryPath, auth, budget)) return this.requestWeReadJson(libraryPath, url, { ...options, budget })
         } catch (error) {
-          if (error instanceof WeReadPauseError) await this.pause(libraryPath, error.message)
+          if (error instanceof WeReadPauseError) await this.pause(libraryPath, error)
           throw error
         }
       }
@@ -905,42 +1113,69 @@ export class WeReadSyncService {
 
   async fetchNotebooks(
     store: ReadingSpaceVaultStore,
-    options: { full?: boolean; budget?: RenewalBudget } = {},
+    options: { full?: boolean; forceRefresh?: boolean; useCache?: boolean; budget?: RenewalBudget } = {},
   ): Promise<WeReadRemoteBookItem[]> {
     const path = store.getLibraryPath()
     const budget = options.budget ?? { used: false }
     const settings = await this.readSyncState(path)
     if (settings.pauseReason) throw new WeReadPauseError(settings.pauseReason)
-    const json = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget })
-    if (!Array.isArray(json.books)) throw new Error('微信读书未返回完整的笔记书架')
-    const books = new Map<string, WeReadRemoteBookItem>()
-    for (const row of rows(json.books)) {
-      const book = parseBookRow({ ...row, refMpInfos: row.refMpInfos ?? json.refMpInfos })
-      if (book) books.set(book.bookId, book)
-    }
-    if (options.full || settings.includeShelf) {
-      const auth = await this.loadAuth(path)
-      const vid = auth?.vid ?? auth?.cookies.wr_vid ?? ''
-      const shelf = await this.requestWeReadJson(path, `${WEREAD_WEB_ORIGIN}/web/shelf/sync?userVid=${encodeURIComponent(vid)}`, { optional: !options.full, budget })
-      if (options.full && !Array.isArray(shelf.books)) throw new Error('微信读书未返回完整的个人书架')
-      const progressById = new Map(rows(shelf.bookProgress).map((progress) => [String(progress.bookId), progress]))
-      for (const row of [...rows(shelf.books), ...rows(shelf.updated)]) {
-        const id = row.bookId ?? obj(row.bookInfo ?? row.book).bookId
-        const book = parseBookRow({ ...row, bookProgress: progressById.get(String(id)), refMpInfos: row.refMpInfos ?? shelf.refMpInfos })
-        if (!book) continue
-        const notebook = books.get(book.bookId)
-        if (notebook) {
-          notebook.progress ??= book.progress
-          notebook.readingSeconds ??= book.readingSeconds
-          notebook.finishReading ||= book.finishReading
-          notebook.category ??= book.category
-          if (book.readUpdateTime && book.readUpdateTime > (notebook.readUpdateTime ?? 0)) notebook.readUpdateTime = book.readUpdateTime
-        } else {
-          books.set(book.bookId, book)
+    const accountVid = await this.boundAccount(store)
+    budget.accountVid ??= accountVid
+
+    const includeShelf = Boolean(options.full || settings.includeShelf)
+    const cached = this.notebooksCache.get(path)
+    let books: Map<string, WeReadRemoteBookItem>
+
+    if (
+      options.useCache &&
+      !options.full &&
+      !options.forceRefresh &&
+      cached &&
+      cached.accountVid === accountVid &&
+      cached.includeShelf === includeShelf &&
+      Date.now() - cached.at < NOTEBOOKS_CACHE_TTL_MS
+    ) {
+      books = new Map(cached.rawBooks.map((b) => [b.bookId, { ...b }]))
+    } else {
+      const json = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget })
+      if (!Array.isArray(json.books)) throw new Error('微信读书未返回完整的笔记书架')
+      books = new Map<string, WeReadRemoteBookItem>()
+      for (const row of rows(json.books)) {
+        const book = parseBookRow({ ...row, refMpInfos: row.refMpInfos ?? json.refMpInfos })
+        if (book) books.set(book.bookId, book)
+      }
+      if (includeShelf) {
+        const auth = await this.loadAuth(path)
+        const vid = auth?.vid ?? auth?.cookies.wr_vid ?? ''
+        const shelf = await this.requestWeReadJson(path, `${WEREAD_WEB_ORIGIN}/web/shelf/sync?userVid=${encodeURIComponent(vid)}`, { optional: !options.full, budget })
+        if (options.full && !Array.isArray(shelf.books)) throw new Error('微信读书未返回完整的个人书架')
+        const progressById = new Map(rows(shelf.bookProgress).map((progress) => [String(progress.bookId), progress]))
+        for (const row of [...rows(shelf.books), ...rows(shelf.updated)]) {
+          const id = row.bookId ?? obj(row.bookInfo ?? row.book).bookId
+          const book = parseBookRow({ ...row, bookProgress: progressById.get(String(id)), refMpInfos: row.refMpInfos ?? shelf.refMpInfos })
+          if (!book) continue
+          const notebook = books.get(book.bookId)
+          if (notebook) {
+            notebook.progress ??= book.progress
+            notebook.readingSeconds ??= book.readingSeconds
+            notebook.finishReading ||= book.finishReading
+            notebook.category ??= book.category
+            notebook.lastReadAt = Math.max(notebook.lastReadAt ?? 0, book.lastReadAt ?? 0) || undefined
+            if (book.readUpdateTime && book.readUpdateTime > (notebook.readUpdateTime ?? 0)) notebook.readUpdateTime = book.readUpdateTime
+          } else {
+            books.set(book.bookId, book)
+          }
         }
       }
+      this.notebooksCache.set(path, {
+        at: Date.now(),
+        includeShelf,
+        accountVid,
+        rawBooks: [...books.values()].map((b) => ({ ...b })),
+      })
     }
-    const existing = new Map((await store.listArchives()).filter((a) => a.sourceUrl?.startsWith('weread://book-id/'))
+
+    const existing = new Map((await store.listArchives()).filter((a) => a.wereadMeta?.accountVid === accountVid)
       .map((a) => [a.sourceUrl, a]))
     for (const book of books.values()) {
       const archive = existing.get(`weread://book-id/${encodeURIComponent(book.bookId)}`)
@@ -948,7 +1183,8 @@ export class WeReadSyncService {
       book.syncStatus = !archive ? 'new'
         : watermark !== undefined && archive.wereadMeta?.watermark === watermark
           && !needsBookProgress(book.bookId, archive.wereadMeta)
-          && !needsAccountAvatar(book.bookId, archive.wereadMeta) ? 'current' : 'updated'
+          && !needsAccountAvatar(book.bookId, archive.wereadMeta)
+          && !needsDoodleBackfill(book, archive.wereadMeta) ? 'current' : 'updated'
     }
     return [...books.values()].sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
   }
@@ -970,10 +1206,9 @@ export class WeReadSyncService {
     return str(obj(response.coverBoxInfo ?? obj(response.data).coverBoxInfo).mp_avatar) ?? null
   }
 
-  private async fetchBookReviews(libraryPath: string, encodedBookId: string, budget: RenewalBudget, full: boolean): Promise<JsonObject> {
+  private async fetchBookReviews(libraryPath: string, encodedBookId: string, budget: RenewalBudget): Promise<JsonObject[]> {
     const url = `${WEREAD_API_ORIGIN}/review/list?bookId=${encodedBookId}&listType=11&mine=1&synckey=0`
-    const first = await this.requestWeReadJson(libraryPath, url, { optional: !full, budget })
-    if (!full) return first
+    const first = await this.requestWeReadJson(libraryPath, url, { budget })
 
     const reviews: JsonObject[] = []
     const reviewIds = new Set<string>()
@@ -983,6 +1218,9 @@ export class WeReadSyncService {
       const raw = page.reviews ?? page.updated
       if (!Array.isArray(raw)) throw new Error('微信读书未返回完整的想法列表，已保留本地记录')
       const pageRows = rows(raw)
+      if (pageRows.length !== raw.length || pageRows.some((row) => !Object.keys(row).length)) {
+        throw new Error('微信读书返回的想法记录不完整，已保留本地记录')
+      }
       for (const review of pageRows) {
         const id = String(review.reviewId ?? obj(review.review).reviewId ?? '')
         if (id && reviewIds.has(id)) continue
@@ -993,7 +1231,7 @@ export class WeReadSyncService {
         if ((number(first.totalCount) ?? 0) > reviews.length) {
           throw new Error('微信读书想法数量不完整，已保留本地记录')
         }
-        return { reviews }
+        return reviews
       }
       const last = pageRows.at(-1)
       const cursor = number(page.maxIdx ?? last?.reviewIdx ?? obj(last?.review).reviewIdx)
@@ -1001,7 +1239,7 @@ export class WeReadSyncService {
         throw new Error('微信读书想法分页未读完，已保留本地记录')
       }
       cursors.add(cursor)
-      await wait(1200)
+      await wait(1200, undefined, { signal: budget.signal })
       page = await this.requestWeReadJson(libraryPath, `${url}&maxIdx=${cursor}&count=20`, { budget })
     }
   }
@@ -1028,13 +1266,24 @@ export class WeReadSyncService {
     const bmJson = hasNotes ? await this.requestWeReadJson(
       libraryPath, `${WEREAD_API_ORIGIN}/book/bookmarklist?bookId=${encoded}`, { budget },
     ) : {}
-    if (full && (!Array.isArray(bmJson.updated ?? bmJson.bookmarks) || bmJson.hasMore === true || number(bmJson.hasMore) === 1)) {
+    const bookmarkList = bmJson.updated ?? bmJson.bookmarks
+    const rawBookmarks = rows(bookmarkList)
+    if (hasNotes && (!Array.isArray(bookmarkList) || rawBookmarks.length !== bookmarkList.length ||
+      bmJson.hasMore === true || number(bmJson.hasMore) === 1 ||
+      (number(bmJson.totalCount) ?? 0) > rawBookmarks.length ||
+      rawBookmarks.some((bookmark) => !str(bookmark.markText)))) {
       throw new Error('微信读书未返回完整的划线列表，已保留本地记录')
     }
-    const rvJson = hasNotes ? await this.fetchBookReviews(libraryPath, encoded, budget, full) : {}
-    const chJson = kind === 'book' && rows(bmJson.updated).length > 0 && !rows(bmJson.chapters).length
+    const rawReviews = hasNotes ? await this.fetchBookReviews(libraryPath, encoded, budget) : []
+    if (hasNotes && (fallbackMeta?.noteCount ?? 0) > 0 && !rawBookmarks.length && !rawReviews.length) {
+      throw new Error('微信读书书架有笔记，但详情列表为空，已保留本地文稿')
+    }
+    const chJson: JsonObject = kind === 'book' && (rawBookmarks.length > 0 || rawReviews.length > 0)
       ? await this.requestWeReadJson(libraryPath, `${WEREAD_API_ORIGIN}/book/chapterInfos`, {
         budget, optional: true, body: { bookIds: [cleanId], synckeys: [0], teenmode: 0 },
+      }).catch((error: unknown) => {
+        if (error instanceof WeReadPauseError) throw error
+        return {}
       })
       : {}
     const bookMeta = { ...obj(info.bookInfo ?? info.book), ...obj(bmJson.book) }
@@ -1058,7 +1307,7 @@ export class WeReadSyncService {
       ? articleUrl
       : readerId && /^[\w-]+$/.test(readerId) ? `${WEREAD_WEB_ORIGIN}/web/reader/${readerId}` : undefined
     const metadata: WeReadArchiveMetadata = {
-      bookId: cleanId, kind,
+      bookId: cleanId, kind, accountVid: budget.accountVid,
       ...(category ? { category } : {}),
       ...readBookMetrics(progressInfo, fallbackMeta),
       ...(kind === 'book' ? { progressCheckedAt: Date.now() } : {}),
@@ -1067,46 +1316,72 @@ export class WeReadSyncService {
     }
     const byDay = readDaySeconds(progressInfo.readingSecondsByDay ?? progressInfo.dailyReading ?? progressInfo.dailyReadTime)
 
-    // Build chapterUid -> title lookup map
+    // Build chapterUid -> { title, canonical book order (1-based) } lookup maps.
+    // Prefer `/book/chapterInfos` full table of contents order first so chapters strictly follow front-to-back book order
+    // and never fall back to non-monotonic random `chapterUid` hashes.
     const chapterMap = new Map<number, string>()
-    if (Array.isArray(bmJson.chapters)) {
-      for (const c of bmJson.chapters) {
-        if (c && typeof c === 'object') {
-          const co = c as Record<string, unknown>
-          const uid = Number(co.chapterUid)
-          const cTitle = String(co.title || '').trim()
-          if (Number.isFinite(uid) && cTitle) chapterMap.set(uid, cTitle)
-        }
-      }
-    }
+    const chapterIdxMap = new Map<number, number>()
     if (Array.isArray(chJson.data) && chJson.data[0] && typeof chJson.data[0] === 'object') {
       const updated = (chJson.data[0] as { updated?: unknown[] }).updated
       if (Array.isArray(updated)) {
-        for (const c of updated) {
+        for (let idx = 0; idx < updated.length; idx++) {
+          const c = updated[idx]
           if (c && typeof c === 'object') {
             const co = c as Record<string, unknown>
             const uid = Number(co.chapterUid)
             const cTitle = String(co.title || '').trim()
-            if (Number.isFinite(uid) && cTitle && !chapterMap.has(uid)) {
-              chapterMap.set(uid, cTitle)
+            if (Number.isFinite(uid)) {
+              if (cTitle) chapterMap.set(uid, cTitle)
+              chapterIdxMap.set(uid, idx + 1)
+            }
+          }
+        }
+      }
+    }
+    if (Array.isArray(bmJson.chapters)) {
+      for (let idx = 0; idx < bmJson.chapters.length; idx++) {
+        const c = bmJson.chapters[idx]
+        if (c && typeof c === 'object') {
+          const co = c as Record<string, unknown>
+          const uid = Number(co.chapterUid)
+          const cIdx = number(co.chapterIdx)
+          const cTitle = String(co.title || '').trim()
+          if (Number.isFinite(uid)) {
+            if (cTitle && !chapterMap.has(uid)) chapterMap.set(uid, cTitle)
+            if (!chapterIdxMap.has(uid)) {
+              chapterIdxMap.set(
+                uid,
+                cIdx !== undefined && cIdx >= 0 && cIdx < 10_000 ? cIdx : idx + 1,
+              )
             }
           }
         }
       }
     }
 
+    const resolveCanonicalChapterIdx = (
+      explicitIdx: number | undefined,
+      chapterUid: number | undefined,
+      chapterTitle: string | undefined,
+    ): number | undefined => {
+      if (chapterUid !== undefined && chapterIdxMap.has(chapterUid)) return chapterIdxMap.get(chapterUid)
+      if (explicitIdx !== undefined && explicitIdx >= 0 && explicitIdx < 10_000) return explicitIdx
+      return inferChapterOrderFromTitle(chapterTitle)
+    }
+
     const entries: WeReadRemoteBookPreview['entries'] = []
-    const rawBookmarks = rows(bmJson.updated ?? bmJson.bookmarks)
     for (const raw of rawBookmarks) {
       if (!raw || typeof raw !== 'object') continue
       const b = raw as Record<string, unknown>
       const quote = String(b.markText || '').trim()
       if (!quote) continue
-      const chapterUid = typeof b.chapterUid === 'number' ? b.chapterUid : undefined
+      const chapterUid = number(b.chapterUid)
       const chapter =
         (chapterUid !== undefined ? chapterMap.get(chapterUid) : undefined) ||
         (typeof b.chapterName === 'string' ? b.chapterName.trim() : '') ||
         undefined
+      const chapterIdx = resolveCanonicalChapterIdx(number(b.chapterIdx), chapterUid, chapter)
+      const wereadRange = str(b.range)
       const created = timestamp(b.createTime)
       // WeRead's web reader defines colorStyle 1–5 as red, purple, blue, green, yellow.
       const color = (['red', 'purple', 'blue', 'green', 'yellow'] as const)[(number(b.colorStyle) ?? 0) - 1]
@@ -1116,47 +1391,95 @@ export class WeReadSyncService {
         quote,
         chapter,
         chapterUid,
+        ...(chapterIdx !== undefined ? { chapterIdx } : {}),
+        ...(wereadRange ? { wereadRange } : {}),
+        ...(created ? { remoteCreatedAt: created } : {}),
+        remoteUpdatedAt: timestamp(b.updateTime ?? b.userEditTime) ?? created,
         timestamp: created ? new Date(created).toISOString().slice(0, 10) : undefined,
         color,
         style,
       })
     }
 
-    const rawReviews = rows(rvJson.reviews ?? rvJson.updated)
+    const cleanWeReadText = (value: unknown): string => String(value ?? '').replace(/\uFFFC/g, '').trim()
     const bookReviews: NonNullable<WeReadRemoteBookPreview['bookReviews']> = []
     const rating = number(progressInfo.star ?? progressInfo.stars ?? progressInfo.rating)
     if (rating && rating <= 5) bookReviews.push({ text: '', stars: rating })
     let reviewCount = 0
+    let doodleCount = 0
     for (const raw of rawReviews) {
       if (!raw || typeof raw !== 'object') continue
       const outer = raw as Record<string, unknown>
       const r = (outer.review && typeof outer.review === 'object' ? outer.review : outer) as Record<string, unknown>
-      const abstractText = String(r.abstract || '').trim()
-      const thought = String(r.content || '').trim()
+      const pencil = obj(r.pencilNote)
+      const rawPencilUrl = str(pencil.imageUrl)
+      const pencilImageUrl = rawPencilUrl && /^https?:\/\//i.test(rawPencilUrl)
+        ? rawPencilUrl.replace(/^http:/i, 'https:')
+        : undefined
+      const pencilImageWidth = number(pencil.imageWidth)
+      const pencilImageHeight = number(pencil.imageHeight)
+      const abstractText = cleanWeReadText(r.abstract)
+      const contextText =
+        cleanWeReadText(r.contextAbstract) ||
+        cleanWeReadText(pencil.contextAbstract) ||
+        cleanWeReadText(pencil.abstract)
+      const thought = cleanWeReadText(r.content)
       const stars = number(r.star ?? r.stars ?? r.rating ?? r.score)
-      if (r.isBookReview === true || (number(r.newRatingLevel) ?? 0) > 0 || number(r.type ?? outer.type) === 4 ||
-        (!abstractText && !number(r.chapterUid) && stars !== undefined && stars > 0)) {
+      if (!pencilImageUrl && (r.isBookReview === true || (number(r.newRatingLevel) ?? 0) > 0 || number(r.type ?? outer.type) === 4 ||
+        (!abstractText && !number(r.chapterUid) && stars !== undefined && stars > 0))) {
         if (thought || stars) bookReviews.push({ text: thought, stars: stars && stars <= 5 ? stars : undefined })
         continue
       }
-      if (!abstractText && !thought) continue
-      reviewCount++
+      if (!abstractText && !thought && !pencilImageUrl) continue
       const reviewId = String(r.reviewId || outer.reviewId || '').trim() || undefined
-      const chapterUid = typeof r.chapterUid === 'number' ? r.chapterUid : undefined
+      const chapterUid = number(r.chapterUid)
+      const wereadRange = str(r.range ?? pencil.range)
       const chapter =
         (chapterUid !== undefined ? chapterMap.get(chapterUid) : undefined) ||
         (typeof r.chapterTitle === 'string' ? r.chapterTitle.trim() : '') ||
+        (typeof r.chapterName === 'string' ? r.chapterName.trim() : '') ||
         undefined
-      const created = timestamp(r.createTime)
+      const chapterIdx = resolveCanonicalChapterIdx(number(r.chapterIdx), chapterUid, chapter)
+      const rawCreateTs = timestamp(r.createTime ?? pencil.updateTime)
+      const rawUpdateTs = timestamp(r.userEditTime ?? pencil.updateTime ?? r.createTime)
+      const created = rawUpdateTs ?? rawCreateTs
       const createTime = created ? new Date(created).toISOString().slice(0, 10) : undefined
 
-      // Attach thought onto matching bookmark if abstract matches, otherwise add standalone review entry
-      const matchedBm = abstractText
-        ? entries.find((e) => e.quote === abstractText && (!chapterUid || e.chapterUid === chapterUid))
-        : undefined
-      if (matchedBm && thought) {
-        matchedBm.thought = matchedBm.thought ? `${matchedBm.thought}\n${thought}` : thought
-        matchedBm.reviewId = reviewId
+      if (pencilImageUrl) {
+        doodleCount++
+        if (thought) reviewCount++
+        const fallbackQuote = abstractText || contextText || (chapter ? `${chapter}（涂鸦手写笔记）` : '涂鸦手写笔记')
+        entries.push({
+          reviewId,
+          quote: fallbackQuote,
+          ...(thought ? { thought } : {}),
+          chapter,
+          chapterUid,
+          ...(chapterIdx !== undefined ? { chapterIdx } : {}),
+          ...(wereadRange ? { wereadRange } : {}),
+          ...(rawCreateTs ? { remoteCreatedAt: rawCreateTs } : {}),
+          ...(rawUpdateTs ? { remoteUpdatedAt: rawUpdateTs } : {}),
+          timestamp: createTime,
+          pencilImageUrl,
+          ...(pencilImageWidth ? { pencilImageWidth } : {}),
+          ...(pencilImageHeight ? { pencilImageHeight } : {}),
+        })
+        continue
+      }
+
+      reviewCount++
+      // Match an unambiguous bookmark, and keep each remote review as a separate comment.
+      const candidates = abstractText && thought && reviewId
+        ? entries.filter((e) => e.bookmarkId && e.quote === abstractText &&
+          (chapterUid === undefined || e.chapterUid === chapterUid) &&
+          (!wereadRange || !e.wereadRange || e.wereadRange === wereadRange))
+        : []
+      const matchedBm = candidates.length === 1 ? candidates[0] : undefined
+      if (matchedBm && reviewId) {
+        ;(matchedBm.thoughts ??= []).push({ reviewId, content: thought, createdAt: rawCreateTs, updatedAt: rawUpdateTs })
+        if (rawUpdateTs && (!matchedBm.remoteUpdatedAt || rawUpdateTs > matchedBm.remoteUpdatedAt)) {
+          matchedBm.remoteUpdatedAt = rawUpdateTs
+        }
       } else {
         entries.push({
           reviewId,
@@ -1164,24 +1487,57 @@ export class WeReadSyncService {
           ...(abstractText && thought ? { thought } : !abstractText && thought ? { thought } : {}),
           chapter,
           chapterUid,
+          ...(chapterIdx !== undefined ? { chapterIdx } : {}),
+          ...(wereadRange ? { wereadRange } : {}),
+          ...(rawCreateTs ? { remoteCreatedAt: rawCreateTs } : {}),
+          ...(rawUpdateTs ? { remoteUpdatedAt: rawUpdateTs } : {}),
           timestamp: createTime,
         })
       }
     }
 
-    const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
+    // Sort merged bookmarks, thoughts, and Pencil/Doodle page snapshots strictly in canonical book reading order:
+    // 1) Chapter table-of-contents order (`chapterIdx` ascending)
+    // 2) In-chapter character offset (`wereadRange` start ascending) so text highlights & doodles interleave naturally
+    // 3) Pure full-page doodles without character range fall back to ascending `remoteCreatedAt`
+    const indexedEntries = entries.map((item, origIdx) => ({
+      item,
+      origIdx,
+      chOrder: item.chapterIdx ?? inferChapterOrderFromTitle(item.chapter) ?? Number.MAX_SAFE_INTEGER,
+      rangeStart: parseWeReadRangeOffsets(item.wereadRange)?.start,
+    }))
+    indexedEntries.sort((a, b) => {
+      if (a.chOrder !== b.chOrder) return a.chOrder - b.chOrder
+      if (a.item.chapter && b.item.chapter && a.item.chapter !== b.item.chapter) {
+        return a.origIdx - b.origIdx
+      }
+      if (a.rangeStart !== undefined && b.rangeStart !== undefined && a.rangeStart !== b.rangeStart) {
+        return a.rangeStart - b.rangeStart
+      }
+      if (a.rangeStart !== undefined && b.rangeStart === undefined) return -1
+      if (a.rangeStart === undefined && b.rangeStart !== undefined) return 1
+      const tsA = a.item.remoteCreatedAt ?? a.item.remoteUpdatedAt ?? Number.MAX_SAFE_INTEGER
+      const tsB = b.item.remoteCreatedAt ?? b.item.remoteUpdatedAt ?? Number.MAX_SAFE_INTEGER
+      if (tsA !== tsB) return tsA - tsB
+      return a.origIdx - b.origIdx
+    })
+    const orderedEntries = indexedEntries.map((x) => x.item)
+
+    const chapters = new Set(orderedEntries.map((e) => e.chapter).filter(Boolean))
     return {
       bookId: cleanId,
       title,
       author,
       cover,
-      chapterCount: Math.max(entries.length > 0 ? 1 : 0, chapters.size, chapterMap.size),
+      chapterCount: Math.max(orderedEntries.length > 0 ? 1 : 0, chapters.size, chapterMap.size),
       bookmarkCount: rawBookmarks.length,
       reviewCount,
+      doodleCount,
       metadata,
       bookReviews,
       readingSecondsByDay: byDay,
-      entries,
+      notesComplete: hasNotes,
+      entries: orderedEntries,
     }
   }
 
@@ -1209,19 +1565,26 @@ export class WeReadSyncService {
   }
 
   private async clearSyncPause(path: string): Promise<void> {
-    await this.updateSyncState(path, (state) => ({
+    await this.updateSyncState(path, (state) => (state.retryAfterAt ?? 0) > Date.now() ? state : ({
       ...state,
       pauseReason: undefined,
+      retryAfterAt: undefined,
       nextRunAt: nextSyncTime(state.schedule, Date.now()),
     }))
   }
 
   async getSyncStatus(path: string): Promise<WeReadSyncStatus> {
-    const { readingSecondsByDay, ...state } = await this.readSyncState(path)
+    const { accountVid: _account, bindingId: _binding, readingSecondsByDay, recentManualTimestamps, ...state } = await this.readSyncState(path)
+    const auth = await this.loadAuth(path)
+    const now = Date.now()
+    const recent10m = (recentManualTimestamps ?? []).filter((ts) => now - ts <= MANUAL_GUARD_WINDOW_MS)
     return {
       ...state,
-      canRecheckAuthorization: state.pauseReason === LOGIN_EXPIRED && Boolean(await this.loadAuth(path)),
+      remoteDeletePolicy: state.remoteDeletePolicy ?? 'ask',
+      hasSavedCredentials: Boolean(auth),
+      canRecheckAuthorization: state.pauseReason === LOGIN_EXPIRED && Boolean(auth),
       dailyReadingAvailable: Boolean(readingSecondsByDay && Object.keys(readingSecondsByDay).length),
+      recentManualCount10m: recent10m.length,
     }
   }
 
@@ -1233,6 +1596,127 @@ export class WeReadSyncService {
       if (!Array.isArray(catalog.books)) throw new Error('微信读书书架未返回可验证的登录结果')
       await this.clearSyncPause(path)
       return { session: await this.getSessionStatus(path), sync: await this.getSyncStatus(path) }
+    })
+  }
+
+  /**
+   * Proactive connection check & single-flight session renewal from Ecosystem Connector or Paused Banner.
+   * Supports clearing transient rate-limit pause when `forceResume` is explicitly requested by the user.
+   */
+  async verifyAndRenewSession(
+    path: string,
+    options?: { forceResume?: boolean },
+  ): Promise<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }> {
+    return this.withSyncLease(path, async () => {
+      const auth = await this.loadAuth(path)
+      if (!auth) throw new Error(LOGIN_MISSING)
+      const currentSync = await this.readSyncState(path)
+      if ((currentSync.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(currentSync.pauseReason)
+      if (currentSync.pauseReason && currentSync.pauseReason !== LOGIN_EXPIRED && !options?.forceResume) {
+        throw new Error(currentSync.pauseReason)
+      }
+      const catalog = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, {
+        budget: { used: false },
+      })
+      if (!Array.isArray(catalog.books)) throw new Error('微信读书书架未返回可验证的登录结果')
+      await this.clearSyncPause(path)
+      return { session: await this.getSessionStatus(path), sync: await this.getSyncStatus(path) }
+    })
+  }
+
+  async evaluateRateGuard(
+    path: string,
+    options: { mode: WeReadSyncMode; targetBookCount?: number; wholeShelf?: boolean },
+  ): Promise<WeReadRateGuardWarning> {
+    const state = await this.readSyncState(path)
+    const now = Date.now()
+    const recent10m = (state.recentManualTimestamps ?? []).filter((ts) => now - ts <= MANUAL_GUARD_WINDOW_MS)
+    const reasons: string[] = []
+
+    if (state.lastManualSyncAt && now - state.lastManualSyncAt < MANUAL_RAPID_GAP_MS) {
+      const secAgo = Math.max(1, Math.round((now - state.lastManualSyncAt) / 1000))
+      reasons.push(`距离上次手动同步仅 ${secAgo} 秒`)
+    }
+    if (recent10m.length >= MANUAL_MAX_BURST_10M) {
+      reasons.push(`近 10 分钟内已手动请求 ${recent10m.length} 次`)
+    }
+    if (options.mode === 'full') {
+      if ((options.targetBookCount ?? 0) >= FULL_SYNC_LARGE_BOOK_THRESHOLD) {
+        reasons.push(`本次将全量重拉 ${options.targetBookCount} 本书目`)
+      }
+      if (
+        (options.wholeShelf ?? options.targetBookCount === undefined) &&
+        state.lastFullSyncAt &&
+        now - state.lastFullSyncAt < FULL_SYNC_COOLDOWN_MS
+      ) {
+        reasons.push('24 小时内已执行过整架覆盖重拉')
+      }
+    }
+
+    return {
+      triggered: reasons.length > 0,
+      reason:
+        reasons.length > 0
+          ? `${reasons.join('，')}。短时高频访问微信读书接口可能触发临时限流或掉线，建议优先使用增量同步或稍后再试；如确需执行可点击「已知晓风险，继续操作」。`
+          : '',
+      recentManualCount10m: recent10m.length,
+      lastManualSyncAt: state.lastManualSyncAt,
+      lastFullSyncAt: state.lastFullSyncAt,
+      targetBookCount: options.targetBookCount,
+    }
+  }
+
+  async recordManualRequestStamp(path: string, isFullAllShelf = false): Promise<void> {
+    const now = Date.now()
+    await this.updateSyncState(path, (state) => {
+      const recent = (state.recentManualTimestamps ?? []).filter((ts) => now - ts <= MANUAL_GUARD_WINDOW_MS)
+      recent.push(now)
+      return {
+        ...state,
+        recentManualTimestamps: recent.slice(-24),
+        lastManualSyncAt: now,
+        ...(isFullAllShelf ? { lastFullSyncAt: now } : {}),
+      }
+    })
+  }
+
+  async resolvePendingRemoteDeletes(
+    store: ReadingSpaceVaultStore,
+    params: {
+      action: 'delete' | 'tag' | 'dismiss'
+      archiveId?: string
+      forceDeleteProtected?: boolean
+    },
+  ): Promise<{ removedCount: number; taggedCount: number; sync: WeReadSyncStatus }> {
+    const path = store.getLibraryPath()
+    return this.withSyncLease(path, async () => {
+      const state = await this.readSyncState(path)
+      const groups = state.pendingRemoteDeletes ?? []
+      const targetGroups = params.archiveId
+        ? groups.filter((g) => g.archiveId === params.archiveId)
+        : groups
+      const remainingGroups = params.archiveId
+        ? groups.filter((g) => g.archiveId !== params.archiveId)
+        : []
+
+      let removedCount = 0
+      let taggedCount = 0
+      if (params.action === 'delete' || params.action === 'tag') {
+        const targetIds = Array.from(new Set(targetGroups.flatMap((g) => g.highlightIds)))
+        if (targetIds.length > 0) {
+          const res = await store.resolveWeReadRemoteDeletes(targetIds, params.action, {
+            forceDeleteProtected: params.forceDeleteProtected,
+          })
+          removedCount = res.removedCount
+          taggedCount = res.taggedCount
+        }
+      }
+
+      await this.updateSyncState(path, (cur) => ({
+        ...cur,
+        pendingRemoteDeletes: remainingGroups.length > 0 ? remainingGroups : undefined,
+      }))
+      return { removedCount, taggedCount, sync: await this.getSyncStatus(path) }
     })
   }
 
@@ -1251,109 +1735,250 @@ export class WeReadSyncService {
     return state.includeDailyReading ? state.readingSecondsByDay ?? {} : {}
   }
 
-  private async withSyncLease<T>(path: string, run: () => Promise<T>, jobId?: string): Promise<T> {
+  private async withSyncLease<T>(path: string, run: () => Promise<T>, jobId?: string, lockKey = WEREAD_SYNC_REL): Promise<T> {
     if (existsSync(join(path, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
-    const file = join(path, `${WEREAD_SYNC_REL}.lock`)
-    await mkdir(dirname(file), { recursive: true })
-    let lease
+    const file = join(path, lockKey + '.lock')
+    const claims = file + '.claims'
+    if ((await readSyncLease(file)).busy) throw new WeReadLeaseBusy()
+    await mkdir(claims, { recursive: true, mode: 0o700 })
+    const name = process.pid + '-' + randomUUID()
+    const claim = join(claims, name)
+    await mkdir(claim, { mode: 0o700 })
     try {
-      lease = await open(file, 'wx', 0o600)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const info = await stat(file).catch(() => null)
-      const owner = Number((await readFile(file, 'utf8').catch(() => '')).split('\n')[0])
-      let ownerGone = false
-      if (owner > 0 && info && Date.now() - info.mtimeMs > MIN_SYNC_GAP) {
-        try { process.kill(owner, 0) } catch (probeError) {
-          ownerGone = (probeError as NodeJS.ErrnoException).code === 'ESRCH'
-        }
+      // Publish before scanning. The later claimant must see an earlier, still-held claim.
+      // Simultaneous claimants may both defer. Orphan cleanup addresses only immutable names.
+      for (const entry of await readdir(claims)) {
+        if (entry === name) continue
+        const owner = /^(\d+)-[a-f0-9-]{36}$/.exec(entry)
+        if (!owner || isSyncOwnerAlive(Number(owner[1]))) throw new WeReadLeaseBusy()
+        await rmdir(join(claims, entry)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+        })
       }
-      if (!ownerGone) throw new Error('微信读书正在同步，请稍候')
-      const latest = await stat(file).catch(() => null)
-      if (!info || !latest || info.ino !== latest.ino) throw new Error('微信读书正在同步，请稍候')
-      await rm(file, { force: true })
-      lease = await open(file, 'wx', 0o600)
-    }
-    try {
-      await lease.writeFile(jobId ? `${process.pid}\n${jobId}` : String(process.pid))
-      return await run()
+      const previous = await readSyncLease(file)
+      if (previous.busy) throw new WeReadLeaseBusy()
+      if (previous.exists) await rm(file, { force: true })
+      const lease = await open(file, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'EEXIST') throw new WeReadLeaseBusy()
+        throw error
+      })
+      try {
+        await lease.writeFile([process.pid, jobId ?? '', name].join('\n'))
+        return await run()
+      } finally {
+        await lease.close()
+        await rm(file, { force: true })
+      }
     } finally {
-      await lease.close()
-      await rm(file, { force: true })
+      await rmdir(claim)
     }
   }
 
+  private readJob(path: string): Promise<WeReadJobRecord | undefined> {
+    return readFile(join(path, WEREAD_JOB_REL), 'utf8')
+      .then((json) => {
+        const job = JSON.parse(json) as WeReadJobRecord
+        return job && typeof job.id === 'string' && Array.isArray(job.failures) && Array.isArray(job.updatedBooks) ? job : undefined
+      })
+      .catch(() => undefined)
+  }
+
+  private stopFile(path: string, id: string): string {
+    return join(path, WEREAD_JOB_REL + '.stop-' + id)
+  }
+
   async getSyncJob(path: string): Promise<WeReadSyncJobStatus> {
-    const [record, lease] = await Promise.all([
-      readFile(join(path, WEREAD_JOB_REL), 'utf8').then((json) => JSON.parse(json) as WeReadJobRecord).catch(() => undefined),
-      readFile(join(path, `${WEREAD_SYNC_REL}.lock`), 'utf8').catch(() => undefined),
-    ])
-    const [owner, jobId] = lease?.split('\n') ?? []
-    const pid = Number(owner)
-    const busy = lease !== undefined && (!lease.trim() || isSyncOwnerAlive(pid))
-    if (!record) return { busy }
-    const { ownerPid, ...job } = record
-    if (job.state === 'running' && (!busy || pid !== ownerPid || jobId !== job.id)) {
-      return { busy, job: { ...job, state: 'interrupted', currentTitle: undefined, message: '宿主已结束此批同步，已入库的书籍可继续使用。' } }
+    const [record, lease] = await Promise.all([this.readJob(path), readSyncLease(join(path, WEREAD_SYNC_REL + '.lock'))])
+    if (!record) return { busy: lease.busy }
+    const { ownerPid, plan, ...job } = record
+    if (plan?.bindingId && plan.bindingId !== (await this.readSyncState(path)).bindingId && !lease.busy) return { busy: false }
+    const active = job.state === 'running' || job.state === 'stopping'
+    if (active && (!lease.busy || lease.pid !== ownerPid || lease.jobId !== job.id)) {
+      return { busy: lease.busy, job: { ...job, canResume: !!plan, state: 'interrupted', currentTitle: undefined, message: '宿主已结束此批同步，已入库的书籍可继续使用。' } }
     }
-    return { busy: busy || job.state === 'running', job }
+    if (active && /^[0-9a-f-]{36}$/i.test(job.id) && existsSync(this.stopFile(path, job.id))) {
+      return { busy: true, job: { ...job, state: 'stopping' } }
+    }
+    return { busy: lease.busy, job }
+  }
+
+  async cancelSync(path: string, id: string): Promise<WeReadSyncJobStatus> {
+    if (existsSync(join(path, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('无效的同步批次')
+    const current = await this.getSyncJob(path)
+    if (current.job?.id !== id || !current.busy || current.job.state !== 'running') return current
+    const stop = this.stopFile(path, id)
+    await writeFile(stop, '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error
+    })
+    this.activeJobs.get(id)?.controller.abort('stopped')
+    const latest = await this.getSyncJob(path)
+    if (latest.job?.id !== id || latest.job.state !== 'stopping') await rm(stop, { force: true })
+    return latest
+  }
+
+  private readonly activeJobs = new Map<string, { controller: AbortController; work: Promise<void> }>()
+
+  async shutdown(): Promise<void> {
+    const jobs = [...this.activeJobs.values()]
+    for (const job of jobs) job.controller.abort('interrupted')
+    await Promise.allSettled(jobs.map(({ work }) => work))
   }
 
   startSync(
     store: ReadingSpaceVaultStore,
-    options: { mode: WeReadSyncMode; bookIds?: string[]; tags?: string[] },
+    options: {
+      mode: WeReadSyncMode
+      bookIds?: string[]
+      tags?: string[]
+      restoreDismissed?: boolean
+      resumeJobId?: string
+      scheduled?: { startup: boolean }
+      recordManual?: boolean
+    },
   ): Promise<WeReadSyncJob> {
     const path = store.getLibraryPath()
     const id = randomUUID()
-    return new Promise((resolve, reject) => {
-      void this.withSyncLease(path, async () => {
-        const settings = await this.readSyncState(path)
-        if (settings.pauseReason) throw new WeReadPauseError(settings.pauseReason)
-        if (!(await this.loadAuth(path))) throw new WeReadPauseError(LOGIN_MISSING)
+    const controller = new AbortController()
+    const signal = controller.signal
+    const stop = this.stopFile(path, id)
+    const pollStop = () => { if (existsSync(stop)) controller.abort('stopped') }
+    const checkStop = () => { pollStop(); signal.throwIfAborted() }
 
+    return new Promise((resolve, reject) => {
+      const work = this.withSyncLease(path, async () => {
+        checkStop()
+        const settings = await this.readSyncState(path)
+        if (settings.pauseReason || (settings.retryAfterAt ?? 0) > Date.now()) {
+          throw new WeReadPauseError(settings.pauseReason ?? '微信读书连接仍在冷却中')
+        }
+        const auth = await this.loadAuth(path)
+        if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
         const now = Date.now()
+        if (options.scheduled && (settings.schedule === 'off' || now - (settings.lastAttemptAt ?? 0) < MIN_SYNC_GAP ||
+          (settings.schedule === 'startup' ? !options.scheduled.startup : now < (settings.nextRunAt ?? 0)))) throw new WeReadLeaseBusy()
+        const previous = options.resumeJobId ? await this.readJob(path) : undefined
+        const previousPlan = previous?.plan
+        if (options.resumeJobId && (!previous || previous.id !== options.resumeJobId || !previousPlan ||
+          previousPlan.accountVid !== auth.cookies.wr_vid || previousPlan.bindingId !== settings.bindingId ||
+          (!previous.canResume && previous.state !== 'running' && previous.state !== 'stopping'))) {
+          throw new Error('此批次无法继续，请重新发起增量同步')
+        }
+
+        const mode = previous?.mode ?? options.mode
+        const plan: WeReadJobPlan = previousPlan ?? {
+          accountVid: auth.cookies.wr_vid,
+          bindingId: settings.bindingId,
+          selection: options.bookIds,
+          tags: options.tags ?? [],
+          restoreDismissed: options.restoreDismissed,
+          remoteDeletePolicy: options.scheduled && settings.remoteDeletePolicy === 'ask' ? 'tag' : settings.remoteDeletePolicy ?? 'ask',
+          scheduled: !!options.scheduled,
+        }
+        const already = previous?.updatedBooks ?? []
         let job: WeReadSyncJob = {
-          id, mode: options.mode, state: 'running',
-          processed: 0, updated: 0, skipped: 0, highlights: 0, failures: [], updatedBooks: [],
+          id, mode, state: 'running',
+          total: plan.books?.length, processed: already.length, updated: already.length, skipped: previous?.skipped ?? 0,
+          highlights: previous?.highlights ?? 0, failures: [], updatedBooks: already,
           startedAt: now, updatedAt: now,
         }
         const report = async (patch: Partial<WeReadSyncJob>) => {
-          job = { ...job, ...patch, updatedAt: Date.now() }
-          const file = join(path, WEREAD_JOB_REL)
-          const temporary = `${file}.${randomUUID()}.tmp`
-          await writeFile(temporary, JSON.stringify({ ...job, ownerPid: process.pid }), { mode: 0o600 })
-          await rename(temporary, file)
+          const next = { ...job, ...patch, updatedAt: Date.now() }
+          await writeJobRecord(join(path, WEREAD_JOB_REL), { ...next, ownerPid: process.pid, plan })
+          job = next
         }
-        await report({})
-        resolve(job)
-
+        const poll = setInterval(pollStop, 150)
+        poll.unref()
         try {
-          await this.updateSyncState(path, (state) => ({ ...state, lastAttemptAt: now }))
-          const full = options.mode === 'full'
-          const budget = { used: false }
-          const catalog = await this.fetchNotebooks(store, { full, budget })
-          const selection = options.bookIds ? new Set(options.bookIds) : undefined
-          const selected = selection && !full ? catalog.filter((book) => selection.has(book.bookId)) : catalog
-          const changed = full ? selected : selected.filter((book) => book.syncStatus !== 'current')
-          await report({ total: changed.length, skipped: (selection?.size ?? selected.length) - changed.length })
-          const result = await this.runSync(store, changed, options.tags ?? [], budget, {
+          await report({})
+          await this.updateSyncState(path, (state) => ({
+            ...state, lastAttemptAt: now,
+            ...(options.scheduled ? { nextRunAt: nextSyncTime(state.schedule, now) } : {}),
+          }))
+          if (options.recordManual) await this.recordManualRequestStamp(path, mode === 'full' && !plan.selection?.length)
+          resolve(job)
+          const full = mode === 'full'
+          const budget: RenewalBudget = { used: false, accountVid: plan.accountVid, signal, checkStop }
+          if (!plan.books) {
+            const selection = plan.selection?.length ? new Set(plan.selection) : undefined
+            const catalog = await this.fetchNotebooks(store, { full: full && !selection, forceRefresh: !plan.scheduled, budget })
+            await this.addMissingNotebookBooks(store, catalog, budget.accountVid, selection)
+            checkStop()
+            const selected = selection ? catalog.filter((book) => selection.has(book.bookId)) : catalog
+            let changed = full || selection ? selected : selected.filter((book) => book.syncStatus !== 'current')
+            if (plan.scheduled) changed = changed.slice(0, 10)
+            plan.books = [...new Map(changed.map((book) => [book.bookId, book])).values()]
+            await report({ total: plan.books.length, skipped: (selection?.size ?? selected.length) - plan.books.length })
+          }
+          const completedBooks = new Set(already.map(({ bookId }) => bookId))
+          const remaining = plan.books.filter(({ bookId }) => !completedBooks.has(bookId))
+          const initialHighlights = job.highlights
+          const result = await this.runSync(store, remaining, plan.tags, budget, {
             full,
-            report,
+            forceLiveFetch: !!plan.selection,
+            restoreDismissed: plan.restoreDismissed,
+            remoteDeletePolicy: plan.remoteDeletePolicy,
+            autoScheduled: !!options.scheduled,
+            signal,
+            report: (patch) => report(patch.updatedBooks ? {
+              ...patch,
+              updated: already.length + (patch.updated ?? 0),
+              processed: already.length + (patch.processed ?? 0),
+              highlights: initialHighlights + (patch.highlights ?? 0),
+              updatedBooks: [...already, ...patch.updatedBooks],
+            } : patch),
           })
+          checkStop()
           await report({
-            state: result.pausedReason ? 'paused' : result.failures.length > 0 && result.totalBooks === 0 ? 'failed' : 'completed',
+            state: result.pausedReason ? 'paused' : result.failures.length > 0 && job.updated === 0 ? 'failed' : 'completed',
+            canResume: job.updated < plan.books.length,
             message: result.pausedReason,
             currentTitle: undefined,
+            finishedAt: Date.now(),
           })
         } catch (error) {
+          const stopped = signal.aborted
           await report({
-            state: error instanceof WeReadPauseError ? 'paused' : 'failed',
-            message: error instanceof Error ? error.message : '微信读书同步未完成',
+            state: stopped ? signal.reason === 'stopped' ? 'stopped' : 'interrupted'
+              : error instanceof WeReadPauseError ? 'paused' : 'failed',
+            canResume: !plan.books || job.updated < plan.books.length,
+            message: stopped ? undefined : error instanceof Error ? error.message : '微信读书同步未完成',
             currentTitle: undefined,
+            finishedAt: Date.now(),
           })
+          reject(error)
+        } finally {
+          clearInterval(poll)
+          await rm(stop, { force: true }).catch(() => {})
         }
-      }, id).catch(reject)
+      }, id).then(() => {}).catch(reject).finally(() => { this.activeJobs.delete(id) })
+      this.activeJobs.set(id, { controller, work })
     })
+  }
+
+  private async addMissingNotebookBooks(
+    store: ReadingSpaceVaultStore,
+    catalog: WeReadRemoteBookItem[],
+    account: string | undefined,
+    selection?: ReadonlySet<string>,
+  ): Promise<void> {
+    if (!account) return
+    const present = new Set(catalog.map((book) => book.bookId))
+    for (const archive of await store.listArchives()) {
+      const meta = archive.wereadMeta
+      if (!meta || meta.accountVid !== account || !archive.sourceUrl?.startsWith('weread://book-id/')) continue
+      if (present.has(meta.bookId) || (selection && !selection.has(meta.bookId))) continue
+      const hadNotes = Boolean(meta.bookmarkCount || meta.doodleCount || meta.thoughtCount)
+      if (!selection && !hadNotes) continue
+      // A book can disappear from the notebook list when its last note is removed.
+      // Verify both note lists before treating its entries as deleted.
+      catalog.push({
+        bookId: meta.bookId, title: archive.title, author: archive.author, kind: meta.kind,
+        noteCount: 0, bookmarkCount: 0, reviewCount: 0, progress: meta.progress,
+        readingSeconds: meta.readingSeconds, syncStatus: 'updated',
+      })
+      present.add(meta.bookId)
+    }
   }
 
   async syncSelectedBooks(
@@ -1365,7 +1990,9 @@ export class WeReadSyncService {
     return this.withSyncLease(path, async () => {
       const state = await this.readSyncState(path)
       if (state.pauseReason) throw new WeReadPauseError(state.pauseReason)
-      return this.runSync(store, books, tags, { used: false })
+      return this.runSync(store, books, tags, { used: false }, {
+        remoteDeletePolicy: state.remoteDeletePolicy ?? 'ask',
+      })
     })
   }
 
@@ -1374,121 +2001,169 @@ export class WeReadSyncService {
     books: Array<Partial<WeReadRemoteBookItem> & Pick<WeReadRemoteBookItem, 'bookId'>>,
     tags: string[],
     budget: RenewalBudget,
-    options: { full?: boolean; signal?: AbortSignal; report?: (patch: Partial<WeReadSyncJob>) => Promise<void> } = {},
+    options: {
+      full?: boolean
+      forceLiveFetch?: boolean
+      restoreDismissed?: boolean
+      autoScheduled?: boolean
+      remoteDeletePolicy?: WeReadRemoteDeletePolicy
+      signal?: AbortSignal
+      report?: (patch: Partial<WeReadSyncJob>) => Promise<void>
+    } = {},
   ): Promise<WeReadSyncBatchResult> {
-    const { signal, full, report } = options
+    const { signal, full, forceLiveFetch, restoreDismissed, autoScheduled, report } = options
     const path = store.getLibraryPath()
     const results: WeReadImportResult[] = []
     const failures: WeReadSyncBatchResult['failures'] = []
+    const newlyDetectedDeletes: WeReadPendingRemoteDeleteGroup[] = []
+    const comparedArchives = new Set<string>()
     let pausedReason: string | undefined
     const daySeconds: Record<string, number> = {}
     const byId = [...new Map(books.map((book) => [book.bookId, book])).values()]
-    const existing = new Map((await store.listArchives()).map((archive) => [archive.sourceUrl, archive]))
+    const accountVid = await this.boundAccount(store)
+    budget.accountVid ??= accountVid
+    const existing = new Map((await store.listArchives()).filter((a) => a.wereadMeta?.accountVid === accountVid)
+      .map((archive) => [archive.sourceUrl, archive]))
     if (byId.length && !report) await this.updateSyncState(path, (state) => ({ ...state, lastAttemptAt: Date.now() }))
     let previousRemoteFinishedAt = 0
-    try {
-      for (const book of byId) {
-        signal?.throwIfAborted()
-        if (signal && (await this.readSyncState(path)).schedule === 'off') break
+    for (const book of byId) {
+      signal?.throwIfAborted()
+      if (autoScheduled && (await this.readSyncState(path)).schedule === 'off') {
+        pausedReason = '定时同步已关闭'
+        break
+      }
 
-        const archive = existing.get(`weread://book-id/${encodeURIComponent(book.bookId)}`)
-        const watermark = syncWatermark(book)
-        const stable = archive && watermark !== undefined && archive.wereadMeta?.watermark === watermark
-        const avatarNeeded = needsAccountAvatar(book.bookId, archive?.wereadMeta)
-          || Boolean(full && book.bookId.startsWith('MP_WXS_') && !archive?.wereadMeta?.avatarCached)
-        const emptyNotes = Boolean(full && book.noteCount === 0 && hasEmptySyncedNotes(archive?.wereadMeta))
-        const unexpectedEmptyNotes = book.noteCount === 0 && Boolean(
-          archive?.wereadMeta?.bookmarkCount || archive?.wereadMeta?.thoughtCount,
-        )
-        const progressOnly = !full && stable && needsBookProgress(book.bookId, archive.wereadMeta)
-        const avatarOnly = !full && avatarNeeded && (stable || unexpectedEmptyNotes)
-        const metadataOnly = Boolean(archive && (emptyNotes || progressOnly || avatarOnly))
-        const useProgress = metadataOnly && !book.bookId.startsWith('MP_WXS_') && (emptyNotes || progressOnly)
-        const progressFromShelf = book.progress !== undefined && book.readingSeconds !== undefined
-        const usesNetwork = !metadataOnly || avatarNeeded || (useProgress && !progressFromShelf)
-        if (usesNetwork && previousRemoteFinishedAt) {
-          const interval = 1200 + Math.floor(Math.random() * 1301)
-          const remaining = previousRemoteFinishedAt + interval - Date.now()
-          if (remaining > 0) await wait(remaining, undefined, { signal })
-        }
-        await report?.({ currentTitle: book.title })
-        try {
-          if (archive && metadataOnly) {
-            const metrics = useProgress && !progressFromShelf ? await this.fetchBookProgress(path, book.bookId, budget) : {}
-            const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget) : undefined
-            signal?.throwIfAborted()
-            let updated = archive
-            if (emptyNotes || useProgress || tags.length > 0) {
-              updated = await store.refreshWeReadArchiveProgress(archive.id, book.bookId, {
-                ...readBookMetrics(metrics, book),
-                ...(book.category ? { category: book.category } : {}),
-                ...(watermark !== undefined ? { watermark } : {}),
-                ...(useProgress ? { progressCheckedAt: Date.now() } : {}),
-              }, tags, { title: book.title ?? archive.title, author: book.author })
-            }
-            if (avatar !== undefined) updated = await store.refreshWeReadAccountAvatar(updated, book.bookId, avatar)
-            results.push({ archive: updated, importedHighlights: 0, thoughtCount: 0, chapterCount: updated.wereadMeta?.chapterCount ?? 0 })
-          } else {
-            const fallback = !full && unexpectedEmptyNotes ? { ...book, noteCount: undefined } : book
-            const preview = await this.fetchBookPreview(path, book.bookId, fallback, budget, full)
-            if (!full && unexpectedEmptyNotes && preview.entries.length === 0 && !preview.bookReviews?.length) {
-              throw new Error('微信读书未返回已有划线和想法，已保留本地文稿。可用全量覆盖重新核对。')
-            }
-            if (preview.metadata && watermark !== undefined) preview.metadata.watermark = watermark
-            const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget).catch((error: unknown) => {
-              if (error instanceof WeReadPauseError) throw error
-              return undefined
-            }) : undefined
-            signal?.throwIfAborted()
-            const imported = await store.importWeReadOnlineBook(preview, tags, full)
-            if (avatar !== undefined) {
-              try {
-                imported.archive = await store.refreshWeReadAccountAvatar(imported.archive, book.bookId, avatar)
-              } catch {
-                // The next incremental sync can retry a temporary avatar download failure.
-              }
-            }
-            results.push(imported)
-            for (const [date, seconds] of Object.entries(preview.readingSecondsByDay ?? {})) {
-              daySeconds[date] = Math.max(daySeconds[date] ?? 0, seconds)
-            }
-          }
-        } catch (error) {
+      const archive = existing.get(`weread://book-id/${encodeURIComponent(book.bookId)}`)
+      const watermark = syncWatermark(book)
+      const stable = !forceLiveFetch && archive && watermark !== undefined && archive.wereadMeta?.watermark === watermark
+        && !needsDoodleBackfill(book, archive.wereadMeta)
+      const avatarNeeded = needsAccountAvatar(book.bookId, archive?.wereadMeta)
+        || Boolean(full && book.bookId.startsWith('MP_WXS_') && !archive?.wereadMeta?.avatarCached)
+      const emptyNotes = Boolean(full && !forceLiveFetch && book.noteCount === 0 && hasEmptySyncedNotes(archive?.wereadMeta))
+      const unexpectedEmptyNotes = book.noteCount === 0 && Boolean(
+        archive?.wereadMeta?.bookmarkCount || archive?.wereadMeta?.thoughtCount || archive?.wereadMeta?.doodleCount,
+      )
+      const progressOnly = !full && !forceLiveFetch && stable && needsBookProgress(book.bookId, archive.wereadMeta)
+      const avatarOnly = !full && !forceLiveFetch && avatarNeeded && (stable || unexpectedEmptyNotes)
+      const metadataOnly = Boolean(archive && (emptyNotes || progressOnly || avatarOnly))
+      const useProgress = metadataOnly && !book.bookId.startsWith('MP_WXS_') && (emptyNotes || progressOnly)
+      const progressFromShelf = book.progress !== undefined && book.readingSeconds !== undefined
+      const usesNetwork = !metadataOnly || avatarNeeded || (useProgress && !progressFromShelf)
+      if (usesNetwork && previousRemoteFinishedAt) {
+        const interval = byId.length > 5 ? 2500 : 1200
+        const remaining = previousRemoteFinishedAt + interval - Date.now()
+        if (remaining > 0) await wait(remaining, undefined, { signal })
+      }
+      const committed = results.length
+      let incompleteDoodle = false
+      await report?.({ currentTitle: book.title })
+      try {
+        if (archive && metadataOnly) {
+          const metrics = useProgress && !progressFromShelf ? await this.fetchBookProgress(path, book.bookId, budget) : {}
+          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget) : undefined
           signal?.throwIfAborted()
-          if (error instanceof WeReadPauseError) {
-            await this.pause(path, error.message)
-            if (!results.length) throw error
-            pausedReason = error.message
-            break
+          let updated = archive
+          if (emptyNotes || useProgress || tags.length > 0) {
+            updated = await store.refreshWeReadArchiveProgress(archive.id, book.bookId, {
+              ...readBookMetrics(metrics, book),
+              ...(book.category ? { category: book.category } : {}),
+              ...(watermark !== undefined ? { watermark } : {}),
+              ...(useProgress ? { progressCheckedAt: Date.now() } : {}),
+            }, tags, { title: book.title ?? archive.title, author: book.author })
           }
-          failures.push({
-            bookId: book.bookId,
-            title: book.title || '微信读书书目',
-            message: error instanceof Error ? error.message : '同步失败',
+          if (avatar !== undefined) updated = await store.refreshWeReadAccountAvatar(updated, book.bookId, avatar, signal)
+          results.push({ archive: updated, importedHighlights: 0, thoughtCount: 0, chapterCount: updated.wereadMeta?.chapterCount ?? 0 })
+        } else {
+          const requiresNotes = Boolean(full || forceLiveFetch || (archive && !hasEmptySyncedNotes(archive.wereadMeta)))
+          const preview = await this.fetchBookPreview(path, book.bookId, book, budget, requiresNotes)
+          if (preview.metadata && watermark !== undefined) preview.metadata.watermark = watermark
+          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget).catch((error: unknown) => {
+            if (error instanceof WeReadPauseError) throw error
+            return undefined
+          }) : undefined
+          signal?.throwIfAborted()
+
+          const configuredPolicy = options.remoteDeletePolicy ?? 'ask'
+          const effectivePolicy: WeReadRemoteDeletePolicy = autoScheduled && configuredPolicy === 'ask'
+            ? 'tag'
+            : configuredPolicy
+
+          const imported = await store.importWeReadOnlineBook(preview, tags, full, {
+            restoreDismissed: Boolean(restoreDismissed),
+            remoteDeletePolicy: effectivePolicy,
+            signal,
           })
-        } finally {
-          if (usesNetwork) previousRemoteFinishedAt = Date.now()
+          incompleteDoodle = imported.archive.wereadMeta?.doodleChecked === false &&
+            preview.entries.some(({ pencilImageUrl }) => Boolean(pencilImageUrl))
+          if (preview.notesComplete) comparedArchives.add(imported.archive.id)
+          if (imported.remoteDeletedIds?.length) {
+            newlyDetectedDeletes.push({
+              archiveId: imported.archive.id,
+              bookId: book.bookId,
+              bookTitle: imported.archive.title,
+              highlightIds: imported.remoteDeletedIds,
+              protectedHighlightIds: imported.protectedRemoteDeletedIds ?? [],
+              detectedAt: Date.now(),
+            })
+          }
+          if (avatar !== undefined) {
+            try {
+              imported.archive = await store.refreshWeReadAccountAvatar(imported.archive, book.bookId, avatar, signal)
+            } catch {
+              // The next incremental sync can retry a temporary avatar download failure.
+            }
+          }
+          results.push(imported)
+          for (const [date, seconds] of Object.entries(preview.readingSecondsByDay ?? {})) {
+            daySeconds[date] = Math.max(daySeconds[date] ?? 0, seconds)
+          }
         }
-        await report?.({
-          currentTitle: undefined,
-          processed: results.length + failures.length,
-          updated: results.length,
-          highlights: results.reduce((sum, result) => sum + result.importedHighlights, 0),
-          failures,
-          updatedBooks: results.flatMap(({ archive }) => archive.wereadMeta
-            ? [{ bookId: archive.wereadMeta.bookId, progress: archive.wereadMeta.progress }] : []),
+      } catch (error) {
+        signal?.throwIfAborted()
+        if (error instanceof WeReadPauseError) {
+          await this.pause(path, error)
+          if (!results.length) throw error
+          pausedReason = error.message
+          break
+        }
+        failures.push({
+          bookId: book.bookId,
+          title: book.title || '微信读书书目',
+          message: error instanceof Error ? error.message : '同步失败',
+        })
+      } finally {
+        if (usesNetwork) previousRemoteFinishedAt = Date.now()
+      }
+      if (results.length > committed) {
+        const result = results[results.length - 1]
+        const detected = newlyDetectedDeletes.find(({ archiveId }) => archiveId === result.archive.id)
+        await this.updateSyncState(path, (state) => {
+          const byArchive = new Map((state.pendingRemoteDeletes ?? []).map((group) => [group.archiveId, group]))
+          if (detected) byArchive.set(detected.archiveId, detected)
+          else if (comparedArchives.has(result.archive.id)) byArchive.delete(result.archive.id)
+          const pending = [...byArchive.values()]
+          const days = { ...state.readingSecondsByDay }
+          for (const [date, seconds] of Object.entries(daySeconds)) days[date] = Math.max(days[date] ?? 0, seconds)
+          return {
+            ...state, lastSyncedAt: Date.now(),
+            pendingRemoteDeletes: pending.length ? pending : undefined,
+            readingSecondsByDay: Object.fromEntries(Object.entries(days).sort(([a], [b]) => a.localeCompare(b)).slice(-120)),
+          }
         })
       }
-    } finally {
-      if (results.length) {
-        await this.updateSyncState(path, (state) => ({
-          ...state,
-          lastSyncedAt: Date.now(),
-          readingSecondsByDay: Object.fromEntries(
-            Object.entries({ ...state.readingSecondsByDay, ...daySeconds }).sort(([a], [b]) => a.localeCompare(b)).slice(-120),
-          ),
-        }))
-      }
+      if (incompleteDoodle) signal?.throwIfAborted()
+      await report?.({
+        currentTitle: undefined,
+        processed: results.length + failures.length,
+        updated: results.length,
+        highlights: results.reduce((sum, result) => sum + result.importedHighlights, 0),
+        pendingRemoteDeleteCount: newlyDetectedDeletes.reduce((sum, g) => sum + g.highlightIds.length, 0) || undefined,
+        taggedRemoteDeleted: results.reduce((sum, r) => sum + (r.taggedRemoteDeletedCount ?? 0), 0) || undefined,
+        removedRemoteDeleted: results.reduce((sum, r) => sum + (r.removedRemoteDeletedCount ?? 0), 0) || undefined,
+        failures,
+        updatedBooks: results.flatMap(({ archive }) => archive.wereadMeta
+          ? [{ bookId: archive.wereadMeta.bookId, progress: archive.wereadMeta.progress }] : []),
+      })
     }
     return {
       results,
@@ -1497,46 +2172,36 @@ export class WeReadSyncService {
       totalBooks: results.length,
       totalHighlights: results.reduce((sum, result) => sum + result.importedHighlights, 0),
       totalThoughts: results.reduce((sum, result) => sum + result.thoughtCount, 0),
+      ...(newlyDetectedDeletes.length ? { pendingRemoteDeletes: newlyDetectedDeletes } : {}),
     }
   }
 
-  private async pause(path: string, message: string): Promise<void> {
-    await this.updateSyncState(path, (state) => ({ ...state, pauseReason: message, nextRunAt: undefined }))
+  private async pause(path: string, error: string | WeReadPauseError): Promise<void> {
+    const retryAfterAt = typeof error === 'string' ? undefined : error.retryAfterAt
+    await this.updateSyncState(path, (state) => {
+      if ((state.retryAfterAt ?? 0) > Math.max(Date.now(), retryAfterAt ?? 0)) return state
+      return { ...state, pauseReason: typeof error === 'string' ? error : error.message, retryAfterAt, nextRunAt: undefined }
+    })
   }
 
   startAutoSync(getStore: () => ReadingSpaceVaultStore | null): () => void {
-    const controller = new AbortController()
     let running = false
+    let disposed = false
     const tick = async (atStartup: boolean) => {
-      if (running || controller.signal.aborted) return
-      const store = getStore()
-      if (!store) return
-      const path = store.getLibraryPath()
+      if (running || disposed) return
       running = true
       try {
+        const store = getStore()
+        if (!store) return
+        const path = store.getLibraryPath()
         const state = await this.readSyncState(path)
         const now = Date.now()
         if (state.schedule === 'off' || state.pauseReason ||
           now - (state.lastAttemptAt ?? 0) < MIN_SYNC_GAP || !(await this.loadAuth(path))) return
         if (state.schedule === 'startup' ? !atStartup : now < (state.nextRunAt ?? 0)) return
-        await this.withSyncLease(path, async () => {
-          const latest = await this.readSyncState(path)
-          if (latest.schedule === 'off' || latest.pauseReason || now - (latest.lastAttemptAt ?? 0) < MIN_SYNC_GAP ||
-            (latest.schedule === 'startup' ? !atStartup : now < (latest.nextRunAt ?? 0))) return
-          await this.updateSyncState(path, (current) => ({
-            ...current, lastAttemptAt: now, nextRunAt: nextSyncTime(current.schedule, now),
-          }))
-          const budget = { used: false }
-          try {
-            controller.signal.throwIfAborted()
-            const books = await this.fetchNotebooks(store, { budget })
-            await this.runSync(store, books.filter((book) => book.syncStatus !== 'current').slice(0, 10), [], budget, { signal: controller.signal })
-          } catch (error) {
-            if (error instanceof WeReadPauseError) await this.pause(path, error.message)
-          }
-        })
+        if (!disposed) await this.startSync(store, { mode: 'incremental', scheduled: { startup: atStartup } })
       } catch {
-        // A parallel Desktop/Web host can hold the lease. The next tick checks the persisted schedule.
+        // The next tick uses the persisted schedule and pause state.
       } finally {
         running = false
       }
@@ -1544,9 +2209,6 @@ export class WeReadSyncService {
     void tick(true)
     const timer = setInterval(() => void tick(false), 60_000)
     timer.unref()
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-    }
+    return () => { disposed = true; clearInterval(timer) }
   }
 }

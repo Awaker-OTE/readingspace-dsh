@@ -39,7 +39,7 @@ const READINGSPACE_PLATFORMS: readonly PlatformItem[] = [
     name: 'DeepSeek Harness (DSH)',
     badge: '当前端',
     current: true,
-    desc: 'AI 对话伴读、可视化回复图表、独立藏书文献库（PDF / EPUB / MD / 网页剪藏）、智能摘录卡片、思维导图、Edge/云端语音与本地多端接收中枢',
+    desc: 'AI 对话伴读、可视化回复图表、独立藏书文献库（PDF / EPUB / MD / 网页剪藏）、智能摘录卡片、速记板、思维导图、Edge/云端语音与本地多端接收中枢',
     href: GITHUB_REPO_URL,
     linkLabel: 'GitHub 源码仓库',
   },

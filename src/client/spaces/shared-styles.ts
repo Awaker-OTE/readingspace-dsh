@@ -1,4 +1,5 @@
 import type React from 'react'
+import { useEffect, useState } from 'react'
 import type {
   AnnotationStyle,
   BuiltinHighlightColor,
@@ -10,6 +11,25 @@ import type {
 import { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE, normalizeHighlightPalette } from '../../core/highlight-palette.ts'
 
 export { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE }
+
+/** Leave the upstream retry deadline visible until the connection can be checked again. */
+export function useWeReadRetryTime(retryAfterAt?: number): string {
+  const [, refresh] = useState(0)
+  useEffect(() => {
+    if (!retryAfterAt || !Number.isFinite(retryAfterAt) || retryAfterAt <= Date.now()) return
+    let timer: ReturnType<typeof setTimeout>
+    const schedule = () => {
+      const remaining = retryAfterAt - Date.now()
+      if (remaining <= 0) refresh((n) => n + 1)
+      else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647))
+    }
+    schedule()
+    return () => clearTimeout(timer)
+  }, [retryAfterAt])
+  return retryAfterAt && retryAfterAt > Date.now() && Number.isFinite(retryAfterAt)
+    ? new Date(retryAfterAt).toLocaleString(undefined, { hour12: false })
+    : ''
+}
 
 export const PRESET_CUSTOM_PALETTE_SWATCHES: ReadonlyArray<{ hex: string; suggestedLabel: string }> = [
   { hex: '#0d9488', suggestedLabel: '金句摘抄' },

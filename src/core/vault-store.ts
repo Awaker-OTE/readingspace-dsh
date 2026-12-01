@@ -2,11 +2,18 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join, normalize, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, posix, relative, resolve, sep } from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { fetchAndExtractWebArticle } from '../host/web-extractor.ts'
 import { extractEpubCoverImage, extractEpubPlainText, inspectEpubBook } from './epub-service.ts'
+import {
+  compareHighlightBookOrder,
+  inferChapterOrderFromTitle,
+  parseWeReadRangeOffsets,
+  resolveHighlightChapterOrder,
+} from './book-order.ts'
 import { moveListItem } from './list-order.ts'
+import { isLookupMarkDue } from './lookup-review.ts'
 import {
   SEED_ARCHIVES,
   SEED_HIGHLIGHTS,
@@ -19,6 +26,7 @@ import {
   type AnnotationStyle,
   type ArchiveItem,
   type ArchiveItemType,
+  type ArchiveNoteMetrics,
   type BackupImportResult,
   type BackupRestoreMode,
   type BridgeRuntimeStatus,
@@ -27,6 +35,8 @@ import {
   type FileMappingData,
   type GlobalSearchResult,
   type HighlightColor,
+  type HighlightFeatureFilter,
+  type HighlightSortBy,
   type HighlightSourceKind,
   type HighlightSpaceData,
   type LookupMarkRecord,
@@ -42,6 +52,7 @@ import {
   type ReadingActivityDay,
   type ReadingSpaceOverview,
   type ReadingStatus,
+  type SortDirection,
   type SynapsePromptItem,
   type VisualChartDoc,
   type VocabMasteryLevel,
@@ -49,6 +60,7 @@ import {
   type WeReadImportResult,
   type WeReadParsedEntry,
   type WeReadRemoteBookPreview,
+  type WeReadRemoteDeletePolicy,
   type WebPageUpsertPayload,
 } from './types.ts'
 
@@ -66,6 +78,7 @@ const MINDMAPS_SUBDIR = `${STORAGE_DIR}/mindmaps`
 const VISUAL_CHARTS_SUBDIR = `${STORAGE_DIR}/visual-charts`
 const AUDIO_CACHE_SUBDIR = `${STORAGE_DIR}/audio-cache`
 const COVERS_SUBDIR = `${STORAGE_DIR}/covers`
+const WEREAD_ASSETS_SUBDIR = `${STORAGE_DIR}/weread-assets`
 const POMODORO_SUBDIR = `${STORAGE_DIR}/pomodoro`
 const POMODORO_HISTORY_REL = `${POMODORO_SUBDIR}/history.json`
 const FILE_MAPPING_REL = `${METADATA_SUBDIR}/file-mapping.json`
@@ -73,10 +86,70 @@ const ARCHIVES_INDEX_REL = `${METADATA_SUBDIR}/archives-index.json`
 const QUICKNOTE_INDEX_REL = `${METADATA_SUBDIR}/quicknote-index.json`
 const ACTIVITY_LOG_REL = `${METADATA_SUBDIR}/reading-activity.json`
 const LOOKUP_MARKS_REL = `${METADATA_SUBDIR}/lookup-marks.json`
+const VISUAL_CHARTS_META_REL = `${METADATA_SUBDIR}/visual-charts-meta.json`
+const VISUAL_CHART_TOMBSTONES_REL = `${METADATA_SUBDIR}/visual-chart-tombstones`
+const NOTICE_RECEIPTS_REL = METADATA_SUBDIR + '/notice-receipts'
+const BACKUP_RESTORE_RESULT_REL = METADATA_SUBDIR + '/last-backup-restore.json'
+const visualChartWrites = new Map<string, Promise<unknown>>()
 const SYNAPSE_BUFFER_REL = `${STORAGE_DIR}/synapse-buffer.json`
 const CHAT_PDF_DIR = 'Library/Books/对话导入'
 const MN_MANAGED_START = '<!-- reading-space-mn-export:start -->'
 const MN_MANAGED_END = '<!-- reading-space-mn-export:end -->'
+const WEREAD_MANAGED_START = '<!-- reading-space-weread-sync:start -->'
+const WEREAD_MANAGED_END = '<!-- reading-space-weread-sync:end -->'
+const WEREAD_REMOTE_DELETED_TAG = '远端已删'
+
+function weReadDoodleDirectory(archiveId: string, bookId: string): string {
+  return archiveId.startsWith('arc-weread-account-') ? archiveId : bookId.replace(/[^\w-]/g, '_')
+}
+
+function isWeReadComment(comment: OptimizedComment): boolean {
+  return comment.id.startsWith('wr-cmt:') || Boolean(comment.wereadSourceId)
+}
+
+function legacyWeReadCommentId(cardId: string, content: string): string {
+  return `wr-cmt:${hashFilePath(`${cardId}::${content}`)}`
+}
+
+function mergeWeReadMarkdown(existing: string, title: string, managed: string, cards: OptimizedHighlight[]): string {
+  // Replace only one intact block. A partial delimiter in a user's legacy text must never claim the rest of the file.
+  const block = /^<!-- reading-space-weread-sync:start -->\r?$\n(?:(?!^<!-- reading-space-weread-sync:start -->\r?$)[\s\S])*?^<!-- reading-space-weread-sync:end -->\r?$/m
+  if (block.test(existing)) return existing.replace(block, () => existing.includes('\r\n') ? managed.replace(/\r?\n/g, '\r\n') : managed)
+  const heading = `# ${title}`
+  if (!existing) return `${heading}\n\n${managed}\n`
+
+  // The old writer used blank-line-delimited paragraphs. Remove only recognized generated paragraphs.
+  // Unrecognized text (including old book reviews that exist only in the document) stays in the file.
+  const known = new Set<string>()
+  const legacyHeader = /^> 来源：微信读书在线同步(?: · 作者：[^\n]*)? · 共 \d+ 条划线(?:、\d+ (?:条想法|幅涂鸦笔记))*$/
+  const paragraphs = existing.split(/((?:\r?\n){2,})/)
+  const comparable = paragraphs.map((part, i) => i % 2 ? '' : part.replace(/\r\n/g, '\n').trimEnd())
+  const headerIndex = comparable.findIndex((part) => legacyHeader.test(part))
+  if (headerIndex !== -1) {
+    const chapters = new Set(cards.map((card) => card.meta?.chapterTitle || '精选划线与想法'))
+    for (const chapter of chapters) known.add(`## ${chapter}`)
+    for (const card of cards) {
+      known.add(`> ${card.content.replace(/\n/g, '\n> ')}`)
+      for (const comment of card.comments ?? []) {
+        if (!isWeReadComment(comment)) continue
+        const original = comment.wereadOriginalContent ?? comment.content
+        known.add(`**想法批注**：${original}`)
+        known.add(`**想法批注** (${comment.timestamp.slice(0, 10)})：${original}`)
+      }
+    }
+    known.add('本书尚无同步的划线或想法。')
+  }
+  const counts = new Map<string, number>()
+  for (const part of comparable) counts.set(part, (counts.get(part) ?? 0) + 1)
+  const kept = paragraphs.flatMap((part, i) => {
+    if (i % 2) return []
+    const value = comparable[i]
+    if ((i === 0 && value === heading) || i === headerIndex ||
+      (headerIndex >= 0 && i > headerIndex && known.has(value) && counts.get(value) === 1)) return []
+    return [part, paragraphs[i + 1] ?? '']
+  }).join('')
+  return `${heading}\n\n${managed}\n${kept ? `\n${kept}` : ''}`
+}
 
 function archiveIdForFile(relPath: string): string {
   const pdfHash = relPath.startsWith(`${CHAT_PDF_DIR}/`)
@@ -644,16 +717,21 @@ function sanitizeSynapseTitleInput(raw: string): string {
 export class ReadingSpaceVaultStore {
   private readonly libraryRoot: string
   private readonly allowStandaloneSeed: boolean
+  private readonly requireExistingRoot: boolean
   private synapseReorder = Promise.resolve()
   private readingActivityWrite = Promise.resolve()
   private quickNoteWrite = Promise.resolve()
 
-  constructor(libraryRoot: string, options?: { allowStandaloneSeed?: boolean }) {
+  constructor(libraryRoot: string, options?: { allowStandaloneSeed?: boolean; requireExistingRoot?: boolean }) {
     this.libraryRoot = resolve(libraryRoot)
     this.allowStandaloneSeed = options?.allowStandaloneSeed === true
+    this.requireExistingRoot = options?.requireExistingRoot === true
   }
 
   getLibraryPath(): string {
+    if (this.requireExistingRoot && !existsSync(this.libraryRoot)) {
+      throw new Error('找不到独立空间目录，请在「设置 → 存储与备份」重新选择')
+    }
     return this.libraryRoot
   }
 
@@ -662,7 +740,34 @@ export class ReadingSpaceVaultStore {
     return base === 'readingspace-space' ? 'ReadingSpace 个人空间' : base || 'ReadingSpace'
   }
 
+  async claimNotice(key: string, onClaim?: () => Promise<void>): Promise<boolean> {
+    if (existsSync(join(this.getLibraryPath(), '.obsidian'))) return false
+    const receipts = this.resolveSafe(NOTICE_RECEIPTS_REL)
+    await mkdir(receipts, { recursive: true })
+    const receipt = join(receipts, createHash('sha256').update(key).digest('hex'))
+    try {
+      await writeFile(receipt, '', { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    }
+    try {
+      await onClaim?.()
+      return true
+    } catch (error) {
+      await rm(receipt, { force: true })
+      throw error
+    }
+  }
+
+  readLastBackupRestore(): Promise<{ id: string; result: BackupImportResult } | undefined> {
+    return readFile(this.resolveSafe(BACKUP_RESTORE_RESULT_REL), 'utf8')
+      .then((text) => JSON.parse(text) as { id: string; result: BackupImportResult })
+      .catch(() => undefined)
+  }
+
   private resolveSafe(relPath: string): string {
+    this.getLibraryPath()
     const cleanRel = normalizeRelPath(relPath)
     const target = resolve(this.libraryRoot, cleanRel)
     const rel = relative(this.libraryRoot, target)
@@ -673,6 +778,7 @@ export class ReadingSpaceVaultStore {
   }
 
   async initialize(): Promise<void> {
+    this.getLibraryPath()
     const isBrandNew = !existsSync(join(this.libraryRoot, STORAGE_DIR))
     await mkdir(join(this.libraryRoot, HIGHLIGHTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
@@ -680,10 +786,164 @@ export class ReadingSpaceVaultStore {
     if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
       await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
       await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
+      await mkdir(join(this.libraryRoot, WEREAD_ASSETS_SUBDIR), { recursive: true })
     }
 
     if (isBrandNew && this.allowStandaloneSeed && !existsSync(join(this.libraryRoot, '.obsidian'))) {
       await this.seedStandaloneSpace()
+    } else if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
+      await this.repairLegacyWeReadBooksIfNeeded().catch(() => {})
+    }
+  }
+
+  /**
+   * One-time lossless in-place normalization for existing WeRead books synced before canonical book-order sorting:
+   * - Repairs `meta.chapterIndex`, `meta.chapterIdx`, `position`, `meta.startOffset` on existing highlight shards
+   *   without altering `updated` timestamps or user-edited comments/tags;
+   * - Rebuilds the managed Markdown section (`<!-- reading-space-weread-sync:start/end -->` or legacy pure WeRead `.md`)
+   *   in strict front-to-back chapter & passage order while preserving any handwritten text outside the managed block.
+   */
+  private async repairLegacyWeReadBooksIfNeeded(): Promise<void> {
+    const index = await this.readArchivesIndex()
+    const legacyWeReadBooks = Object.values(index).filter(
+      (arc) =>
+        Boolean(arc?.wereadMeta?.bookId || arc?.sourceUrl?.startsWith('weread://book-id/')) &&
+        arc.wereadMeta?.orderNormalizedVersion !== 1,
+    )
+    if (legacyWeReadBooks.length === 0) return
+
+    let indexChanged = false
+    for (const arc of legacyWeReadBooks) {
+      await this.repairSingleWeReadBookOrder(arc, index)
+      indexChanged = true
+    }
+    if (indexChanged) {
+      await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    }
+  }
+
+  private async repairSingleWeReadBookOrder(
+    arc: ArchiveItem,
+    indexRef: Record<string, ArchiveItem>,
+  ): Promise<void> {
+    const mapping = await this.readFileMapping()
+    const shardRel = mapping.get(arc.notePath)
+    let orderedCards: OptimizedHighlight[] = []
+
+    if (shardRel) {
+      const absShard = join(this.libraryRoot, shardRel)
+      if (existsSync(absShard)) {
+        try {
+          const shard = JSON.parse(await readFile(absShard, 'utf8')) as HighlightSpaceData
+          const rawCards = Object.values(shard.highlights ?? {}).filter((h) => h && !h.deleted)
+          // Infer chapter order per unique chapter title when legacy `chapterIdx` was missing or stored raw large `chapterUid`
+          rawCards.sort(compareHighlightBookOrder)
+          let fallbackSlot = 0
+          let shardMutated = false
+          for (const h of rawCards) {
+            const normCh = resolveHighlightChapterOrder(h)
+            const rangeOff = parseWeReadRangeOffsets(h.meta?.wereadRange)
+            const nextPos = rangeOff ? rangeOff.start : 1_000_000 + fallbackSlot++
+            const nextMeta = {
+              ...(h.meta ?? {}),
+              chapterIndex: normCh,
+              ...(normCh < 9_998 ? { chapterIdx: normCh } : {}),
+              ...(rangeOff ? { startOffset: rangeOff.start, endOffset: rangeOff.end } : {}),
+            }
+            if (
+              h.position !== nextPos ||
+              h.meta?.chapterIndex !== normCh ||
+              (rangeOff && h.meta?.startOffset !== rangeOff.start)
+            ) {
+              shard.highlights[h.id] = {
+                ...h,
+                position: nextPos,
+                ...(rangeOff ? { endPosition: rangeOff.end } : {}),
+                meta: nextMeta,
+              }
+              shardMutated = true
+            }
+          }
+          if (shardMutated) {
+            await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
+          }
+          orderedCards = Object.values(shard.highlights ?? {})
+            .filter((h) => h && !h.deleted && !h.meta?.wereadRemoteDeletedAt && !(h.tags ?? []).includes('远端已删'))
+            .sort(compareHighlightBookOrder)
+        } catch {
+          return // Leave the migration pending so it can retry after the shard is repaired.
+        }
+      }
+    }
+
+    // Rebuild the WeRead `.md` managed block in true front-to-back chapter & passage order
+    if (orderedCards.length > 0) {
+      try {
+        const absMd = this.resolveSafe(arc.notePath)
+        if (existsSync(absMd)) {
+          const existingMd = await readFile(absMd, 'utf8')
+          const noteDir = posix.dirname(normalizeRelPath(arc.notePath))
+          const chapterGroups = new Map<string, OptimizedHighlight[]>()
+          for (const h of orderedCards) {
+            const ch = h.meta?.chapterTitle || '精选划线与想法'
+            const arr = chapterGroups.get(ch) ?? []
+            arr.push(h)
+            chapterGroups.set(ch, arr)
+          }
+          const doodleCount = orderedCards.filter((h) => Boolean(h.meta?.imageAssetPath)).length
+          const textCount = orderedCards.length - doodleCount
+          const thoughtCount = orderedCards.reduce(
+            (sum, h) => sum + (h.comments?.filter((c) => c.type === 'manual').length ?? 0),
+            0,
+          )
+          const headerStats = [
+            `共 ${textCount} 条划线`,
+            ...(doodleCount > 0 ? [`${doodleCount} 幅涂鸦笔记`] : []),
+            ...(thoughtCount > 0 ? [`${thoughtCount} 条想法`] : []),
+          ].join('、')
+          const lines: string[] = [
+            WEREAD_MANAGED_START,
+            '',
+            `> 来源：微信读书在线同步${arc.author ? ` · 作者：${arc.author}` : ''} · ${headerStats}`,
+            '',
+          ]
+          for (const [chTitle, items] of chapterGroups.entries()) {
+            lines.push(`## ${chTitle}`, '')
+            for (const item of items) {
+              if (item.meta?.imageAssetPath) {
+                const mdHref =
+                  noteDir && noteDir !== '.'
+                    ? posix.relative(noteDir, item.meta.imageAssetPath)
+                    : item.meta.imageAssetPath
+                lines.push(`![涂鸦笔记](${mdHref})`, '')
+              }
+              lines.push(`> ${item.content.replace(/\n/g, '\n> ')}`, '')
+              for (const cmt of item.comments ?? []) {
+                if (cmt.type === 'manual' && cmt.content.trim()) {
+                  const datePart = cmt.timestamp ? cmt.timestamp.slice(0, 10) : ''
+                  lines.push(`**想法批注**${datePart ? ` (${datePart})` : ''}：${cmt.content.trim()}`, '')
+                }
+              }
+            }
+          }
+          lines.push(WEREAD_MANAGED_END)
+          const managedBlock = lines.join('\n')
+
+          await atomicWriteUtf8(absMd, mergeWeReadMarkdown(existingMd, arc.title, managedBlock, orderedCards))
+        }
+      } catch {
+        return
+      }
+    }
+
+    indexRef[arc.id] = {
+      ...arc,
+      wereadMeta: {
+        bookId: arc.wereadMeta?.bookId || arc.sourceUrl?.replace(/^weread:\/\/book-id\//, '') || arc.id,
+        kind: arc.wereadMeta?.kind ?? 'book',
+        ...(arc.wereadMeta ?? {}),
+        orderNormalizedVersion: 1,
+      },
     }
   }
 
@@ -872,12 +1132,13 @@ export class ReadingSpaceVaultStore {
     title: string
     author?: string
     itemType?: ArchiveItemType
-    content: string
+    content?: string
     sourceUrl?: string
     summary?: string
     tags?: string[]
     readingStatus?: ReadingStatus
     progress?: number
+    localStatusOverride?: boolean
     wereadMeta?: ArchiveItem['wereadMeta']
   }): Promise<ArchiveItem> {
     await this.initialize()
@@ -893,7 +1154,10 @@ export class ReadingSpaceVaultStore {
       ? `${subFolder}/${safeTitle}-${hashFilePath(id)}.md`
       : preferredPath)
 
-    await atomicWriteUtf8(this.resolveSafe(notePath), input.content)
+    if (input.content !== undefined) await atomicWriteUtf8(this.resolveSafe(notePath), input.content)
+
+    const localStatusOverride =
+      input.localStatusOverride !== undefined ? input.localStatusOverride : existing?.localStatusOverride
 
     const record: ArchiveItem = {
       id,
@@ -905,18 +1169,19 @@ export class ReadingSpaceVaultStore {
       lastLocation: existing?.lastLocation,
       coverImage: existing?.coverImage,
       coverChecked: existing?.coverChecked,
+      ...(localStatusOverride ? { localStatusOverride: true } : {}),
       wereadMeta: input.wereadMeta ?? existing?.wereadMeta,
       notePath,
       sourceUrl: input.sourceUrl ?? existing?.sourceUrl,
       coverColor: existing?.coverColor ?? COVER_PALETTE[Object.keys(index).length % COVER_PALETTE.length],
-      summary: input.summary ?? existing?.summary ?? input.content.replace(/[#>*`-]/g, '').trim().slice(0, 110),
+      summary: input.summary ?? existing?.summary ?? input.content?.replace(/[#>*`-]/g, '').trim().slice(0, 110),
       tags: normalizeArchiveTags([
         ...(input.tags ?? existing?.tags ?? []),
         ...(input.sourceUrl?.startsWith('dsh://session/') ? ['DSH对话'] : []),
       ]),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-      lastReadAt: input.wereadMeta?.lastReadAt ?? (input.wereadMeta ? existing?.lastReadAt : now),
+      lastReadAt: existing?.lastReadAt,
     }
     index[id] = record
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
@@ -1078,7 +1343,7 @@ export class ReadingSpaceVaultStore {
       tags: normalizeArchiveTags([...(existing?.tags ?? []), ...(input.tags ?? [itemType.toUpperCase()])]),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-      lastReadAt: now,
+      lastReadAt: existing?.lastReadAt,
     }
     index[id] = record
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
@@ -1104,9 +1369,15 @@ export class ReadingSpaceVaultStore {
   }
 
   async resolveRelativeAssetPath(baseNotePath: string, assetRelHref: string): Promise<string> {
-    const baseDir = dirname(normalizeRelPath(baseNotePath))
-    const joined = baseDir === '.' ? assetRelHref : `${baseDir}/${assetRelHref}`
-    return this.resolveSafe(joined)
+    const cleanBase = normalizeRelPath(baseNotePath)
+    const cleanHref = String(assetRelHref || '').replace(/\\/g, '/').trim()
+    if (!cleanHref || cleanHref.startsWith('/')) {
+      return this.resolveSafe(cleanHref)
+    }
+    const baseDir = posix.dirname(cleanBase)
+    const joined = baseDir === '.' ? cleanHref : `${baseDir}/${cleanHref}`
+    const collapsed = posix.normalize(joined)
+    return this.resolveSafe(collapsed)
   }
 
   getAudioCacheDir(): string {
@@ -1204,6 +1475,17 @@ export class ReadingSpaceVaultStore {
         /* ignore */
       }
     }
+    if (item.wereadMeta?.bookId && !existsSync(join(this.libraryRoot, '.obsidian'))) {
+      try {
+        const safeBookDir = weReadDoodleDirectory(item.id, item.wereadMeta.bookId)
+        if (safeBookDir) {
+          const absDoodleDir = this.resolveSafe(`${WEREAD_ASSETS_SUBDIR}/${safeBookDir}`)
+          if (existsSync(absDoodleDir)) await rm(absDoodleDir, { recursive: true, force: true })
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     return { deleted: true, removedId: cleanId }
   }
 
@@ -1239,12 +1521,14 @@ export class ReadingSpaceVaultStore {
       if (!item) continue
       const nextProgress =
         readingStatus === 'finished' ? 100 : readingStatus === 'unread' ? 0 : Math.max(item.progress, 1)
-      index[id] = {
+      const nextItem: ArchiveItem = {
         ...item,
         readingStatus,
         progress: nextProgress,
         updatedAt: now,
       }
+      if (item.wereadMeta) nextItem.localStatusOverride = true
+      index[id] = nextItem
       updatedCount++
     }
     if (updatedCount > 0) {
@@ -1280,18 +1564,58 @@ export class ReadingSpaceVaultStore {
       readingStatus?: ReadingStatus
       addMinutes?: number
       lastLocation?: ArchiveItem['lastLocation']
+      readingOpened?: boolean
+      restoreRemoteStatus?: boolean
     },
   ): Promise<ArchiveItem | null> {
     const index = await this.readArchivesIndex()
     const item = index[archiveId]
     if (!item) return null
     const now = Date.now()
-    const progress =
-      typeof patch.progress === 'number'
+
+    if (patch.restoreRemoteStatus && item.wereadMeta) {
+      const restoredStatus = item.wereadMeta.readingStatus ?? item.readingStatus
+      const restoredProgress =
+        item.wereadMeta.progress !== undefined
+          ? item.wereadMeta.progress
+          : restoredStatus === 'finished'
+            ? 100
+            : restoredStatus === 'unread'
+              ? 0
+              : item.progress
+      const restored: ArchiveItem = {
+        ...item,
+        readingStatus: restoredStatus,
+        progress: restoredProgress,
+        updatedAt: now,
+      }
+      delete restored.localStatusOverride
+      index[archiveId] = restored
+      await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+      return restored
+    }
+
+    const automaticStatusLocked = !patch.readingStatus && item.localStatusOverride
+    let progress =
+      typeof patch.progress === 'number' && Number.isFinite(patch.progress)
         ? Math.max(0, Math.min(100, Math.round(patch.progress)))
-        : item.progress
+        : patch.readingStatus === 'finished'
+          ? 100
+          : patch.readingStatus === 'unread'
+            ? 0
+            : item.progress
+    if (automaticStatusLocked) {
+      progress = item.readingStatus === 'reading' ? Math.min(progress, 99) : item.progress
+    } else if (patch.readingStatus === 'reading' && progress >= 100 && item.wereadMeta) {
+      progress = (item.wereadMeta.progress ?? 100) < 100 ? item.wereadMeta.progress! : 0
+    }
     const readingStatus: ReadingStatus =
-      patch.readingStatus ?? (progress >= 100 ? 'finished' : progress > 0 ? 'reading' : item.readingStatus)
+      patch.readingStatus ?? (automaticStatusLocked ? item.readingStatus : progress >= 100 ? 'finished' : progress > 0 ? 'reading' : item.readingStatus)
+
+    let nextLocalOverride = item.localStatusOverride
+    if (patch.readingStatus && item.wereadMeta) {
+      nextLocalOverride = true
+    }
 
     const updated: ArchiveItem = {
       ...item,
@@ -1299,8 +1623,10 @@ export class ReadingSpaceVaultStore {
       readingStatus,
       lastLocation: patch.lastLocation ? { ...item.lastLocation, ...patch.lastLocation } : item.lastLocation,
       updatedAt: now,
-      lastReadAt: now,
+      lastReadAt: patch.readingOpened || patch.lastLocation || (patch.addMinutes ?? 0) > 0 ? now : item.lastReadAt,
     }
+    if (nextLocalOverride) updated.localStatusOverride = true
+    else delete updated.localStatusOverride
     index[archiveId] = updated
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
     if (patch.addMinutes && patch.addMinutes > 0) {
@@ -1537,6 +1863,11 @@ export class ReadingSpaceVaultStore {
     color?: HighlightColor | 'all'
     sourceKind?: HighlightSourceKind | 'all'
     tag?: string
+    feature?: HighlightFeatureFilter
+    createdAfter?: number
+    createdBefore?: number
+    sortBy?: HighlightSortBy
+    sortOrder?: SortDirection
     limit?: number
   }): Promise<OptimizedHighlight[]> {
     const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
@@ -1572,14 +1903,22 @@ export class ReadingSpaceVaultStore {
     const colorFilter = options?.color && options.color !== 'all' ? options.color : undefined
     const sourceFilter =
       options?.sourceKind && options.sourceKind !== 'all' ? options.sourceKind : undefined
+    const legacyNotePath = options?.archiveId ? (await this.readArchivesIndex())[options.archiveId]?.notePath : undefined
 
     let list = [...deduped.values()].filter((h) => {
-      if (options?.archiveId && h.archiveId !== options.archiveId) return false
+      if (options?.archiveId && (h.archiveId ? h.archiveId !== options.archiveId : h.filePath !== legacyNotePath)) return false
       if (options?.filePath && h.filePath !== options.filePath && !h.filePath.includes(options.filePath)) return false
       if (styleFilter && (h.style ?? 'highlight') !== styleFilter) return false
       if (colorFilter && (h.color ?? 'yellow') !== colorFilter) return false
       if (sourceFilter && (h.sourceKind ?? 'native') !== sourceFilter) return false
       if (tagFilter && !(h.tags ?? []).some((t) => t.toLowerCase() === tagFilter)) return false
+      if (options?.feature === 'doodle' && !(h.meta?.imageAssetPath || h.meta?.wereadDoodleUrl || h.meta?.cropImageDataUrl)) return false
+      if (options?.feature === 'withComment' && !h.comments?.length) return false
+      if (options?.feature === 'noComment' && h.comments?.length) return false
+      if (options?.feature === 'remoteDeleted' && !(h.meta?.wereadRemoteDeletedAt || h.tags?.includes(WEREAD_REMOTE_DELETED_TAG))) return false
+      const created = h.meta?.remoteCreatedAt ?? h.created ?? 0
+      if (options?.createdAfter !== undefined && created < options.createdAfter) return false
+      if (options?.createdBefore !== undefined && created > options.createdBefore) return false
       if (q !== '') {
         const hay = [
           h.cardTitle ?? '',
@@ -1596,16 +1935,60 @@ export class ReadingSpaceVaultStore {
       return true
     })
 
-    list.sort((a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0))
+    const sortBy: HighlightSortBy = options?.sortBy ?? 'updated'
+    const sortDirMul = options?.sortOrder === 'asc' ? 1 : -1
+    list.sort((a, b) => {
+      if (sortBy === 'bookOrder') {
+        const cmp = compareHighlightBookOrder(a, b)
+        return options?.sortOrder === 'desc' ? -cmp : cmp
+      }
+      if (sortBy === 'created') {
+        const ta = a.meta?.remoteCreatedAt ?? a.created ?? 0
+        const tb = b.meta?.remoteCreatedAt ?? b.created ?? 0
+        return (ta - tb) * sortDirMul
+      }
+      if (sortBy === 'commentCount') {
+        const ca = a.comments?.length ?? 0
+        const cb = b.comments?.length ?? 0
+        if (ca !== cb) return (ca - cb) * sortDirMul
+        return ((b.updated || b.created || 0) - (a.updated || a.created || 0))
+      }
+      const ua = a.updated || a.created || 0
+      const ub = b.updated || b.created || 0
+      return (ua - ub) * sortDirMul
+    })
     if (options?.limit && options.limit > 0) {
       list = list.slice(0, options.limit)
     }
     return list
   }
 
+  async countArchiveNotes(archives: readonly ArchiveItem[]): Promise<Record<string, ArchiveNoteMetrics>> {
+    const byPath = new Map(archives.map((archive) => [archive.notePath, archive.id]))
+    const byId = new Map(archives.map((archive) => [archive.id, {
+      totalCards: 0, highlightCards: 0, doodleCards: 0, commentCount: 0, latestCardAt: 0,
+    }]))
+    for (const card of await this.getAllHighlights()) {
+      const id = card.archiveId || byPath.get(card.filePath)
+      const stats = id ? byId.get(id) : undefined
+      if (!stats) continue
+      stats.totalCards++
+      if (card.meta?.imageAssetPath || card.meta?.wereadDoodleUrl) stats.doodleCards++
+      else stats.highlightCards++
+      stats.commentCount += card.comments?.length ?? 0
+      stats.latestCardAt = Math.max(stats.latestCardAt, card.meta?.remoteCreatedAt ?? 0, card.updated ?? card.created ?? 0)
+    }
+    return Object.fromEntries(byId)
+  }
+
   async upsertHighlight(
     input: Partial<OptimizedHighlight> & { filePath: string; content: string },
-    options?: { preserveExistingComments?: boolean; replaceWeReadComments?: boolean; recordActivity?: boolean },
+    options?: {
+      preserveExistingComments?: boolean
+      replaceWeReadComments?: boolean
+      restoreDismissed?: boolean
+      recordActivity?: boolean
+    },
   ): Promise<OptimizedHighlight> {
     const [record] = await this.upsertHighlightsForFile(input.filePath, [input], options)
     return record
@@ -1614,7 +1997,12 @@ export class ReadingSpaceVaultStore {
   private async upsertHighlightsForFile(
     path: string,
     inputs: Array<Partial<OptimizedHighlight> & { content: string }>,
-    options?: { preserveExistingComments?: boolean; replaceWeReadComments?: boolean; recordActivity?: boolean },
+    options?: {
+      preserveExistingComments?: boolean
+      replaceWeReadComments?: boolean
+      restoreDismissed?: boolean
+      recordActivity?: boolean
+    },
   ): Promise<OptimizedHighlight[]> {
     if (inputs.length === 0) return []
     await this.initialize()
@@ -1645,14 +2033,59 @@ export class ReadingSpaceVaultStore {
       const id = input.id?.trim() || `hl-${randomUUID().slice(0, 10)}`
       const existing = shard.highlights[id]
 
-      let mergedComments = input.comments ?? existing?.comments ?? []
+      const dismissedCommentIds = new Set(
+        options?.restoreDismissed
+          ? []
+          : (input.meta?.dismissedWeReadCommentIds ?? existing?.meta?.dismissedWeReadCommentIds ?? []),
+      )
+      const filteredIncomingComments = (input.comments ?? []).filter((c) => {
+        const srcId = c.wereadSourceId || (c.id.startsWith('wr-cmt:') ? c.id : undefined)
+        return !srcId || (!dismissedCommentIds.has(srcId) && !dismissedCommentIds.has(legacyWeReadCommentId(id, c.content)))
+      })
+
+      let mergedComments = filteredIncomingComments.length || input.comments !== undefined
+        ? filteredIncomingComments
+        : existing?.comments ?? []
+
       if (options?.preserveExistingComments && existing?.comments?.length) {
-        const byId = new Map<string, OptimizedComment>()
-        for (const c of existing.comments) {
-          if (!options.replaceWeReadComments || !c.id.startsWith('wr-cmt:')) byId.set(c.id, c)
+        const incomingBySource = new Map<string, OptimizedComment>()
+        for (const inc of filteredIncomingComments) {
+          incomingBySource.set(inc.id, inc)
+          if (inc.wereadSourceId) incomingBySource.set(inc.wereadSourceId, inc)
         }
-        for (const c of input.comments ?? []) {
-          if (!byId.has(c.id)) byId.set(c.id, c)
+
+        const byId = new Map<string, OptimizedComment>()
+        const consumedIncomingIds = new Set<string>()
+
+        for (const c of existing.comments) {
+          if (c.localEdited) {
+            // Dual-track protection: NEVER overwrite locally edited WeRead thoughts even during full overwrite!
+            const matchedRemote = incomingBySource.get(c.wereadSourceId ?? c.id)
+            if (matchedRemote) {
+              consumedIncomingIds.add(matchedRemote.id)
+              byId.set(c.id, { ...c, wereadOriginalContent: matchedRemote.content })
+            } else {
+              byId.set(c.id, c)
+            }
+            continue
+          }
+
+          if (c.wereadSourceId && incomingBySource.has(c.wereadSourceId)) {
+            const updatedRemote = incomingBySource.get(c.wereadSourceId)!
+            consumedIncomingIds.add(updatedRemote.id)
+            byId.set(c.id, { ...updatedRemote, id: c.id })
+            continue
+          }
+
+          if (!options.replaceWeReadComments || !isWeReadComment(c)) {
+            byId.set(c.id, c)
+          }
+        }
+
+        for (const c of filteredIncomingComments) {
+          if (!byId.has(c.id) && !consumedIncomingIds.has(c.id)) {
+            byId.set(c.id, c)
+          }
         }
         mergedComments = [...byId.values()]
       }
@@ -1741,7 +2174,7 @@ export class ReadingSpaceVaultStore {
    */
   async deleteHighlight(
     highlightId: string,
-    options?: { forbidExternalObsidianVault?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean },
   ): Promise<{ deleted: boolean; removedId: string }> {
     const cleanId = highlightId.trim()
     if (!cleanId) return { deleted: false, removedId: cleanId }
@@ -1753,6 +2186,8 @@ export class ReadingSpaceVaultStore {
     if (!existsSync(dir)) return { deleted: false, removedId: cleanId }
     const files = await readdir(dir).catch(() => [] as string[])
     const removedShardRels = new Set<string>()
+    const stillReferencedDoodleAssets = new Set<string>()
+    let deletedRecord: OptimizedHighlight | undefined
     let deleted = false
 
     for (const file of files) {
@@ -1761,9 +2196,16 @@ export class ReadingSpaceVaultStore {
       const absShard = join(dir, file)
       try {
         const shard = JSON.parse(await readFile(absShard, 'utf8')) as HighlightSpaceData
+        for (const [hid, h] of Object.entries(shard.highlights ?? {})) {
+          if (hid !== cleanId && h && !h.deleted && h.meta?.imageAssetPath) {
+            stillReferencedDoodleAssets.add(normalizeRelPath(h.meta.imageAssetPath))
+          }
+        }
         if (!shard.highlights || !(cleanId in shard.highlights)) continue
-        if (!shard.highlights[cleanId]?.deleted) {
+        const target = shard.highlights[cleanId]
+        if (target && !target.deleted) {
           deleted = true
+          deletedRecord = target
         }
         delete shard.highlights[cleanId]
         const remainingActive = Object.values(shard.highlights).filter((h) => h && !h.deleted)
@@ -1793,6 +2235,44 @@ export class ReadingSpaceVaultStore {
 
     if (deleted) {
       await this.unlinkHighlightIdsFromMindMaps(new Set([cleanId]))
+
+      // Record local tombstone on parent WeRead archive so incremental sync won't resurrect user-deleted cards
+      if (
+        options?.recordWeReadTombstone !== false &&
+        deletedRecord?.sourceKind === 'weread' &&
+        deletedRecord.archiveId &&
+        !existsSync(join(this.libraryRoot, '.obsidian'))
+      ) {
+        const index = await this.readArchivesIndex()
+        const arc = index[deletedRecord.archiveId]
+        if (arc?.wereadMeta) {
+          const nextDismissed = Array.from(new Set([...(arc.wereadMeta.dismissedHighlightIds ?? []), cleanId]))
+          index[arc.id] = {
+            ...arc,
+            wereadMeta: {
+              ...arc.wereadMeta,
+              dismissedHighlightIds: nextDismissed,
+            },
+            updatedAt: Date.now(),
+          }
+          await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+        }
+      }
+
+      // Clean up orphaned WeRead doodle PNG asset if no other card references it
+      const assetRel = deletedRecord?.meta?.imageAssetPath
+      if (
+        assetRel &&
+        !stillReferencedDoodleAssets.has(normalizeRelPath(assetRel)) &&
+        !existsSync(join(this.libraryRoot, '.obsidian'))
+      ) {
+        try {
+          const absAsset = this.resolveSafe(assetRel)
+          if (existsSync(absAsset)) await rm(absAsset, { force: true })
+        } catch {
+          /* ignore */
+        }
+      }
     }
     return { deleted, removedId: cleanId }
   }
@@ -1805,6 +2285,7 @@ export class ReadingSpaceVaultStore {
     patch: {
       color?: HighlightColor
       style?: AnnotationStyle
+      restoreWeReadStyle?: boolean
       addTags?: string[]
       removeTags?: string[]
       replaceTags?: string[]
@@ -1841,6 +2322,20 @@ export class ReadingSpaceVaultStore {
           if (!hl || hl.deleted || !targetIds.has(hl.id || id)) continue
           if (patch.color) hl.color = normalizeHighlightColor(patch.color)
           if (patch.style) hl.style = normalizeAnnotationStyle(patch.style)
+          if (hl.sourceKind === 'weread' && hl.meta) {
+            if (patch.restoreWeReadStyle && hl.meta.wereadStyle) {
+              const { color, style } = hl.meta.wereadStyle
+              hl.color = color
+              hl.style = style
+              delete hl.meta.wereadLocalStyleOverride
+            } else if (patch.color || patch.style) {
+              hl.meta.wereadLocalStyleOverride = {
+                ...hl.meta.wereadLocalStyleOverride,
+                ...(patch.color ? { color: true } : {}),
+                ...(patch.style ? { style: true } : {}),
+              }
+            }
+          }
           if (cleanReplace !== undefined) {
             hl.tags = Array.from(new Set(cleanReplace))
           } else if (cleanAdd.length > 0 || cleanRemove.size > 0) {
@@ -1872,7 +2367,7 @@ export class ReadingSpaceVaultStore {
    */
   async batchDeleteHighlights(
     ids: string[],
-    options?: { forbidExternalObsidianVault?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean },
   ): Promise<{ removedCount: number }> {
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
       throw new Error('当前目录为原 Obsidian 知识库，禁止在此批量删除原库卡片')
@@ -2002,9 +2497,56 @@ export class ReadingSpaceVaultStore {
     const target = all.find((h) => h.id === highlightId)
     if (!target) return null
     const now = Date.now()
-    const nextComments = (target.comments ?? []).map((c) =>
-      c.id === commentId ? { ...c, content: trimmed, updated: now } : c,
-    )
+    const nextComments = (target.comments ?? []).map((c) => {
+      if (c.id !== commentId) return c
+      if (!isWeReadComment(c)) {
+        return { ...c, content: trimmed, updated: now }
+      }
+      const orig = c.wereadOriginalContent ?? c.content
+      const sourceId = c.wereadSourceId || c.id
+      if (trimmed === orig.trim()) {
+        const { localEdited: _le, wereadOriginalContent: _orig, ...rest } = c
+        return { ...rest, content: orig, wereadSourceId: sourceId, updated: now }
+      }
+      return {
+        ...c,
+        content: trimmed,
+        updated: now,
+        wereadSourceId: sourceId,
+        localEdited: true,
+        wereadOriginalContent: orig,
+      }
+    })
+    return this.upsertHighlight({
+      ...target,
+      updated: now,
+      comments: nextComments,
+    })
+  }
+
+  async restoreOriginalWeReadComment(
+    highlightId: string,
+    commentId: string,
+  ): Promise<OptimizedHighlight | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+    }
+    const all = await this.getAllHighlights()
+    const target = all.find((h) => h.id === highlightId)
+    if (!target) return null
+    const now = Date.now()
+    let restored = false
+    const nextComments = (target.comments ?? []).map((c) => {
+      if (c.id !== commentId || !c.wereadOriginalContent) return c
+      restored = true
+      const { localEdited: _le, wereadOriginalContent: orig, ...rest } = c
+      return {
+        ...rest,
+        content: orig,
+        updated: now,
+      }
+    })
+    if (!restored) return target
     return this.upsertHighlight({
       ...target,
       updated: now,
@@ -2023,9 +2565,21 @@ export class ReadingSpaceVaultStore {
     const target = all.find((h) => h.id === highlightId)
     if (!target) return null
     const now = Date.now()
+    const deleting = (target.comments ?? []).find((c) => c.id === commentId)
     const nextComments = (target.comments ?? []).filter((c) => c.id !== commentId)
+    let nextMeta = target.meta
+    if (deleting && isWeReadComment(deleting)) {
+      const srcId = deleting.wereadSourceId || deleting.id
+      nextMeta = {
+        ...(target.meta ?? {}),
+        dismissedWeReadCommentIds: Array.from(
+          new Set([...(target.meta?.dismissedWeReadCommentIds ?? []), srcId]),
+        ),
+      }
+    }
     return this.upsertHighlight({
       ...target,
+      meta: nextMeta,
       updated: now,
       comments: nextComments,
     })
@@ -2549,13 +3103,69 @@ export class ReadingSpaceVaultStore {
     return full
   }
 
+  private expandVisualWidgetTombstoneVariants(rawId: string): string[] {
+    const clean = rawId.trim()
+    const id = clean.startsWith('vchart-') ? clean.slice('vchart-'.length) : clean
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id)) return []
+    return [id, `vchart-${id}`]
+  }
+
+  private async withVisualChartWrite<T>(operation: () => Promise<T>): Promise<T> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库只读保护：图表修改仅在 DSH 独立知识库内可用')
+    }
+    const root = this.libraryRoot
+    const result = (visualChartWrites.get(root) ?? Promise.resolve()).then(operation)
+    const settled = result.catch(() => {})
+    visualChartWrites.set(root, settled)
+    try {
+      return await result
+    } finally {
+      if (visualChartWrites.get(root) === settled) visualChartWrites.delete(root)
+    }
+  }
+
+  async getDismissedVisualWidgetIds(): Promise<string[]> {
+    const legacyPath = join(this.libraryRoot, VISUAL_CHARTS_META_REL)
+    const journal = join(this.libraryRoot, VISUAL_CHART_TOMBSTONES_REL)
+    const dismissed = new Set<string>()
+    if (existsSync(legacyPath)) {
+      const legacy = JSON.parse(await readFile(legacyPath, 'utf8')) as { dismissedIds?: unknown }
+      if (Array.isArray(legacy.dismissedIds)) {
+        for (const id of legacy.dismissedIds) {
+          if (typeof id !== 'string') continue
+          for (const variant of this.expandVisualWidgetTombstoneVariants(id)) dismissed.add(variant)
+        }
+      }
+    }
+    if (existsSync(journal)) {
+      for (const name of await readdir(journal)) {
+        for (const variant of this.expandVisualWidgetTombstoneVariants(name)) dismissed.add(variant)
+      }
+    }
+    return [...dismissed]
+  }
+
+  private async recordVisualChartDeletions(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return
+    const journal = this.resolveSafe(VISUAL_CHART_TOMBSTONES_REL)
+    await mkdir(journal, { recursive: true })
+    for (const id of new Set(ids.map((value) => this.expandVisualWidgetTombstoneVariants(value)[0]).filter(Boolean))) {
+      // A marker per ID is additive even when Desktop and Web share the library.
+      await writeFile(join(journal, id), '', { flag: 'wx' }).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      })
+    }
+  }
+
   async listVisualCharts(): Promise<VisualChartDoc[]> {
     const dir = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR)
     if (!existsSync(dir)) return []
     const files = await readdir(dir).catch(() => [] as string[])
     const docs: VisualChartDoc[] = []
+    const dismissed = new Set(await this.getDismissedVisualWidgetIds())
     for (const f of files) {
-      if (!f.endsWith('.json')) continue
+      if (!f.endsWith('.json') || dismissed.has(f.slice(0, -5))) continue
       try {
         const parsed = JSON.parse(await readFile(join(dir, f), 'utf8')) as VisualChartDoc
         if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.widgetCode) continue
@@ -2563,32 +3173,67 @@ export class ReadingSpaceVaultStore {
           ...parsed,
           kind: normalizeVisualChartKind(parsed.kind),
           tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+          // Legacy saved charts without `starred` field default to `true` so existing bookmarks stay in Saved Library
+          starred: typeof parsed.starred === 'boolean' ? parsed.starred : true,
+          sourceKind: parsed.sourceKind === 'manual_import' ? 'manual_import' : 'chat_reply',
         })
       } catch {
         // Ignore broken visual chart json
       }
     }
-    return docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    return docs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
   }
 
-  async saveVisualChart(
-    doc: Partial<VisualChartDoc> & { title: string; widgetCode: string },
-  ): Promise<VisualChartDoc> {
-    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止直接写入原库图表目录')
-    }
-    await this.initialize()
-    const now = Date.now()
-    const cleanId = doc.id?.trim().replace(/[^a-zA-Z0-9_-]/g, '') || `vchart-${randomUUID().slice(0, 8)}`
-    const targetPath = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR, `${cleanId}.json`)
-    let prev: VisualChartDoc | undefined
-    if (existsSync(targetPath)) {
+  async saveVisualChart(doc: Partial<VisualChartDoc> & { title: string; widgetCode: string }): Promise<VisualChartDoc> {
+    return this.withVisualChartWrite(async () => {
+      const id = doc.id?.trim() || `vchart-${randomUUID()}`
+      if (await this.isVisualChartDismissed(id)) throw new Error('此图表已删除')
+      return this.writeVisualChart({ ...doc, id }, await this.readVisualChart(id))
+    })
+  }
+
+  async archiveVisualChart(doc: Partial<VisualChartDoc> & { id: string; title: string; widgetCode: string }): Promise<boolean> {
+    return this.withVisualChartWrite(async () => {
+      if (await this.isVisualChartDismissed(doc.id)) return false
+      const previous = await this.readVisualChart(doc.id)
+      if (previous) {
+        const sessionId = previous.sessionId ?? doc.sessionId
+        const turn = previous.turn ?? doc.turn
+        if (sessionId === previous.sessionId && turn === previous.turn) return false
+        await this.writeVisualChart({ ...previous, sessionId, turn }, previous)
+      } else {
+        await this.writeVisualChart({ ...doc, starred: false, sourceKind: 'chat_reply' })
+      }
+      return true
+    })
+  }
+
+  private async isVisualChartDismissed(id: string): Promise<boolean> {
+    const variants = this.expandVisualWidgetTombstoneVariants(id)
+    if (!variants.length) throw new Error('图表编号无效')
+    return (await this.getDismissedVisualWidgetIds()).some((id) => variants.includes(id))
+  }
+
+  private async readVisualChart(id: string): Promise<VisualChartDoc | undefined> {
+    const ids = this.expandVisualWidgetTombstoneVariants(id)
+    for (const candidate of new Set([id, ...ids])) {
+      const path = this.resolveSafe(`${VISUAL_CHARTS_SUBDIR}/${candidate}.json`)
       try {
-        prev = JSON.parse(await readFile(targetPath, 'utf8')) as VisualChartDoc
-      } catch {
-        prev = undefined
+        return JSON.parse(await readFile(path, 'utf8')) as VisualChartDoc
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
     }
+  }
+
+  private async writeVisualChart(
+    doc: Partial<VisualChartDoc> & { id: string; title: string; widgetCode: string },
+    prev?: VisualChartDoc,
+  ): Promise<VisualChartDoc> {
+    const now = Date.now()
+    const cleanId = prev?.id ?? doc.id
+    if (!this.expandVisualWidgetTombstoneVariants(cleanId).length) throw new Error('图表编号无效')
+    const targetPath = this.resolveSafe(`${VISUAL_CHARTS_SUBDIR}/${cleanId}.json`)
     const cleanWidgetCode = sanitizeVisualWidgetHtml(doc.widgetCode)
     if (!cleanWidgetCode) {
       throw new Error('图表内容为空或未通过安全校验')
@@ -2602,6 +3247,12 @@ export class ReadingSpaceVaultStore {
     const cleanTags = Array.from(
       new Set(rawTags.map((t) => String(t ?? '').replace(/^#+/, '').trim()).filter(Boolean)),
     ).slice(0, 16)
+    const prevStarred = prev ? (typeof prev.starred === 'boolean' ? prev.starred : true) : undefined
+    const resolvedStarred = typeof doc.starred === 'boolean' ? doc.starred : (prevStarred ?? true)
+    const resolvedSourceKind =
+      doc.sourceKind === 'manual_import' || prev?.sourceKind === 'manual_import'
+        ? 'manual_import'
+        : 'chat_reply'
 
     const full: VisualChartDoc = {
       id: cleanId,
@@ -2610,34 +3261,78 @@ export class ReadingSpaceVaultStore {
       kind: normalizeVisualChartKind(doc.kind ?? prev?.kind),
       widgetCode: cleanWidgetCode,
       tags: cleanTags,
+      starred: resolvedStarred,
+      sourceKind: resolvedSourceKind,
       ...(doc.sessionId ?? prev?.sessionId ? { sessionId: doc.sessionId ?? prev?.sessionId } : {}),
       ...(typeof (doc.turn ?? prev?.turn) === 'number' ? { turn: doc.turn ?? prev?.turn } : {}),
       ...(doc.linkedArchiveId ?? prev?.linkedArchiveId
         ? { linkedArchiveId: doc.linkedArchiveId ?? prev?.linkedArchiveId }
         : {}),
       createdAt: doc.createdAt ?? prev?.createdAt ?? now,
-      updatedAt: now,
+      updatedAt: prev && doc.starred === undefined && doc.tags === undefined && doc.title === prev.title ? prev.updatedAt : now,
     }
     await atomicWriteUtf8(targetPath, JSON.stringify(full, null, 2))
     return full
   }
 
+  async setVisualChartStarred(
+    chartId: string,
+    starred: boolean,
+    fallbackDoc?: Partial<VisualChartDoc> & { title: string; widgetCode: string },
+  ): Promise<VisualChartDoc | null> {
+    return this.withVisualChartWrite(async () => {
+      if (await this.isVisualChartDismissed(chartId)) throw new Error('此图表已删除')
+      const existing = await this.readVisualChart(chartId)
+      if (existing) return this.writeVisualChart({ ...existing, starred }, existing)
+      if (!starred || !fallbackDoc) return null
+      const [, id] = this.expandVisualWidgetTombstoneVariants(chartId)
+      return this.writeVisualChart({ ...fallbackDoc, id, starred })
+    })
+  }
+
+  private async removeDismissedChartFiles(ids: readonly string[]): Promise<number> {
+    let removedCount = 0
+    for (const id of ids) {
+      let removed = false
+      for (const variant of this.expandVisualWidgetTombstoneVariants(id)) {
+        try {
+          await rm(this.resolveSafe(`${VISUAL_CHARTS_SUBDIR}/${variant}.json`))
+          removed = true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      if (removed) removedCount++
+    }
+    return removedCount
+  }
+
   async deleteVisualChart(
     chartId: string,
-    options?: { forbidExternalObsidianVault?: boolean },
-  ): Promise<{ deleted: boolean; removedId: string }> {
-    const cleanId = chartId.trim()
-    if (!cleanId) return { deleted: false, removedId: cleanId }
-    if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此删除原库可视化图表')
-    }
-    const safeFile = `${cleanId.replace(/[^a-zA-Z0-9_-]/g, '')}.json`
-    const targetPath = join(this.libraryRoot, VISUAL_CHARTS_SUBDIR, safeFile)
-    if (!existsSync(targetPath)) {
-      return { deleted: false, removedId: cleanId }
-    }
-    await rm(targetPath, { force: true })
-    return { deleted: true, removedId: cleanId }
+  ): Promise<{ deleted: boolean; removedId: string; dismissedIds: string[] }> {
+    return this.withVisualChartWrite(async () => {
+      const removedId = chartId.trim()
+      if (!this.expandVisualWidgetTombstoneVariants(removedId).length) throw new Error('图表编号无效')
+      await this.recordVisualChartDeletions([removedId])
+      const deleted = (await this.removeDismissedChartFiles([removedId])) > 0
+      return { deleted, removedId, dismissedIds: await this.getDismissedVisualWidgetIds() }
+    })
+  }
+
+  async clearUnstarredVisualCharts(): Promise<{
+    removedCount: number
+    visualCharts: VisualChartDoc[]
+    dismissedIds: string[]
+  }> {
+    return this.withVisualChartWrite(async () => {
+      const ids = (await this.listVisualCharts()).filter((chart) => chart.starred === false).map((chart) => chart.id)
+      await this.recordVisualChartDeletions(ids)
+      return {
+        removedCount: await this.removeDismissedChartFiles(ids),
+        visualCharts: await this.listVisualCharts(),
+        dismissedIds: await this.getDismissedVisualWidgetIds(),
+      }
+    })
   }
 
   async deleteMindMap(
@@ -3231,8 +3926,18 @@ export class ReadingSpaceVaultStore {
   }
 
   async exportFullBackupBundle(): Promise<Record<string, unknown>> {
-    const [archives, highlights, lookupMarks, quickNotes, synapse, mindMaps, visualCharts, activity, pomodoroHistory] =
-      await Promise.all([
+    const [
+      archives,
+      highlights,
+      lookupMarks,
+      quickNotes,
+      synapse,
+      mindMaps,
+      visualCharts,
+      dismissedVisualWidgetIds,
+      activity,
+      pomodoroHistory,
+    ] = await Promise.all([
         this.listArchives(),
         this.getAllHighlights(),
         this.listLookupMarks(),
@@ -3240,6 +3945,7 @@ export class ReadingSpaceVaultStore {
         this.listSynapsePrompts(),
         this.listMindMaps(),
         this.listVisualCharts(),
+        this.getDismissedVisualWidgetIds(),
         this.getActivityDays(),
         this.listPomodoroHistory(),
       ])
@@ -3265,6 +3971,7 @@ export class ReadingSpaceVaultStore {
       synapse,
       mindMaps,
       visualCharts,
+      dismissedVisualWidgetIds,
       activity,
       pomodoroHistory,
     }
@@ -3290,7 +3997,7 @@ export class ReadingSpaceVaultStore {
     const tryIncludeRelPath = async (rawRel: string | undefined) => {
       if (!rawRel) return
       const cleanRel = normalizeRelPath(rawRel)
-      if (!cleanRel || addedRelPaths.has(cleanRel)) return
+      if (!cleanRel || addedRelPaths.has(cleanRel) || cleanRel.toLowerCase().startsWith(`${METADATA_SUBDIR}/`)) return
       try {
         const abs = this.resolveSafe(cleanRel)
         if (!existsSync(abs)) return
@@ -3311,6 +4018,12 @@ export class ReadingSpaceVaultStore {
       await tryIncludeRelPath(arc.notePath)
       if (arc.coverImage) {
         await tryIncludeRelPath(arc.coverImage)
+      }
+    }
+    const allHighlights = (bundle.highlights as OptimizedHighlight[]) ?? []
+    for (const hl of allHighlights) {
+      if (hl.meta?.imageAssetPath) {
+        await tryIncludeRelPath(hl.meta.imageAssetPath)
       }
     }
 
@@ -3344,13 +4057,25 @@ export class ReadingSpaceVaultStore {
     const extractedFiles = options?.extractedFiles
 
     if (mode === 'replace') {
+      // Credentials, request cooldown and active host locks belong to this installation.
+      const metadata = this.resolveSafe(METADATA_SUBDIR)
+      if (existsSync(metadata)) {
+        for (const name of await readdir(metadata)) {
+          if (!name.toLowerCase().startsWith('weread-') &&
+            name !== basename(VISUAL_CHARTS_META_REL) && name !== basename(VISUAL_CHART_TOMBSTONES_REL) &&
+            name !== basename(NOTICE_RECEIPTS_REL)) {
+            await rm(join(metadata, name), { recursive: true, force: true })
+          }
+        }
+      }
+
       // Strictly clean only DSH standalone data subdirs (`Library` + `.reading-space` content, keeping config-v2.json untouched)
       for (const relTarget of [
         HIGHLIGHTS_SUBDIR,
         MINDMAPS_SUBDIR,
         VISUAL_CHARTS_SUBDIR,
         COVERS_SUBDIR,
-        METADATA_SUBDIR,
+        WEREAD_ASSETS_SUBDIR,
         SYNAPSE_BUFFER_REL,
         'Library',
       ]) {
@@ -3367,6 +4092,7 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, MINDMAPS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
+    await mkdir(join(this.libraryRoot, WEREAD_ASSETS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Books'), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Articles'), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Inbox'), { recursive: true })
@@ -3376,7 +4102,7 @@ export class ReadingSpaceVaultStore {
     if (extractedFiles && extractedFiles.size > 0) {
       for (const [relPath, bytes] of extractedFiles.entries()) {
         const cleanRel = normalizeRelPath(relPath)
-        if (!cleanRel || cleanRel === 'config-v2.json') continue
+        if (!cleanRel || cleanRel.toLowerCase() === 'config-v2.json' || cleanRel.toLowerCase().startsWith(`${METADATA_SUBDIR}/`)) continue
         const absDest = this.resolveSafe(cleanRel)
         await mkdir(dirname(absDest), { recursive: true })
         const tmp = `${absDest}.tmp.${process.pid}.${Date.now()}.${restoredFiles}`
@@ -3392,6 +4118,7 @@ export class ReadingSpaceVaultStore {
     for (const arc of incomingArchives) {
       if (!arc || typeof arc.id !== 'string' || !arc.notePath) continue
       const cleanNotePath = normalizeRelPath(arc.notePath)
+      if (cleanNotePath.toLowerCase().startsWith(`${METADATA_SUBDIR}/`)) continue
       const prev = existingIndex[arc.id]
       existingIndex[arc.id] = {
         ...(prev ?? {}),
@@ -3466,10 +4193,21 @@ export class ReadingSpaceVaultStore {
       await this.saveMindMap(mm)
     }
     const incomingCharts = Array.isArray(rawBundle.visualCharts) ? (rawBundle.visualCharts as VisualChartDoc[]) : []
-    for (const ch of incomingCharts) {
-      if (!ch || typeof ch.widgetCode !== 'string' || !ch.widgetCode.trim()) continue
-      await this.saveVisualChart(ch)
-    }
+    const incomingDismissals = Array.isArray(rawBundle.dismissedVisualWidgetIds)
+      ? rawBundle.dismissedVisualWidgetIds.filter((id): id is string => typeof id === 'string')
+      : []
+    await this.withVisualChartWrite(async () => {
+      await this.recordVisualChartDeletions(incomingDismissals)
+      await this.removeDismissedChartFiles(incomingDismissals)
+      const dismissed = new Set(await this.getDismissedVisualWidgetIds())
+      for (const chart of incomingCharts) {
+        if (!chart || typeof chart.widgetCode !== 'string' || !chart.widgetCode.trim()) continue
+        if (typeof chart.id !== 'string') continue
+        const variants = this.expandVisualWidgetTombstoneVariants(chart.id)
+        if (!variants.length || variants.some((id) => dismissed.has(id))) continue
+        await this.writeVisualChart(chart, await this.readVisualChart(chart.id))
+      }
+    })
 
     // 8. Restore Reading Activity Days
     const incomingActivity = Array.isArray(rawBundle.activity) ? (rawBundle.activity as ReadingActivityDay[]) : []
@@ -3511,7 +4249,7 @@ export class ReadingSpaceVaultStore {
       await atomicWriteUtf8(join(this.libraryRoot, POMODORO_HISTORY_REL), JSON.stringify(mergedPom, null, 2))
     }
 
-    return {
+    const result: BackupImportResult = {
       mode,
       includedFiles: Boolean(extractedFiles && extractedFiles.size > 0),
       restoredFiles,
@@ -3525,6 +4263,8 @@ export class ReadingSpaceVaultStore {
         activityDays: incomingActivity.length,
       },
     }
+    await atomicWriteUtf8(this.resolveSafe(BACKUP_RESTORE_RESULT_REL), JSON.stringify({ id: randomUUID(), result })).catch(() => {})
+    return result
   }
 
   /**
@@ -3860,6 +4600,21 @@ export class ReadingSpaceVaultStore {
     }
   }
 
+  async claimLegacyWeReadArchives(accountVid: string): Promise<void> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
+    const file = this.resolveSafe(ARCHIVES_INDEX_REL)
+    if (!existsSync(file)) return
+    const index = JSON.parse(await readFile(file, 'utf8')) as Record<string, ArchiveItem>
+    let changed = false
+    for (const arc of Object.values(index)) {
+      if (!arc.sourceUrl?.startsWith('weread://book-id/') || arc.wereadMeta?.accountVid) continue
+      const bookId = arc.wereadMeta?.bookId || arc.sourceUrl.slice('weread://book-id/'.length)
+      arc.wereadMeta = { kind: bookId.startsWith('MP_WXS_') ? 'article' : 'book', ...arc.wereadMeta, bookId, accountVid }
+      changed = true
+    }
+    if (changed) await atomicWriteUtf8(file, JSON.stringify(index, null, 2))
+  }
+
   async refreshWeReadArchiveProgress(
     archiveId: string,
     bookId: string,
@@ -3881,13 +4636,14 @@ export class ReadingSpaceVaultStore {
       ...metadata,
       bookId,
     }
-    const archive = {
+    const keepLocalStatus = Boolean(previous.localStatusOverride)
+    const archive: ArchiveItem = {
       ...previous,
       title: details?.title ?? previous.title,
       author: details?.author ?? previous.author,
       wereadMeta,
-      progress: metadata.progress ?? previous.progress,
-      readingStatus: metadata.readingStatus ?? previous.readingStatus,
+      progress: keepLocalStatus ? previous.progress : (metadata.progress ?? previous.progress),
+      readingStatus: keepLocalStatus ? previous.readingStatus : (metadata.readingStatus ?? previous.readingStatus),
       lastReadAt: Math.max(previous.lastReadAt ?? 0, metadata.lastReadAt ?? 0) || undefined,
       tags: normalizeArchiveTags([...(previous.tags ?? []), ...tags]),
       updatedAt: Date.now(),
@@ -3897,24 +4653,40 @@ export class ReadingSpaceVaultStore {
     return archive
   }
 
-  async refreshWeReadAccountAvatar(archive: ArchiveItem, bookId: string, avatar: string | null): Promise<ArchiveItem> {
+  async refreshWeReadAccountAvatar(archive: ArchiveItem, bookId: string, avatar: string | null, signal?: AbortSignal): Promise<ArchiveItem> {
     if (!avatar) return this.refreshWeReadArchiveProgress(archive.id, bookId, { avatarCheckedAt: Date.now() })
-    const image = await this.downloadWeReadCover(avatar)
+    const image = await this.downloadWeReadCover(avatar, signal)
     if (!image) throw new Error('微信读书公众号头像下载失败')
     const updated = await this.saveArchiveCoverBase64(archive.id, image, true)
     if (!updated) throw new Error('公众号头像未写入本地藏书文献')
     return updated
   }
 
-  private async downloadWeReadCover(source: string): Promise<string | null> {
-    const url = new URL(source.replace(/^http:/i, 'https:'))
-    const allowed = /(^|\.)(qq\.com|qpic\.cn|qlogo\.cn|image\.myqcloud\.com)$/i.test(url.hostname)
+  private async downloadWeReadImageBytes(
+    source: string,
+    limitBytes: number,
+    timeoutMs = 8_500,
+    signal?: AbortSignal,
+  ): Promise<{ bytes: Buffer; contentType: string; ext: 'png' | 'jpg' | 'webp' } | null> {
+    let url: URL
+    try {
+      url = new URL(source.replace(/^http:/i, 'https:'))
+    } catch {
+      return null
+    }
+    const allowed = /(^|\.)(qq\.com|qpic\.cn|qlogo\.cn|myqcloud\.com)$/i.test(url.hostname)
     if (!allowed || url.protocol !== 'https:' || url.username || url.password || url.port) return null
-    const response = await fetch(url, { signal: AbortSignal.timeout(5_500), redirect: 'error' })
-    const contentType = response.headers.get('content-type')?.split(';')[0]
-    const limit = 6 * 1024 * 1024
-    if (!response.ok || !contentType || !/^image\/(png|jpeg|webp)$/.test(contentType) ||
-      Number(response.headers.get('content-length')) > limit || !response.body) {
+    signal?.throwIfAborted()
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const response = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' })
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+    if (
+      !response.ok ||
+      !contentType ||
+      !/^image\/(png|jpeg|webp)$/.test(contentType) ||
+      Number(response.headers.get('content-length')) > limitBytes ||
+      !response.body
+    ) {
       await response.body?.cancel()
       return null
     }
@@ -3925,152 +4697,397 @@ export class ReadingSpaceVaultStore {
       const chunk = await reader.read()
       if (chunk.done) break
       size += chunk.value.byteLength
-      if (size > limit) {
+      if (size > limitBytes) {
         await reader.cancel()
         return null
       }
       chunks.push(chunk.value)
     }
     if (size < 64) return null
-    return `data:${contentType};base64,${Buffer.concat(chunks).toString('base64')}`
+    const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
+    return { bytes: Buffer.concat(chunks), contentType, ext }
+  }
+
+  private async downloadWeReadCover(source: string, signal?: AbortSignal): Promise<string | null> {
+    const img = await this.downloadWeReadImageBytes(source, 6 * 1024 * 1024, 5_500, signal)
+    if (!img) return null
+    return `data:${img.contentType};base64,${img.bytes.toString('base64')}`
+  }
+
+  private async cacheWeReadDoodleAsset(
+    bookId: string,
+    entryKey: string,
+    sourceUrl: string,
+    existingAssetPath?: string,
+    existingSourceUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<{ relPath?: string; ok: boolean }> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) return { ok: false }
+    if (existingAssetPath && existingSourceUrl === sourceUrl) {
+      try {
+        const absExisting = this.resolveSafe(existingAssetPath)
+        const st = await stat(absExisting)
+        if (st.isFile() && st.size >= 64) {
+          return { relPath: normalizeRelPath(existingAssetPath), ok: true }
+        }
+      } catch {
+        // Re-download when cached file was deleted externally.
+      }
+    }
+    try {
+      const downloaded = await this.downloadWeReadImageBytes(sourceUrl, 15 * 1024 * 1024, 12_000, signal)
+      if (!downloaded) return { relPath: existingAssetPath, ok: false }
+      const safeBookDir = bookId.replace(/[^\w-]/g, '_') || 'book'
+      const safeStem = entryKey.replace(/[^\w-]/g, '_') || hashFilePath(sourceUrl)
+      const relPath = `${WEREAD_ASSETS_SUBDIR}/${safeBookDir}/${safeStem}.${downloaded.ext}`
+      const absDest = this.resolveSafe(relPath)
+      await mkdir(dirname(absDest), { recursive: true })
+      const tmp = `${absDest}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+      await writeFile(tmp, downloaded.bytes)
+      await rename(tmp, absDest)
+      return { relPath, ok: true }
+    } catch {
+      return { relPath: existingAssetPath, ok: false }
+    }
   }
 
   /**
-   * Merge online bookmarks and reviews by stable WeRead IDs, including books first imported from the clipboard.
+   * Merge online bookmarks, reviews, and Pencil/Doodle page snapshots by stable WeRead IDs,
+   * including books first imported from the clipboard, with:
+   * - Managed Markdown region (`<!-- reading-space-weread-sync:start/end -->`) preserving external handwritten notes
+   * - Local deletion tombstone filtering (`dismissedHighlightIds` & `dismissedWeReadCommentIds`) + optional restore
+   * - Dual-track reading status override protection (`localStatusOverride`)
+   * - Remote deletion detection & 3-tier policy (`'ask'` | `'tag'` | `'delete'`) + auto-untag on re-highlight
    */
-  async importWeReadOnlineBook(preview: WeReadRemoteBookPreview, tags: string[] = [], replaceSource = false): Promise<WeReadImportResult> {
+  async importWeReadOnlineBook(
+    preview: WeReadRemoteBookPreview,
+    tags: string[] = [],
+    replaceSource = false,
+    options?: {
+      restoreDismissed?: boolean
+      remoteDeletePolicy?: WeReadRemoteDeletePolicy
+      signal?: AbortSignal
+    },
+  ): Promise<WeReadImportResult> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
       throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间同步微信读书笔记')
     }
     await this.initialize()
     const bookTitle = preview.title.trim() || '微信读书笔记'
     const author = preview.author?.trim() || undefined
+    const restoreDismissed = Boolean(options?.restoreDismissed)
 
     // Check if user already pasted this book earlier (`arc-weread-<titleHash>`) or synced by `bookId`
     const index = await this.readArchivesIndex()
     const legacyTitleArcId = `arc-weread-${hashFilePath(bookTitle)}`
     const bookIdSourceUrl = `weread://book-id/${encodeURIComponent(preview.bookId)}`
+    const accountVid = preview.metadata?.accountVid ?? await readFile(this.resolveSafe(`${METADATA_SUBDIR}/weread-sync.json`), 'utf8').then(
+      (raw) => (JSON.parse(raw) as { accountVid?: string }).accountVid,
+      (error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined },
+    )
+    const sameBook = Object.values(index).filter((a) => a.sourceUrl === bookIdSourceUrl)
     const matchedExisting =
-      Object.values(index).find((a) => a.sourceUrl === bookIdSourceUrl) ??
-      Object.values(index).find((a) => a.title === bookTitle && a.sourceUrl?.startsWith('weread://book/')
+      sameBook.find((a) => a.wereadMeta?.accountVid === accountVid) ??
+      Object.values(index).find((a) => !sameBook.length && a.title === bookTitle && a.sourceUrl?.startsWith('weread://book/')
         && (!a.author || !author || a.author === author))
-    const arcId = matchedExisting?.id || (index[legacyTitleArcId] ? `arc-weread-${hashFilePath(bookIdSourceUrl)}` : legacyTitleArcId)
+    const scopedId = `arc-weread-account-${createHash('sha256').update(JSON.stringify([accountVid, preview.bookId])).digest('hex').slice(0, 32)}`
+    const arcId = matchedExisting?.id ?? (sameBook.length ? scopedId
+      : index[legacyTitleArcId] ? `arc-weread-${hashFilePath(bookIdSourceUrl)}` : legacyTitleArcId)
+    const scoped = arcId.startsWith('arc-weread-account-')
+    const cardPrefix = scoped ? `wr:${preview.bookId}:${arcId}:` : `wr:${preview.bookId}:`
 
-    const chapterGroups = new Map<string, WeReadRemoteBookPreview['entries']>()
+    const existingRecord = index[arcId]
+    const safeTitle = sanitizeFileName(bookTitle)
+    const preferredNotePath = `Library/Books/${safeTitle}.md`
+    const predictedNotePath = existingRecord?.notePath || (
+      Object.values(index).some((item) => item.notePath === preferredNotePath)
+        ? `Library/Books/${safeTitle}-${hashFilePath(arcId)}.md`
+        : preferredNotePath
+    )
+
+    // Pre-load existing highlights so cached doodle PNGs and user edits are matched before Markdown generation
+    const existingBookHighlights = existingRecord ? await this.getAllHighlights({ archiveId: arcId }) : []
+    const byId = new Map(existingBookHighlights.map((highlight) => [highlight.id, highlight]))
+    const byQuote = new Map(
+      existingBookHighlights
+        .filter((highlight) => highlight.sourceKind === 'weread' && !highlight.meta?.imageAssetPath)
+        .map((highlight) => [highlight.content.trim(), highlight]),
+    )
+
+    const resolveEntryMatch = (entry: WeReadRemoteBookPreview['entries'][number]) => {
+      const cleanQuote = entry.quote.trim()
+      const legacyPasteId = `${scoped ? cardPrefix : 'wr:'}${hashFilePath(`${bookTitle}::${cleanQuote}`)}`
+      const stableOnlineId = entry.bookmarkId
+        ? `${cardPrefix}${entry.bookmarkId}`
+        : entry.reviewId
+          ? `${cardPrefix}rv-${entry.reviewId}`
+          : entry.pencilImageUrl
+            ? `${cardPrefix}dl-${hashFilePath(entry.pencilImageUrl)}`
+            : legacyPasteId
+      const existingMatch =
+        byId.get(stableOnlineId) ??
+        (!entry.pencilImageUrl ? byId.get(legacyPasteId) : undefined) ??
+        (!matchedExisting?.wereadMeta && !entry.pencilImageUrl ? byQuote.get(cleanQuote) : undefined)
+      return { cleanQuote, finalCardId: existingMatch?.id ?? stableOnlineId, existingMatch }
+    }
+
+    const dismissedCardSet = new Set(
+      restoreDismissed ? [] : (matchedExisting?.wereadMeta?.dismissedHighlightIds ?? []),
+    )
+    const remoteAllIds = new Set<string>()
+    const activeEntries: Array<{
+      entry: WeReadRemoteBookPreview['entries'][number]
+      cleanQuote: string
+      finalCardId: string
+      existingMatch?: OptimizedHighlight
+    }> = []
+
     for (const entry of preview.entries) {
-      const ch = entry.chapter || '精选划线与想法'
-      const arr = chapterGroups.get(ch) ?? []
-      arr.push(entry)
-      chapterGroups.set(ch, arr)
+      const resolved = resolveEntryMatch(entry)
+      if (!resolved.cleanQuote) continue
+      remoteAllIds.add(resolved.finalCardId)
+      if (dismissedCardSet.has(resolved.finalCardId)) continue
+      activeEntries.push({ entry, ...resolved })
     }
 
-    const thoughtCount = preview.entries.filter((e) => Boolean(e.thought)).length
-    const mdLines: string[] = [
-      `# ${bookTitle}`,
-      '',
-      `> 来源：微信读书在线同步${author ? ` · 作者：${author}` : ''} · 共 ${preview.entries.length} 条划线${thoughtCount > 0 ? `、${thoughtCount} 条想法` : ''}`,
-      '',
-    ]
-
-    if (preview.bookReviews?.length) {
-      mdLines.push('## 整书书评', '')
-      for (const review of preview.bookReviews) {
-        if (review.stars) mdLines.push(`**推荐评分** ${review.stars} / 5`, '')
-        if (review.text) mdLines.push(review.text, '')
+    // Ensure `activeEntries` strictly follow canonical front-to-back book order (chapter TOC index -> in-chapter range offset)
+    // even when callers pass unsorted `preview.entries`.
+    const indexedActive = activeEntries.map((item, origIdx) => {
+      const explicitIdx = item.entry.chapterIdx
+      const validExplicit =
+        typeof explicitIdx === 'number' && Number.isFinite(explicitIdx) && explicitIdx >= 0 && explicitIdx < 10_000
+          ? explicitIdx
+          : undefined
+      const chOrder = validExplicit ?? inferChapterOrderFromTitle(item.entry.chapter) ?? Number.MAX_SAFE_INTEGER
+      const rangeOff = parseWeReadRangeOffsets(item.entry.wereadRange)
+      return { item, origIdx, chOrder, rangeOff }
+    })
+    indexedActive.sort((a, b) => {
+      if (a.chOrder !== b.chOrder) return a.chOrder - b.chOrder
+      if (a.item.entry.chapter && b.item.entry.chapter && a.item.entry.chapter !== b.item.entry.chapter) {
+        return a.origIdx - b.origIdx
       }
-    }
-    if (!preview.entries.length && !preview.bookReviews?.length) mdLines.push('本书尚无同步的划线或想法。', '')
+      if (a.rangeOff && b.rangeOff && a.rangeOff.start !== b.rangeOff.start) {
+        return a.rangeOff.start - b.rangeOff.start
+      }
+      if (a.rangeOff && !b.rangeOff) return -1
+      if (!a.rangeOff && b.rangeOff) return 1
+      const tsA = a.item.entry.remoteCreatedAt ?? a.item.entry.remoteUpdatedAt ?? Number.MAX_SAFE_INTEGER
+      const tsB = b.item.entry.remoteCreatedAt ?? b.item.entry.remoteUpdatedAt ?? Number.MAX_SAFE_INTEGER
+      if (tsA !== tsB) return tsA - tsB
+      return a.origIdx - b.origIdx
+    })
+    activeEntries.splice(0, activeEntries.length, ...indexedActive.map((x) => x.item))
 
-    for (const [chTitle, items] of chapterGroups.entries()) {
-      mdLines.push(`## ${chTitle}`, '')
-      for (const it of items) {
-        mdLines.push(`> ${it.quote.replace(/\n/g, '\n> ')}`, '')
-        if (it.thought) {
-          mdLines.push(`**想法批注**${it.timestamp ? ` (${it.timestamp})` : ''}：${it.thought}`, '')
+    // Download/verify WeRead Pencil/Doodle page snapshots with bounded concurrency (max 3 parallel fetches)
+    const doodleAssetByEntry = new Map<WeReadRemoteBookPreview['entries'][number], string>()
+    const verifiedDoodles = new Set<WeReadRemoteBookPreview['entries'][number]>()
+    let allDoodlesCached = true
+    const doodleJobs = activeEntries
+      .map((item, idx) => ({ ...item, idx }))
+      .filter((item): item is typeof item & { entry: WeReadRemoteBookPreview['entries'][number] & { pencilImageUrl: string } } =>
+        Boolean(item.entry.pencilImageUrl),
+      )
+
+    if (doodleJobs.length > 0) {
+      let cursor = 0
+      const workerCount = Math.min(3, doodleJobs.length)
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          for (;;) {
+            const job = doodleJobs[cursor++]
+            if (!job) break
+            const entryKey = job.entry.reviewId || job.entry.bookmarkId || `doodle_${job.idx}_${hashFilePath(job.entry.pencilImageUrl)}`
+            const cached = await this.cacheWeReadDoodleAsset(
+              weReadDoodleDirectory(arcId, preview.bookId),
+              entryKey,
+              job.entry.pencilImageUrl,
+              job.existingMatch?.meta?.imageAssetPath,
+              job.existingMatch?.meta?.wereadDoodleUrl,
+              options?.signal,
+            )
+            if (cached.relPath) doodleAssetByEntry.set(job.entry, cached.relPath)
+            if (cached.ok) verifiedDoodles.add(job.entry)
+            else allDoodlesCached = false
+          }
+        }),
+      )
+    }
+
+    const thoughtCount = activeEntries.reduce((count, { entry }) => count + (entry.thoughts?.length ?? (entry.thought ? 1 : 0)), 0)
+    const doodleCount = doodleJobs.length
+    const textHighlightCount = activeEntries.filter((x) => !x.entry.pencilImageUrl).length
+    const headerStats = [
+      `共 ${textHighlightCount} 条划线`,
+      ...(doodleCount > 0 ? [`${doodleCount} 幅涂鸦笔记`] : []),
+      ...(thoughtCount > 0 ? [`${thoughtCount} 条想法`] : []),
+    ].join('、')
+
+    const buildManagedMarkdownSection = (targetNotePath: string, cards: OptimizedHighlight[]): string => {
+      const noteDir = posix.dirname(normalizeRelPath(targetNotePath))
+      const lines: string[] = [
+        WEREAD_MANAGED_START,
+        '',
+        `> 来源：微信读书在线同步${author ? ` · 作者：${author}` : ''} · ${headerStats}`,
+        '',
+      ]
+      if (preview.bookReviews?.length) {
+        lines.push('## 整书书评', '')
+        for (const review of preview.bookReviews) {
+          if (review.stars) lines.push(`**推荐评分** ${review.stars} / 5`, '')
+          if (review.text) lines.push(review.text, '')
         }
       }
+      if (!activeEntries.length && !preview.bookReviews?.length) {
+        lines.push('本书尚无同步的划线、涂鸦或想法。', '')
+      }
+
+      let lastChapter: string | undefined
+      for (const card of cards) {
+        const chapter = card.meta?.chapterTitle || '精选划线与想法'
+        if (chapter !== lastChapter) {
+          lines.push(`## ${chapter}`, '')
+          lastChapter = chapter
+        }
+        const doodleRel = card.meta?.imageAssetPath
+        if (doodleRel) {
+          const mdHref = noteDir && noteDir !== '.' ? posix.relative(noteDir, doodleRel) : doodleRel
+          lines.push(`![涂鸦笔记](${mdHref})`, '')
+        }
+        lines.push(`> ${card.content.replace(/\n/g, '\n> ')}`, '')
+        for (const comment of (card.comments ?? []).filter(isWeReadComment)) {
+          const date = comment.timestamp?.slice(0, 10)
+          lines.push(`**想法批注**${date ? ` (${date})` : ''}：${comment.content}`, '')
+        }
+      }
+      const body = lines.slice(1).join('\n').replace(/<!-- reading-space-weread-sync:(start|end) -->/g, '&lt;!-- reading-space-weread-sync:$1 -->')
+      return `${WEREAD_MANAGED_START}\n${body}\n${WEREAD_MANAGED_END}`
     }
 
-    const weReadMeta = {
+    const readExistingMarkdown = async (targetNotePath: string): Promise<string> => {
+      try {
+        return await readFile(this.resolveSafe(targetNotePath), 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        return ''
+      }
+    }
+
+    const nextDismissedIds = (matchedExisting?.wereadMeta?.dismissedHighlightIds ?? [])
+      .filter((id) => !restoreDismissed || !remoteAllIds.has(id))
+    const weReadMeta: NonNullable<ArchiveItem['wereadMeta']> = {
       bookId: preview.bookId,
       kind: preview.bookId.startsWith('MP_WXS_') ? 'article' as const : 'book' as const,
       ...matchedExisting?.wereadMeta,
       ...preview.metadata,
+      lastReadAt: Math.max(matchedExisting?.wereadMeta?.lastReadAt ?? 0, preview.metadata?.lastReadAt ?? 0) || undefined,
+      ...(accountVid ? { accountVid } : {}),
       watermark: matchedExisting?.wereadMeta?.watermark,
       chapterCount: preview.chapterCount,
-      bookmarkCount: preview.bookmarkCount,
+      bookmarkCount: textHighlightCount,
+      doodleCount,
+      doodleChecked: allDoodlesCached,
       thoughtCount,
+      orderNormalizedVersion: 1,
     }
+    if (nextDismissedIds.length > 0) {
+      weReadMeta.dismissedHighlightIds = nextDismissedIds
+    } else {
+      delete weReadMeta.dismissedHighlightIds
+    }
+
+    const keepLocalStatus = Boolean(matchedExisting?.localStatusOverride)
+    const effectiveReadingStatus = keepLocalStatus
+      ? matchedExisting?.readingStatus
+      : weReadMeta.readingStatus
+    const effectiveProgress = keepLocalStatus
+      ? matchedExisting?.progress
+      : weReadMeta.progress
+
+    const summaryText = `微信读书 · ${preview.chapterCount} 章 · ${textHighlightCount} 条划线${doodleCount > 0 ? ` · ${doodleCount} 幅涂鸦` : ''} · ${thoughtCount} 条想法${preview.bookReviews?.length ? ` · ${preview.bookReviews.length} 篇书评` : ''}`
+
+    await readExistingMarkdown(predictedNotePath)
     let archive = await this.createOrUpdateArchiveDocument({
       id: arcId,
       title: bookTitle,
       author,
       itemType: 'book',
       sourceUrl: bookIdSourceUrl,
-      readingStatus: weReadMeta.readingStatus,
-      progress: weReadMeta.progress,
+      readingStatus: effectiveReadingStatus,
+      progress: effectiveProgress,
+      localStatusOverride: keepLocalStatus ? true : undefined,
       wereadMeta: weReadMeta,
-      summary: `微信读书 · ${preview.chapterCount} 章 · ${preview.bookmarkCount} 条划线 · ${thoughtCount} 条想法${preview.bookReviews?.length ? ` · ${preview.bookReviews.length} 篇书评` : ''}`,
-      content: mdLines.join('\n'),
-      tags: normalizeArchiveTags([...(matchedExisting?.tags ?? []), '微信读书', ...(author ? [author] : []), ...tags]),
+      summary: summaryText,
+      tags: normalizeArchiveTags([
+        ...(matchedExisting?.tags ?? []).filter((t) => !(doodleCount === 0 && t === '涂鸦笔记')),
+        '微信读书',
+        ...(doodleCount > 0 ? ['涂鸦笔记'] : []),
+        ...(author ? [author] : []),
+        ...tags,
+      ]),
     })
 
     if (preview.cover && !archive.coverImage && weReadMeta.kind === 'book') {
       try {
-        const image = await this.downloadWeReadCover(preview.cover)
+        const image = await this.downloadWeReadCover(preview.cover, options?.signal)
         if (image) archive = await this.saveArchiveCoverBase64(archive.id, image) ?? archive
       } catch {
         // A later sync can try a missing cover again.
       }
     }
 
-    // Load existing highlights for this book so paste-imported cards (`wr:<titleHash>`) match cleanly without duplicating
-    const existingBookHighlights = await this.getAllHighlights({ archiveId: archive.id })
-    const byId = new Map(existingBookHighlights.map((highlight) => [highlight.id, highlight]))
-    const byQuote = new Map(existingBookHighlights.filter((highlight) => highlight.sourceKind === 'weread')
-      .map((highlight) => [highlight.content.trim(), highlight]))
     const now = Date.now()
     const inputs: Array<Partial<OptimizedHighlight> & { content: string }> = []
-    const syncedIds = new Set<string>()
 
-    for (let i = 0; i < preview.entries.length; i++) {
-      const entry = preview.entries[i]
-      const cleanQuote = entry.quote.trim()
-      if (!cleanQuote) continue
+    for (let i = 0; i < activeEntries.length; i++) {
+      const { entry, cleanQuote, finalCardId, existingMatch } = activeEntries[i]
+      const savedDoodleRel = doodleAssetByEntry.get(entry) ?? existingMatch?.meta?.imageAssetPath
 
-      const legacyPasteId = `wr:${hashFilePath(`${bookTitle}::${cleanQuote}`)}`
-      const stableOnlineId = entry.bookmarkId
-        ? `wr:${preview.bookId}:${entry.bookmarkId}`
-        : entry.reviewId
-          ? `wr:${preview.bookId}:rv-${entry.reviewId}`
-          : legacyPasteId
-
-      const existingMatch = byId.get(stableOnlineId) ?? byId.get(legacyPasteId)
-        ?? (!matchedExisting?.wereadMeta ? byQuote.get(cleanQuote) : undefined)
-      const finalCardId = existingMatch?.id ?? stableOnlineId
-      syncedIds.add(finalCardId)
-      const remoteStyle = entry.style ?? (entry.thought ? 'wavy' : 'highlight')
-      const remoteColor = entry.color ?? (entry.thought ? 'purple' : 'yellow')
+      const isThoughtOnly = Boolean(entry.thought && !entry.bookmarkId)
+      const remoteStyle = entry.style ?? (isThoughtOnly ? 'wavy' : 'highlight')
+      const remoteColor = entry.color ?? (isThoughtOnly ? 'purple' : 'yellow')
       const oldDefaults = {
-        style: entry.thought ? 'wavy' : 'highlight',
-        color: entry.thought ? 'purple' : 'yellow',
+        style: isThoughtOnly ? 'wavy' : 'highlight',
+        color: isThoughtOnly ? 'purple' : 'yellow',
       }
       const previous = existingMatch?.meta?.wereadStyle ?? oldDefaults
-      const style = existingMatch?.style && existingMatch.style !== previous.style ? existingMatch.style : remoteStyle
-      const color = existingMatch?.color && existingMatch.color !== previous.color ? existingMatch.color : remoteColor
+      const keepStyle = existingMatch?.style && (existingMatch.meta?.wereadLocalStyleOverride?.style || existingMatch.style !== previous.style)
+      const keepColor = existingMatch?.color && (existingMatch.meta?.wereadLocalStyleOverride?.color || existingMatch.color !== previous.color)
+      const style = keepStyle ? existingMatch.style : remoteStyle
+      const color = keepColor ? existingMatch.color : remoteColor
 
-      const comments: OptimizedComment[] = entry.thought
-        ? [
-            {
-              id: `wr-cmt:${hashFilePath(`${finalCardId}::${entry.thought}`)}`,
-              content: entry.thought,
-              type: 'manual',
-              timestamp: entry.timestamp || new Date(now).toISOString(),
-              created: now - (preview.entries.length - i) * 1000,
-              updated: now,
-            },
-          ]
-        : []
+      const thoughts = entry.thoughts ?? (entry.thought ? [{
+        reviewId: entry.reviewId, content: entry.thought, createdAt: entry.remoteCreatedAt, updatedAt: entry.remoteUpdatedAt,
+      }] : [])
+      const comments: OptimizedComment[] = thoughts.map((thought) => {
+        const sourceId = thought.reviewId ? `wr-rv:${preview.bookId}:${thought.reviewId}` : `wr-cmt-src:${finalCardId}`
+        return {
+          id: `wr-cmt:${hashFilePath(`${finalCardId}::${sourceId}`)}`,
+          wereadSourceId: sourceId,
+          content: thought.content,
+          type: 'manual',
+          timestamp: thought.createdAt ? new Date(thought.createdAt).toISOString() : entry.timestamp || new Date(now).toISOString(),
+          created: thought.createdAt ?? (now - (activeEntries.length - i) * 1000),
+          updated: thought.updatedAt ?? now,
+        }
+      })
+
+      const cleanedPrevMeta = { ...(existingMatch?.meta ?? {}) }
+      // Auto-recover: if a previously remote-deleted card was re-highlighted on WeRead, clear remote-deleted marker!
+      delete cleanedPrevMeta.wereadRemoteDeletedAt
+      if (restoreDismissed && cleanedPrevMeta.dismissedWeReadCommentIds) {
+        const present = new Set(comments.flatMap((comment) => [comment.wereadSourceId, comment.id, legacyWeReadCommentId(finalCardId, comment.content)]))
+        cleanedPrevMeta.dismissedWeReadCommentIds = cleanedPrevMeta.dismissedWeReadCommentIds.filter((id) => !present.has(id))
+      }
+
+      const prevTagsCleaned = (existingMatch?.tags ?? []).filter((t) => t !== WEREAD_REMOTE_DELETED_TAG)
+      const rangeOffsets = parseWeReadRangeOffsets(entry.wereadRange)
+      const canonicalChIdx =
+        (typeof entry.chapterIdx === 'number' && entry.chapterIdx >= 0 && entry.chapterIdx < 10_000
+          ? entry.chapterIdx
+          : undefined) ??
+        inferChapterOrderFromTitle(entry.chapter ?? existingMatch?.meta?.chapterTitle)
+      const canonicalPosition = rangeOffsets ? rangeOffsets.start : 1_000_000 + i
 
       inputs.push({
         id: finalCardId,
@@ -4080,19 +5097,32 @@ export class ReadingSpaceVaultStore {
         sourceUrl: bookIdSourceUrl,
         sourceKind: 'weread',
         content: cleanQuote,
+        position: canonicalPosition,
+        ...(rangeOffsets ? { endPosition: rangeOffsets.end } : {}),
         style,
         color,
         meta: {
-          ...(existingMatch?.meta ?? {}),
+          ...cleanedPrevMeta,
           type: 'markdown',
           wereadStyle: { style: remoteStyle, color: remoteColor },
+          ...(keepStyle || keepColor ? { wereadLocalStyleOverride: { style: Boolean(keepStyle), color: Boolean(keepColor) } } : {}),
           exact: cleanQuote,
           chapterTitle: entry.chapter ?? existingMatch?.meta?.chapterTitle,
+          ...(canonicalChIdx !== undefined ? { chapterIndex: canonicalChIdx, chapterIdx: canonicalChIdx } : {}),
+          ...(rangeOffsets ? { startOffset: rangeOffsets.start, endOffset: rangeOffsets.end } : {}),
+          ...(entry.wereadRange ? { wereadRange: entry.wereadRange } : {}),
+          ...(entry.remoteCreatedAt ? { remoteCreatedAt: entry.remoteCreatedAt } : {}),
+          ...(entry.remoteUpdatedAt ? { remoteUpdatedAt: entry.remoteUpdatedAt } : {}),
+          ...(savedDoodleRel ? { imageAssetPath: savedDoodleRel } : {}),
+          ...(entry.pencilImageWidth ? { imageWidth: entry.pencilImageWidth } : {}),
+          ...(entry.pencilImageHeight ? { imageHeight: entry.pencilImageHeight } : {}),
+          ...(entry.pencilImageUrl && verifiedDoodles.has(entry) ? { wereadDoodleUrl: entry.pencilImageUrl } : {}),
         },
         tags: Array.from(
           new Set([
-            ...(existingMatch?.tags ?? []),
+            ...prevTagsCleaned,
             '微信读书',
+            ...(entry.pencilImageUrl || savedDoodleRel ? ['涂鸦笔记'] : []),
             ...(entry.chapter ? [entry.chapter.slice(0, 20)] : []),
           ]),
         ),
@@ -4101,29 +5131,48 @@ export class ReadingSpaceVaultStore {
     }
 
     const imported = await this.upsertHighlightsForFile(archive.notePath, inputs, {
-      preserveExistingComments: true, replaceWeReadComments: replaceSource, recordActivity: false,
+      preserveExistingComments: true,
+      replaceWeReadComments: replaceSource || preview.notesComplete === true,
+      recordActivity: false,
     })
     const importedCount = imported.length
+    if (preview.notesComplete !== false || !existingRecord) {
+      const existing = await readExistingMarkdown(archive.notePath)
+      const managed = buildManagedMarkdownSection(archive.notePath, imported)
+      await atomicWriteUtf8(this.resolveSafe(archive.notePath), mergeWeReadMarkdown(existing, bookTitle, managed, existingBookHighlights))
+    }
 
-    if (replaceSource) {
-      const stale = existingBookHighlights.filter((card) => {
-        const chapterTag = card.meta?.chapterTitle?.slice(0, 20)
-        return card.sourceKind === 'weread' && card.sourceUrl === bookIdSourceUrl
-          && card.id.startsWith(`wr:${preview.bookId}:`) && !syncedIds.has(card.id)
-          && !card.cardTitle && !card.parentCardId && !card.linkedMindMapIds?.length
-          && !card.comments?.some((comment) => !comment.id.startsWith('wr-cmt:'))
-          && !card.tags?.some((tag) => tag !== '微信读书' && tag !== chapterTag)
-          && (!card.meta?.wereadStyle || (
-            card.style === card.meta.wereadStyle.style && card.color === card.meta.wereadStyle.color
-          ))
-      })
-      if (stale.length) {
-        const referenced = new Set((await this.listQuickNotes()).map((note) => note.linkedHighlightId))
-        await this.batchDeleteHighlights(stale.filter((card) => !referenced.has(card.id)).map((card) => card.id))
+    // Detect remote deletions among online-synced WeRead cards of this book
+    const candidateStale = preview.notesComplete === false ? [] : existingBookHighlights.filter(
+      (card) =>
+        card.sourceKind === 'weread' &&
+        card.sourceUrl === bookIdSourceUrl &&
+        !remoteAllIds.has(card.id),
+    )
+
+    let remoteDeletedIds: string[] | undefined
+    let protectedRemoteDeletedIds: string[] | undefined
+    let taggedRemoteDeletedCount = 0
+    let removedRemoteDeletedCount = 0
+
+    if (candidateStale.length > 0) {
+      const policy = options?.remoteDeletePolicy ?? 'ask'
+      if (policy === 'ask') {
+        const newlyStale = candidateStale.filter((card) =>
+          !(card.meta?.wereadRemoteDeletedAt && card.tags?.includes(WEREAD_REMOTE_DELETED_TAG)),
+        )
+        if (newlyStale.length > 0) {
+          remoteDeletedIds = newlyStale.map((card) => card.id)
+          protectedRemoteDeletedIds = [...await this.protectedWeReadCardIds(newlyStale)]
+        }
+      } else {
+        const resolved = await this.resolveWeReadRemoteDeletes(candidateStale.map((card) => card.id), policy)
+        removedRemoteDeletedCount = resolved.removedCount
+        taggedRemoteDeletedCount = resolved.taggedCount
       }
     }
 
-    if (preview.metadata?.watermark !== undefined) {
+    if (preview.metadata?.watermark !== undefined && allDoodlesCached) {
       const currentIndex = await this.readArchivesIndex()
       const current = currentIndex[archive.id]
       if (current?.wereadMeta) {
@@ -4137,8 +5186,84 @@ export class ReadingSpaceVaultStore {
       archive,
       importedHighlights: importedCount,
       thoughtCount,
+      doodleCount,
       chapterCount: preview.chapterCount,
+      ...(remoteDeletedIds?.length ? { remoteDeletedIds } : {}),
+      ...(protectedRemoteDeletedIds?.length ? { protectedRemoteDeletedIds } : {}),
+      ...(taggedRemoteDeletedCount ? { taggedRemoteDeletedCount } : {}),
+      ...(removedRemoteDeletedCount ? { removedRemoteDeletedCount } : {}),
     }
+  }
+
+  private async protectedWeReadCardIds(cards: OptimizedHighlight[]): Promise<Set<string>> {
+    const [quickNotes, lookupMarks, mindMaps] = await Promise.all([this.listQuickNotes(), this.listLookupMarks(), this.listMindMaps()])
+    const linked = new Set([...quickNotes.map((note) => note.linkedHighlightId), ...lookupMarks.map((mark) => mark.linkedHighlightId)])
+    for (const map of mindMaps) {
+      const nodes = [map.root, ...(map.floatingTopics ?? [])]
+      while (nodes.length > 0) {
+        const node = nodes.pop()!
+        if (node.linkedHighlightId) linked.add(node.linkedHighlightId)
+        for (const child of node.children ?? []) nodes.push(child)
+      }
+    }
+    return new Set(cards.filter((card) => {
+      const chapterTag = card.meta?.chapterTitle?.slice(0, 20)
+      const original = card.meta?.wereadStyle
+      const overrides = card.meta?.wereadLocalStyleOverride
+      return card.cardTitle || card.parentCardId || card.linkedMindMapIds?.length || linked.has(card.id) ||
+        card.comments?.some((comment) => !isWeReadComment(comment) || comment.localEdited) ||
+        card.tags?.some((tag) => !['微信读书', '涂鸦笔记', WEREAD_REMOTE_DELETED_TAG, chapterTag].includes(tag)) ||
+        overrides?.style || overrides?.color || (original && (card.style !== original.style || card.color !== original.color))
+    }).map((card) => card.id))
+  }
+
+  /**
+   * Resolve pending remote-deleted WeRead cards chosen by the user (`'delete'` vs `'tag'`).
+   * Cards with local user edits/mindmap links are automatically protected via `#远端已删` tag unless `forceDeleteProtected` is set.
+   */
+  async resolveWeReadRemoteDeletes(
+    highlightIds: string[],
+    action: 'delete' | 'tag',
+    options?: { forceDeleteProtected?: boolean },
+  ): Promise<{ removedCount: number; taggedCount: number }> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间处理同步卡片')
+    }
+    const idSet = new Set(highlightIds.map((x) => x.trim()).filter(Boolean))
+    if (idSet.size === 0) return { removedCount: 0, taggedCount: 0 }
+
+    const all = await this.getAllHighlights()
+    const targets = all.filter((h) => h.sourceKind === 'weread' && idSet.has(h.id))
+    if (targets.length === 0) return { removedCount: 0, taggedCount: 0 }
+
+    const now = Date.now()
+    let removedCount = 0
+    let taggedCount = 0
+
+    const protectedIds = action === 'delete' && !options?.forceDeleteProtected
+      ? await this.protectedWeReadCardIds(targets)
+      : new Set<string>()
+    const toDelete = action === 'delete' ? targets.filter((card) => !protectedIds.has(card.id)).map((card) => card.id) : []
+    const toProtectTag = action === 'tag' ? targets : targets.filter((card) => protectedIds.has(card.id))
+
+    if (toDelete.length > 0) {
+      const res = await this.batchDeleteHighlights(toDelete, { recordWeReadTombstone: false })
+      removedCount = res.removedCount
+    }
+    for (const card of toProtectTag) {
+      if (card.meta?.wereadRemoteDeletedAt && card.tags?.includes(WEREAD_REMOTE_DELETED_TAG)) continue
+      await this.upsertHighlight(
+        {
+          ...card,
+          meta: { ...(card.meta ?? {}), wereadRemoteDeletedAt: card.meta?.wereadRemoteDeletedAt ?? now },
+          tags: Array.from(new Set([...(card.tags ?? []), WEREAD_REMOTE_DELETED_TAG])),
+          updated: now,
+        },
+        { preserveExistingComments: true, recordActivity: false },
+      )
+      taggedCount++
+    }
+    return { removedCount, taggedCount }
   }
 
   async listFolders(): Promise<Array<{ path: string; name: string; parentPath: string; depth: number }>> {
@@ -4242,9 +5367,7 @@ export class ReadingSpaceVaultStore {
       totalMindMaps: mindMaps.length,
       totalVisualCharts: visualCharts.length,
       totalLookupMarks: lookupMarks.length,
-      dueLookupMarks: lookupMarks.filter(
-        (m) => (m.mastery ?? 'learning') !== 'mastered' || (typeof m.nextReviewAt === 'number' && m.nextReviewAt <= Date.now()),
-      ).length,
+      dueLookupMarks: lookupMarks.filter((mark) => isLookupMarkDue(mark, Date.now())).length,
       pomodoroHistory: pomodoroHistory.slice(0, 60),
       streakDays: activeDaysCount,
       activityDays: combinedActivity,

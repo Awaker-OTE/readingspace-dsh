@@ -75,13 +75,14 @@ const VISUAL_MODE_OPTIONS: ReadonlyArray<{
 const VISUAL_PLACEMENT_OPTIONS: ReadonlyArray<{ value: VisualReplyPlacement; label: string; icon: RsIconName }> = [
   { value: 'turn_tail', label: '对话回答末端', icon: 'messageSquare' },
   { value: 'rs_panel', label: 'ReadingSpace 回答面板内', icon: 'layout' },
-  { value: 'sidebar_tab', label: '右侧栏「可视化图表」Tab', icon: 'sidebar' },
+  { value: 'sidebar_tab', label: '右侧栏「可视画布」Tab', icon: 'sidebar' },
   { value: 'quick_hub', label: '顶栏「RS 快捷台」', icon: 'synapse' },
 ]
 
 const VISUAL_SWITCHES = [
-  ['visualAutoOpenSidebar', '新图表生成时自动弹开右侧边栏', '当主展示位置选为右侧栏时，新产出图表自动展开右侧「可视化图表」Tab。'],
-  ['visualAutoOpenQuickHub', '新图表生成时自动打开 RS 快捷台', '当主展示位置选为快捷台时，新产出图表自动展开顶栏 RS 快捷台图表页。'],
+  ['visualAutoSaveHistory', '自动保存历史对话图表', '开启后，对话中生成的每张可视化卡片均自动归档至「全部历史」，重启或切换对话不丢失；关闭则仅保留手动收藏的图表。'],
+  ['visualAutoOpenSidebar', '新图表生成时自动弹开右侧边栏', '当主展示位置选为右侧栏时，新产出图表自动展开右侧「可视画布」Tab。'],
+  ['visualAutoOpenQuickHub', '新图表生成时自动打开 RS 快捷台', '当主展示位置选为快捷台时，新产出图表自动展开顶栏 RS 快捷台画布页。'],
   ['visualShowHistory', '显示对话内已生成图表', '暂停后续生成时仍保留历史已画出的图表；关闭此项则隐藏对话内图表。'],
 ] as const
 
@@ -230,9 +231,15 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
         <div style={actionsStyle}>
           <SettingButton
             ui={ui}
-            label="打开右侧「可视化图表」Tab"
+            label="打开右侧「可视画布」Tab"
             icon="sidebar"
             onClick={() => uiStore.openVisualChartsSidebar({ subTab: 'session' })}
+          />
+          <SettingButton
+            ui={ui}
+            label="查看全部历史图表"
+            icon="clock"
+            onClick={() => uiStore.navigateToVisualCharts({ subTab: 'history' })}
           />
           <SettingButton
             ui={ui}

@@ -8,6 +8,19 @@ export interface ChatPromptEntry {
 export type VisualReplyMode = 'off' | 'on_demand' | 'always'
 export type VisualReplyPlacement = 'turn_tail' | 'rs_panel' | 'sidebar_tab' | 'quick_hub'
 
+export function buildReadingSpaceIntentPrompt(toolsEnabled: boolean, panelsEnabled: boolean): string {
+  if (!toolsEnabled) return ''
+  return [
+    '仅在用户确实询问或操作 ReadingSpace 时使用其工具。闲聊与通用编程问题照常回答。',
+    '询问怎么做、功能在哪或如何排查时，用 rs_help 给出步骤与手册原图。',
+    panelsEnabled
+      ? '明确要求导入 PDF、选择摘录或设置阅读提醒时，用 rs_prepare_action 打开对应面板。由用户核对并提交。'
+      : '回答内操作面板已关闭。需要提交表单时，请指引用户前往工作台。',
+    '缺少文件、书名或时间时，让用户在面板选择或简短追问。禁止编造路径、书目和时间。',
+    '遇到「这本」「刚才那几条」先核实对话中的文献和摘录。想以后看只是意向，先提供待读或阅读提醒选择。明确要求从已选摘录生成导图时，使用摘录面板或已有导图工具，并保留摘录出处。',
+  ].join('\n')
+}
+
 export interface ChatIntegrationSettings {
   aliasesEnabled: boolean
   slashCommandEnabled: boolean
@@ -18,6 +31,7 @@ export interface ChatIntegrationSettings {
   visualAutoOpenSidebar: boolean
   visualAutoOpenQuickHub: boolean
   visualShowHistory: boolean
+  visualAutoSaveHistory: boolean
 }
 
 const VALID_VISUAL_MODES: readonly VisualReplyMode[] = ['off', 'on_demand', 'always']
@@ -30,6 +44,7 @@ const BOOLEAN_INTEGRATION_KEYS = [
   'visualAutoOpenSidebar',
   'visualAutoOpenQuickHub',
   'visualShowHistory',
+  'visualAutoSaveHistory',
 ] as const
 
 export const DEFAULT_CHAT_INTEGRATION: ChatIntegrationSettings = {
@@ -42,6 +57,7 @@ export const DEFAULT_CHAT_INTEGRATION: ChatIntegrationSettings = {
   visualAutoOpenSidebar: true,
   visualAutoOpenQuickHub: true,
   visualShowHistory: true,
+  visualAutoSaveHistory: true,
 }
 
 export function normalizeChatIntegration(value: unknown, current = DEFAULT_CHAT_INTEGRATION): ChatIntegrationSettings {
@@ -111,6 +127,12 @@ export const DEFAULT_CHAT_PROMPTS: readonly ChatPromptEntry[] = [
     id: 'guide',
     title: '查手册',
     text: 'ReadingSpace 怎么导入本地 PDF？请给步骤和原图。',
+    enabled: true,
+  },
+  {
+    id: 'reading-review-summary',
+    title: '待阅读与复习汇总',
+    text: '请用 ReadingSpace 查看待读文献和到期闪卡，汇总待处理数量。先列最多三本待读文献，有到期闪卡时指引我打开「摘录卡片 → 生词与术语本」。',
     enabled: true,
   },
   {

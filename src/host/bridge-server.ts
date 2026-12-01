@@ -1,11 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { isLookupMarkDue } from '../core/lookup-review.ts'
 import {
   READING_SPACE_WEB_PROTOCOL_VERSION,
   type AiPromptsConfig,
   type AnnotationStyle,
+  type ArchiveCardStyle,
   type ArchiveItem,
   type ArchiveItemType,
+  type ArchiveSortBy,
+  type ArchiveViewMode,
   type BackupRestoreMode,
   type BridgeRuntimeStatus,
   type BuiltinHighlightColor,
@@ -14,6 +20,7 @@ import {
   type HighlightAnchorMeta,
   type HighlightColor,
   type HighlightPaletteItem,
+  type HighlightSortBy,
   type HighlightSourceKind,
   type HomeWidgetLayoutItem,
   type IntegrationsConfig,
@@ -26,6 +33,7 @@ import {
   type MindMapNode,
   type MiniDockChatCorner,
   type OnlineDictionarySourceId,
+  type ReadingSpaceStatusNotice,
   type QuickNotePayload,
   type QuickNoteRecord,
   type QuickQueryTemplate,
@@ -35,6 +43,7 @@ import {
   type RsColorMode,
   type RsSkinId,
   type RsThemeId,
+  type SortDirection,
   type SpaceId,
   type SynapseConvertBehavior,
   type ToolbarId,
@@ -45,6 +54,12 @@ import {
   type WebPageUpsertPayload,
 } from '../core/types.ts'
 import { readEpubChapterHtml } from '../core/epub-service.ts'
+import {
+  MAX_VISUAL_WIDGET_SUMMARY,
+  MAX_VISUAL_WIDGET_TITLE,
+  normalizeVisualChartKind,
+  sanitizeVisualWidgetHtml,
+} from '../core/visual-widget.ts'
 import { discoverObsidianVaultsOptIn, parseWeReadExportText } from '../core/vault-store.ts'
 import {
   DEFAULT_AI_PROMPTS,
@@ -55,7 +70,7 @@ import type { DshNativeQueryRuntime } from './dsh-query-service.ts'
 import type { EdgeVoiceCompanionHub } from './edge-companion-service.ts'
 import { lookupOnlineDictionary } from './online-dictionary-service.ts'
 import { BUILTIN_EDGE_VOICES, TTS_CLOUD_PRESETS } from './tts-service.ts'
-import { WeReadSyncService } from './weread-sync-service.ts'
+import { WeReadLeaseBusy, WeReadSyncService } from './weread-sync-service.ts'
 
 export const wereadSync = new WeReadSyncService()
 
@@ -316,6 +331,8 @@ function parseWeReadListEntry(value: unknown) {
     progress: validNumber(entry.progress),
     readingSeconds: validNumber(entry.readingSeconds),
     noteCount: validNumber(entry.noteCount),
+    reviewCount: validNumber(entry.reviewCount),
+    bookmarkCount: validNumber(entry.bookmarkCount),
     readUpdateTime: validNumber(entry.readUpdateTime),
     finishReading: typeof entry.finishReading === 'boolean' ? entry.finishReading : undefined,
   }
@@ -498,12 +515,15 @@ export async function handleInternalPanelApi(
   switch (method) {
     case 'config.chatShortcuts': {
       const { chatAliases, chatPrompts, chatIntegration } = configMgr.getConfig()
-      return { chatAliases, chatPrompts, chatIntegration }
+      const dismissedVisualWidgetIds = await configMgr.getStandaloneStore().getDismissedVisualWidgetIds()
+      return { chatAliases, chatPrompts, chatIntegration, dismissedVisualWidgetIds }
     }
     case 'overview': {
       const compStatus = edgeCompanion?.getStatus() ?? null
+      const libraryError = configMgr.getStandaloneLibraryError()
       return {
-        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+        overview: libraryError ? null : await buildPanelOverview(configMgr, bridgeCtrl),
+        libraryError,
         config: configMgr.getConfig(),
         dshQueryReady: queryRuntime?.isAvailable() ?? false,
         dshModels: queryRuntime
@@ -554,14 +574,17 @@ export async function handleInternalPanelApi(
     }
 
     // ── Archive & Reader ──
-    case 'archives.list':
+    case 'archives.list': {
+      const archives = await store.listArchives({
+        status: (payload.status as ReadingStatus | 'all' | undefined) ?? 'all',
+        itemType: (payload.itemType as ArchiveItemType | 'all' | undefined) ?? 'all',
+        query: typeof payload.query === 'string' ? payload.query : undefined,
+      })
       return {
-        archives: await store.listArchives({
-          status: (payload.status as ReadingStatus | 'all' | undefined) ?? 'all',
-          itemType: (payload.itemType as ArchiveItemType | 'all' | undefined) ?? 'all',
-          query: typeof payload.query === 'string' ? payload.query : undefined,
-        }),
+        archives,
+        ...(payload.includeNoteMetrics === true ? { noteMetrics: await store.countArchiveNotes(archives) } : {}),
       }
+    }
 
     case 'archives.create': {
       const title = String(payload.title ?? '').trim()
@@ -612,6 +635,8 @@ export async function handleInternalPanelApi(
         readingStatus: payload.readingStatus as ReadingStatus | undefined,
         addMinutes: typeof payload.addMinutes === 'number' ? payload.addMinutes : undefined,
         lastLocation: payload.lastLocation as ArchiveItem['lastLocation'] | undefined,
+        readingOpened: payload.readingOpened === true,
+        restoreRemoteStatus: payload.restoreRemoteStatus === true,
       })
       return { archive }
     }
@@ -813,6 +838,21 @@ export async function handleInternalPanelApi(
           color: (payload.color as HighlightColor | 'all' | undefined) ?? 'all',
           sourceKind: (payload.sourceKind as HighlightSourceKind | 'all' | undefined) ?? 'all',
           tag: typeof payload.tag === 'string' ? payload.tag : undefined,
+          feature: payload.feature === 'doodle' || payload.feature === 'withComment' ||
+            payload.feature === 'noComment' || payload.feature === 'remoteDeleted' ? payload.feature : undefined,
+          createdAfter: typeof payload.createdAfter === 'number' && Number.isFinite(payload.createdAfter) ? payload.createdAfter : undefined,
+          createdBefore: typeof payload.createdBefore === 'number' && Number.isFinite(payload.createdBefore) ? payload.createdBefore : undefined,
+          sortBy:
+            payload.sortBy === 'bookOrder' ||
+            payload.sortBy === 'updated' ||
+            payload.sortBy === 'created' ||
+            payload.sortBy === 'commentCount'
+              ? (payload.sortBy as HighlightSortBy)
+              : undefined,
+          sortOrder:
+            payload.sortOrder === 'asc' || payload.sortOrder === 'desc'
+              ? (payload.sortOrder as SortDirection)
+              : undefined,
           limit: typeof payload.limit === 'number' ? payload.limit : 120,
         }),
       }
@@ -836,6 +876,7 @@ export async function handleInternalPanelApi(
       }
       const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : []
       const res = await store.batchUpdateHighlights(ids, {
+        restoreWeReadStyle: payload.restoreWeReadStyle === true,
         color: typeof payload.color === 'string' ? (payload.color as HighlightColor) : undefined,
         style:
           payload.style === 'highlight' || payload.style === 'underline' || payload.style === 'wavy'
@@ -923,6 +964,17 @@ export async function handleInternalPanelApi(
       return { highlight: updated }
     }
 
+    case 'highlights.restoreOriginalComment': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+      }
+      const highlightId = String(payload.highlightId ?? '').trim()
+      const commentId = String(payload.commentId ?? '').trim()
+      const updated = await store.restoreOriginalWeReadComment(highlightId, commentId)
+      if (!updated) throw new Error('未找到目标卡片')
+      return { highlight: updated }
+    }
+
     case 'highlights.deleteComment': {
       if (!configMgr.isStandaloneMode()) {
         throw new Error('外部 Obsidian 库挂载只读保护：禁止在此删除原库批注')
@@ -994,7 +1046,7 @@ export async function handleInternalPanelApi(
     }
 
     case 'weread.startQrLogin': {
-      return { qrState: await wereadSync.startQrLogin() }
+      return { qrState: await wereadSync.startQrLogin(configMgr.getStandaloneStore().getLibraryPath()) }
     }
 
     case 'weread.pollQrLogin': {
@@ -1014,42 +1066,114 @@ export async function handleInternalPanelApi(
     case 'weread.logout': {
       const libPath = configMgr.getStandaloneStore().getLibraryPath()
       await wereadSync.logout(libPath)
-      return { session: { loggedIn: false } }
+      return { session: { loggedIn: false }, sync: await wereadSync.getSyncStatus(libPath) }
     }
 
     case 'weread.settings': {
       const path = configMgr.getStandaloneStore().getLibraryPath()
       const schedule = payload.schedule
+      const remoteDeletePolicy = payload.remoteDeletePolicy
       return { sync: await wereadSync.settings(path, {
         ...(schedule === 'off' || schedule === 'startup' || schedule === '6h' || schedule === '12h' || schedule === 'daily' ? { schedule } : {}),
         ...(typeof payload.includeShelf === 'boolean' ? { includeShelf: payload.includeShelf } : {}),
         ...(typeof payload.includeDailyReading === 'boolean' ? { includeDailyReading: payload.includeDailyReading } : {}),
+        ...(remoteDeletePolicy === 'ask' || remoteDeletePolicy === 'tag' || remoteDeletePolicy === 'delete'
+          ? { remoteDeletePolicy }
+          : {}),
       }) }
     }
 
-    case 'weread.notebooks':
-      return { books: await wereadSync.fetchNotebooks(configMgr.getStandaloneStore()) }
+    case 'weread.notebooks': {
+      const forceRefresh = payload.forceRefresh === true
+      const useCache = payload.useCache === true
+      return {
+        books: await wereadSync.fetchNotebooks(configMgr.getStandaloneStore(), {
+          forceRefresh,
+          useCache,
+        }),
+      }
+    }
 
     case 'weread.syncJob':
       return wereadSync.getSyncJob(configMgr.getStandaloneStore().getLibraryPath())
+
+    case 'weread.cancelSync':
+      if (!configMgr.isStandaloneMode()) throw new Error('请先切回 DSH 独立空间')
+      return wereadSync.cancelSync(configMgr.getStandaloneStore().getLibraryPath(), String(payload.jobId ?? ''))
 
     case 'weread.startSync': {
       if (!configMgr.isStandaloneMode()) throw new Error('请先切回 DSH 独立空间后再同步微信读书')
       const mode = payload.mode
       if (mode !== 'incremental' && mode !== 'full') throw new Error('请选择微信读书同步方式')
-      if (mode === 'full' && payload.confirmOverwrite !== true) throw new Error('请确认全量覆盖范围')
-      const bookIds = mode === 'incremental' && Array.isArray(payload.bookIds)
+      const preview = payload.preview === true
+      const resumeJobId = typeof payload.resumeJobId === 'string' ? payload.resumeJobId : undefined
+      if (!preview && !resumeJobId && mode === 'full' && payload.confirmOverwrite !== true) throw new Error('请确认全量覆盖范围')
+      const bookIds = Array.isArray(payload.bookIds)
         ? payload.bookIds.filter((id): id is string => typeof id === 'string' && /^[\w-]{1,128}$/.test(id))
         : undefined
       if (bookIds && bookIds.length === 0) throw new Error('请至少选择一本要同步的微信读书书籍')
       const tags = Array.isArray(payload.tags) ? payload.tags.filter((tag): tag is string => typeof tag === 'string') : []
-      const job = await wereadSync.startSync(configMgr.getStandaloneStore(), { mode, bookIds, tags })
-      return { job }
+      const standaloneStore = configMgr.getStandaloneStore()
+      const libPath = standaloneStore.getLibraryPath()
+      const current = await wereadSync.getSyncJob(libPath)
+      if (current.busy) return { ...current, attachedExisting: current.job?.state === 'running' || current.job?.state === 'stopping' }
+
+      if (preview || (!resumeJobId && payload.checkRateGuard === true && payload.forceBypassGuard !== true)) {
+        const targetBookCount =
+          typeof payload.targetBookCount === 'number' ? payload.targetBookCount : bookIds?.length
+        const guardWarning = await wereadSync.evaluateRateGuard(libPath, { mode, targetBookCount, wholeShelf: !bookIds })
+        if (preview || guardWarning.triggered) {
+          return { guardWarning }
+        }
+      }
+
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const job = await wereadSync.startSync(standaloneStore, {
+            mode, bookIds, tags, resumeJobId,
+            restoreDismissed: payload.restoreDismissed === true,
+            recordManual: !resumeJobId && (payload.checkRateGuard === true || payload.forceBypassGuard === true),
+          })
+          return { busy: true, job }
+        } catch (error) {
+          if (!(error instanceof WeReadLeaseBusy)) throw error
+          const latest = await wereadSync.getSyncJob(libPath)
+          if (latest.busy) {
+            return { ...latest, attachedExisting: latest.job?.state === 'running' || latest.job?.state === 'stopping' }
+          }
+          if (attempt >= 3) throw error
+          await wait(20 + Math.random() * 40)
+        }
+      }
     }
 
     case 'weread.recheckAuthorization': {
       if (!configMgr.isStandaloneMode()) throw new Error('请先切回 DSH 独立空间')
       return wereadSync.recheckAuthorization(configMgr.getStandaloneStore().getLibraryPath())
+    }
+
+    case 'weread.verifySession': {
+      if (!configMgr.isStandaloneMode()) throw new Error('请先切回 DSH 独立空间')
+      return wereadSync.verifyAndRenewSession(configMgr.getStandaloneStore().getLibraryPath(), {
+        forceResume: payload.forceResume === true,
+      })
+    }
+
+    case 'weread.resolveRemoteDeletes': {
+      if (!configMgr.isStandaloneMode()) throw new Error('请先切回 DSH 独立空间后再处理远端删除卡片')
+      const action =
+        payload.action === 'delete' || payload.action === 'tag' || payload.action === 'dismiss'
+          ? payload.action
+          : 'tag'
+      const res = await wereadSync.resolvePendingRemoteDeletes(configMgr.getStandaloneStore(), {
+        action,
+        archiveId: typeof payload.archiveId === 'string' && payload.archiveId.trim() ? payload.archiveId.trim() : undefined,
+        forceDeleteProtected: payload.forceDeleteProtected === true,
+      })
+      return {
+        ...res,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
     }
 
     case 'weread.bookPreview': {
@@ -1186,7 +1310,13 @@ export async function handleInternalPanelApi(
     }
 
     case 'quicknotes.toggleTodo': {
-      const item = await store.toggleQuickNoteTodo(String(payload.clientNoteId ?? ''))
+      const id = String(payload.clientNoteId ?? '')
+      const reminderDueAt = typeof payload.reminderDueAt === 'number' ? payload.reminderDueAt : undefined
+      if (reminderDueAt !== undefined) {
+        const current = await store.readQuickNote(id)
+        if (current && (current.completed || current.dueAt !== reminderDueAt)) return { item: current }
+      }
+      const item = await store.toggleQuickNoteTodo(id)
       if (item && item.externalTaskId) {
         const intCfg = configMgr.getConfig().integrations
         if (item.completed) {
@@ -1460,7 +1590,11 @@ export async function handleInternalPanelApi(
     // ── Visual Charts Library (Always stored in standalone DSH space) ──
     case 'visualCharts.list': {
       const chartStore = configMgr.getStandaloneStore()
-      return { visualCharts: await chartStore.listVisualCharts() }
+      const [visualCharts, dismissedVisualWidgetIds] = await Promise.all([
+        chartStore.listVisualCharts(),
+        chartStore.getDismissedVisualWidgetIds(),
+      ])
+      return { visualCharts, dismissedVisualWidgetIds }
     }
 
     case 'visualCharts.save': {
@@ -1476,15 +1610,86 @@ export async function handleInternalPanelApi(
         summary: typeof payload.summary === 'string' ? payload.summary : undefined,
         kind: typeof payload.kind === 'string' ? (payload.kind as VisualChartKind) : undefined,
         widgetCode,
-        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        starred: typeof payload.starred === 'boolean' ? payload.starred : undefined,
+        sourceKind:
+          payload.sourceKind === 'manual_import'
+            ? 'manual_import'
+            : payload.sourceKind === 'chat_reply'
+              ? 'chat_reply'
+              : undefined,
         sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
         turn: typeof payload.turn === 'number' ? payload.turn : undefined,
         linkedArchiveId: typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+        createdAt: typeof payload.createdAt === 'number' ? payload.createdAt : undefined,
       })
       return {
         chart,
         visualCharts: await chartStore.listVisualCharts(),
+        dismissedVisualWidgetIds: await chartStore.getDismissedVisualWidgetIds(),
         overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'visualCharts.setStarred': {
+      const chartStore = configMgr.getStandaloneStore()
+      const chartId = String(payload.chartId ?? payload.id ?? '').trim()
+      if (!chartId) throw new Error('chartId 不能为空')
+      const starred = payload.starred !== false
+      const fallbackRaw =
+        payload.widget && typeof payload.widget === 'object'
+          ? (payload.widget as Record<string, unknown>)
+          : undefined
+      const fallbackDoc =
+        fallbackRaw && typeof fallbackRaw.title === 'string' && typeof fallbackRaw.widgetCode === 'string'
+          ? {
+              title: fallbackRaw.title,
+              summary: typeof fallbackRaw.summary === 'string' ? fallbackRaw.summary : undefined,
+              kind: typeof fallbackRaw.kind === 'string' ? (fallbackRaw.kind as VisualChartKind) : undefined,
+              widgetCode: fallbackRaw.widgetCode,
+              tags: Array.isArray(fallbackRaw.tags) ? fallbackRaw.tags.map(String) : ['可视化回复'],
+              sessionId: typeof fallbackRaw.sessionId === 'string' ? fallbackRaw.sessionId : undefined,
+              turn: typeof fallbackRaw.turn === 'number' ? fallbackRaw.turn : undefined,
+              createdAt: typeof fallbackRaw.createdAt === 'number' ? fallbackRaw.createdAt : undefined,
+            }
+          : undefined
+      const chart = await chartStore.setVisualChartStarred(chartId, starred, fallbackDoc)
+      return {
+        chart,
+        visualCharts: await chartStore.listVisualCharts(),
+        dismissedVisualWidgetIds: await chartStore.getDismissedVisualWidgetIds(),
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'visualCharts.syncHistoryBatch': {
+      const chartStore = configMgr.getStandaloneStore()
+      let syncedCount = 0
+      if (configMgr.getChatIntegration().visualAutoSaveHistory !== false) {
+        const items = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : []
+        for (const raw of items) {
+          const id = typeof raw?.id === 'string' ? raw.id.trim() : ''
+          const title = typeof raw?.title === 'string' ? raw.title.trim() : ''
+          const widgetCode = typeof raw?.widgetCode === 'string' ? raw.widgetCode.trim() : ''
+          if (!id || !title || !widgetCode) continue
+          const saved = await chartStore.archiveVisualChart({
+            id: id.startsWith('vchart-') ? id : `vchart-${id}`,
+            title,
+            summary: typeof raw.summary === 'string' ? raw.summary : undefined,
+            kind: normalizeVisualChartKind(raw.kind),
+            widgetCode,
+            tags: ['可视化回复'],
+            sessionId: typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : undefined,
+            turn: typeof raw.turn === 'number' && Number.isSafeInteger(raw.turn) ? raw.turn : undefined,
+            createdAt: typeof raw.createdAt === 'number' && raw.createdAt > 0 ? raw.createdAt : undefined,
+          })
+          if (saved) syncedCount++
+        }
+      }
+      return {
+        syncedCount,
+        visualCharts: await chartStore.listVisualCharts(),
+        dismissedVisualWidgetIds: await chartStore.getDismissedVisualWidgetIds(),
       }
     }
 
@@ -1492,10 +1697,11 @@ export async function handleInternalPanelApi(
       const chartStore = configMgr.getStandaloneStore()
       const chartId = String(payload.chartId ?? payload.id ?? '').trim()
       if (!chartId) throw new Error('chartId 不能为空')
-      const res = await chartStore.deleteVisualChart(chartId, { forbidExternalObsidianVault: true })
+      const res = await chartStore.deleteVisualChart(chartId)
       return {
         ...res,
         visualCharts: await chartStore.listVisualCharts(),
+        dismissedVisualWidgetIds: res.dismissedIds,
         overview: await buildPanelOverview(configMgr, bridgeCtrl),
       }
     }
@@ -1506,13 +1712,30 @@ export async function handleInternalPanelApi(
         ? Array.from(new Set(payload.ids.map((x) => String(x ?? '').trim()).filter(Boolean)))
         : []
       let removedCount = 0
+      let dismissedIds: string[] = []
       for (const id of ids) {
-        const res = await chartStore.deleteVisualChart(id, { forbidExternalObsidianVault: true })
+        const res = await chartStore.deleteVisualChart(id)
         if (res.deleted) removedCount += 1
+        dismissedIds = res.dismissedIds
+      }
+      if (!ids.length) {
+        dismissedIds = await chartStore.getDismissedVisualWidgetIds()
       }
       return {
         removedCount,
         visualCharts: await chartStore.listVisualCharts(),
+        dismissedVisualWidgetIds: dismissedIds,
+        overview: await buildPanelOverview(configMgr, bridgeCtrl),
+      }
+    }
+
+    case 'visualCharts.clearUnstarred': {
+      const chartStore = configMgr.getStandaloneStore()
+      const res = await chartStore.clearUnstarredVisualCharts()
+      return {
+        removedCount: res.removedCount,
+        visualCharts: res.visualCharts,
+        dismissedVisualWidgetIds: res.dismissedIds,
         overview: await buildPanelOverview(configMgr, bridgeCtrl),
       }
     }
@@ -1547,6 +1770,57 @@ export async function handleInternalPanelApi(
 
     case 'data.exportBackup':
       return store.exportFullBackupBundle()
+
+    case 'notices.next': {
+      if (!configMgr.isStandaloneMode()) return {}
+      const path = store.getLibraryPath()
+      const [marks, { job, busy }, sync, restore] = await Promise.all([
+        store.listLookupMarks(), wereadSync.getSyncJob(path), wereadSync.getSyncStatus(path), store.readLastBackupRestore(),
+      ])
+      const now = new Date()
+      const count = marks.filter((mark) => isLookupMarkDue(mark, now.getTime())).length
+      const entries: Array<{ key: string; notice: ReadingSpaceStatusNotice }> = []
+      if (restore) entries.push({
+        key: 'restore:' + restore.id,
+        notice: { kind: 'restore', message: '备份已恢复 · ' + restore.result.counts.archives + ' 篇文献 · ' + restore.result.counts.highlights + ' 条摘录' },
+      })
+      if (!busy && (job?.state === 'interrupted' || sync.pauseReason)) entries.push({
+        key: 'weread:' + (job?.state === 'interrupted' ? job.id + ':' + job.updatedAt : (sync.retryAfterAt ?? sync.lastAttemptAt ?? 0) + ':' + sync.pauseReason),
+        notice: { kind: 'weread', message: job?.state === 'interrupted' ? '微信读书同步中断，已入库书目可继续使用' : '微信读书同步已暂停' },
+      })
+      if (count) entries.push({
+        key: 'flashcards:' + now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate(),
+        notice: { kind: 'flashcards', message: '今日有 ' + count + ' 张生词／术语闪卡待复习' },
+      })
+      for (const entry of entries) {
+        if (await store.claimNotice(entry.key)) return { notice: entry.notice }
+      }
+      return {}
+    }
+
+    case 'notices.dueReminder': {
+      if (!configMgr.isStandaloneMode()) return {}
+      const now = Date.now()
+      for (const note of await store.listQuickNotes()) {
+        const dueAt = note.dueAt
+        if (note.kind !== 'todo' || note.completed || !dueAt || dueAt > now || (note.remindedAt ?? 0) >= dueAt) continue
+        const next = new Date(dueAt)
+        const step = note.recurrence === 'daily' ? 1 : note.recurrence === 'weekly' ? 7 : undefined
+        if (step) {
+          const days = Math.floor((now - dueAt) / 86_400_000)
+          next.setDate(next.getDate() + Math.max(1, Math.floor(days / step)) * step)
+          while (next.getTime() <= now) next.setDate(next.getDate() + step)
+        }
+        let updated = false
+        if (await store.claimNotice('remind:' + note.clientNoteId + ':' + dueAt, async () => {
+          const current = await store.readQuickNote(note.clientNoteId)
+          if (!current || current.completed || current.dueAt !== dueAt) return
+          await store.upsertQuickNote({ ...current, dueAt: next.getTime(), remindedAt: now })
+          updated = true
+        }) && updated) return { reminder: note }
+      }
+      return {}
+    }
 
     case 'data.importBackup': {
       if (!configMgr.isStandaloneMode()) {
@@ -1643,6 +1917,33 @@ export async function handleInternalPanelApi(
           typeof payload.defaultMindCardStyle === 'string'
             ? (payload.defaultMindCardStyle as MindCardStyle)
             : undefined,
+        archiveViewMode:
+          payload.archiveViewMode === 'card' || payload.archiveViewMode === 'list'
+            ? (payload.archiveViewMode as ArchiveViewMode)
+            : undefined,
+        archiveCardStyle:
+          payload.archiveCardStyle === 'gallery' || payload.archiveCardStyle === 'classic'
+            ? (payload.archiveCardStyle as ArchiveCardStyle)
+            : undefined,
+        archiveSortBy:
+          typeof payload.archiveSortBy === 'string'
+            ? (payload.archiveSortBy as ArchiveSortBy)
+            : undefined,
+        archiveSortOrder:
+          payload.archiveSortOrder === 'asc' || payload.archiveSortOrder === 'desc'
+            ? (payload.archiveSortOrder as SortDirection)
+            : undefined,
+        highlightViewMode: payload.highlightViewMode === 'card' || payload.highlightViewMode === 'list' ? payload.highlightViewMode : undefined,
+        highlightSortBy:
+          typeof payload.highlightSortBy === 'string'
+            ? (payload.highlightSortBy as HighlightSortBy)
+            : undefined,
+        highlightSortOrder:
+          payload.highlightSortOrder === 'asc' || payload.highlightSortOrder === 'desc'
+            ? (payload.highlightSortOrder as SortDirection)
+            : undefined,
+        showCardTimestamp:
+          typeof payload.showCardTimestamp === 'boolean' ? payload.showCardTimestamp : undefined,
         homeWidgets: Array.isArray(payload.homeWidgets)
           ? (payload.homeWidgets as HomeWidgetLayoutItem[])
           : undefined,
@@ -1825,5 +2126,59 @@ export async function handleInternalPanelApi(
 
     default:
       throw Object.assign(new Error(`Unknown ReadingSpace API method: "${method}"`), { statusCode: 404 })
+  }
+}
+
+export async function executeVisualWidgetGeneration(
+  configMgr: ReadingSpaceConfigManager,
+  args: { title: string; widget_code: string; kind?: string; summary?: string },
+  opts?: { sessionId?: string; turn?: number },
+): Promise<{
+  id: string
+  title: string
+  kind: VisualChartKind
+  summary?: string
+  widgetCode: string
+  createdAt: number
+  renderMode: 'svg' | 'html'
+}> {
+  const cleanTitle = String(args.title ?? '').trim().slice(0, MAX_VISUAL_WIDGET_TITLE) || '可视化回复'
+  const cleanCode = sanitizeVisualWidgetHtml(args.widget_code)
+  if (!cleanCode) {
+    throw new Error('widget_code 内容为空或包含不受支持的脚本标签，请提供纯内联 <svg> 或语义化 HTML/CSS 片段')
+  }
+  const cleanKind = normalizeVisualChartKind(args.kind)
+  const cleanSummary =
+    typeof args.summary === 'string' && args.summary.trim()
+      ? args.summary.trim().slice(0, MAX_VISUAL_WIDGET_SUMMARY)
+      : undefined
+  const createdAt = Date.now()
+  const widgetId = `vw-${randomUUID()}`
+  // Module H1: Auto-archive generated visual widget into standalone history (`starred: false`) when enabled
+  if (configMgr.getChatIntegration().visualAutoSaveHistory !== false) {
+    try {
+      await configMgr.getStandaloneStore().archiveVisualChart({
+        id: `vchart-${widgetId}`,
+        title: cleanTitle,
+        summary: cleanSummary,
+        kind: cleanKind,
+        widgetCode: cleanCode,
+        tags: ['可视化回复'],
+        sessionId: opts?.sessionId,
+        turn: opts?.turn,
+        createdAt,
+      })
+    } catch {
+      // Non-fatal: inline chat reply still renders cleanly
+    }
+  }
+  return {
+    id: widgetId,
+    title: cleanTitle,
+    kind: cleanKind,
+    ...(cleanSummary ? { summary: cleanSummary } : {}),
+    widgetCode: cleanCode,
+    createdAt,
+    renderMode: /<svg\b/i.test(cleanCode) ? 'svg' : 'html',
   }
 }

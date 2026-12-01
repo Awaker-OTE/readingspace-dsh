@@ -110,7 +110,7 @@ export const SPACE_NAV_META: Record<SpaceId, { id: SpaceId; label: string; short
   highlights: { id: 'highlights', label: '摘录卡片', shortLabel: '卡片' },
   synapse: { id: 'synapse', label: '闪念速记', shortLabel: '闪记' },
   mind: { id: 'mind', label: '思维导图', shortLabel: '导图' },
-  charts: { id: 'charts', label: '可视化图表', shortLabel: '图表' },
+  charts: { id: 'charts', label: '可视画布', shortLabel: '画布' },
   audio: { id: 'audio', label: '音频朗读', shortLabel: '音频' },
   data: { id: 'data', label: '全域检索', shortLabel: '检索' },
   settings: { id: 'settings', label: '空间设置', shortLabel: '设置' },
@@ -151,7 +151,11 @@ export function ReadingSpaceWorkbench({
       const res = await rsApi.overview()
       setOverview(res.overview)
       setConfig(res.config)
-      uiStore.setBadges(res.overview.totalHighlights, res.overview.totalSynapseItems)
+      uiStore.setBadges(res.overview?.totalHighlights ?? 0, res.overview?.totalSynapseItems ?? 0)
+      if (res.libraryError && uiStore.getSnapshot().settingsTarget?.tab !== 'storage') {
+        uiStore.showToast(res.libraryError)
+        uiStore.navigateToSettings('storage')
+      }
       uiStore.setIconStyle(res.config.iconStyle)
       uiStore.setButtonDisplayMode(res.config.buttonDisplayMode)
       uiStore.setSelectionToolbarRows(res.config.selectionToolbarRows)
@@ -187,6 +191,14 @@ export function ReadingSpaceWorkbench({
           hiddenNavTabs: res.config.hiddenNavTabs,
           toolbarHiddenItems: res.config.toolbarHiddenItems,
           defaultMindCardStyle: res.config.defaultMindCardStyle,
+          archiveViewMode: res.config.archiveViewMode,
+          archiveCardStyle: res.config.archiveCardStyle,
+          archiveSortBy: res.config.archiveSortBy,
+          archiveSortOrder: res.config.archiveSortOrder,
+          highlightSortBy: res.config.highlightSortBy,
+          highlightViewMode: res.config.highlightViewMode,
+          highlightSortOrder: res.config.highlightSortOrder,
+          showCardTimestamp: res.config.showCardTimestamp,
           homeWidgets: res.config.homeWidgets,
           synapseConvertBehavior: res.config.synapseConvertBehavior,
                   miniDockChatCorner: res.config.miniDockChatCorner,
@@ -304,20 +316,28 @@ export function ReadingSpaceWorkbench({
     }
   }
 
-  const orderedSpaceIds: SpaceId[] =
+  const rawSpaceIds: SpaceId[] =
     Array.isArray(ui.navTabOrder) && ui.navTabOrder.length > 0
       ? ui.navTabOrder
       : CLIENT_DEFAULT_NAV_TAB_ORDER
+  const orderedSpaceIds: SpaceId[] = [
+    ...rawSpaceIds.filter((id) => id !== 'settings'),
+    'settings',
+  ]
   const hiddenSpaceSet = new Set<SpaceId>((ui.hiddenNavTabs ?? []).filter((s) => s !== 'settings'))
   const visibleSpaces = orderedSpaceIds
     .filter((id) => !hiddenSpaceSet.has(id) || id === ui.activeSpace)
     .map((id) => SPACE_NAV_META[id])
 
   const moveNavItem = (from: SpaceId, to: SpaceId) => {
-    const nextOrder = moveListItem(orderedSpaceIds, orderedSpaceIds.indexOf(from), orderedSpaceIds.indexOf(to))
-    if (nextOrder !== orderedSpaceIds) uiStore.setNavTabsConfig(nextOrder, Array.from(hiddenSpaceSet))
+    if (from === 'settings' || to === 'settings' || from === to) return
+    const movableIds = orderedSpaceIds.filter((id) => id !== 'settings')
+    const nextMovable = moveListItem(movableIds, movableIds.indexOf(from), movableIds.indexOf(to))
+    if (nextMovable !== movableIds) {
+      uiStore.setNavTabsConfig([...nextMovable, 'settings'], Array.from(hiddenSpaceSet))
+    }
   }
-  const navDialogIds = compactNav ? orderedSpaceIds : orderedSpaceIds.filter((id) => id !== 'settings')
+  const navDialogIds: SpaceId[] = orderedSpaceIds.filter((id) => id !== 'settings')
   const navDialogOrder = useListReorder([navDialogIds], moveNavItem)
 
   const handleDropNavItem = (targetId: SpaceId) => {
@@ -468,17 +488,17 @@ export function ReadingSpaceWorkbench({
         拖动把手或使用上移、下移调整顺序。勾选后显示导航项。
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 280, overflowY: 'auto' }}>
-        {(compactNav ? navDialogIds : [...navDialogIds, 'settings' as const]).map((sid) => {
+        {([...navDialogIds, 'settings' as const]).map((sid) => {
           const meta = SPACE_NAV_META[sid]
           const visible = !hiddenSpaceSet.has(sid)
           const locked = sid === 'settings'
           const row = navDialogOrder(sid)
-          const canReorder = compactNav || !locked
+          const canReorder = !locked
           const reorderProps = { row, label: meta.shortLabel, mode: btnMode, iconStyle: ui.iconStyle }
           return (
             <div
               key={sid}
-              {...row.target}
+              {...(canReorder ? row.target : {})}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -513,7 +533,11 @@ export function ReadingSpaceWorkbench({
                   <span style={{ whiteSpace: 'nowrap' }}>{meta.shortLabel}</span>
                 </label>
               </div>
-              {canReorder ? <ReorderArrows {...reorderProps} /> : <span style={{ color: 'var(--rs-ink-3)' }}>固定在底部</span>}
+              {canReorder ? (
+                <ReorderArrows {...reorderProps} />
+              ) : (
+                <span style={{ color: 'var(--rs-ink-3)' }}>{compactNav ? '固定在末尾' : '固定在底部'}</span>
+              )}
             </div>
           )
         })}
@@ -992,18 +1016,24 @@ export function ReadingSpaceWorkbench({
           >
             {visibleSpaces.map((item) => {
               const active = ui.activeSpace === item.id
-              const isDropTarget = dragOverNavId === item.id && draggingNavId !== item.id
+              const isLockedEnd = item.id === 'settings'
+              const isDropTarget = !isLockedEnd && dragOverNavId === item.id && draggingNavId !== item.id
               return (
                 <button
                   key={item.id}
                   type="button"
-                  draggable
+                  draggable={!isLockedEnd}
                   onDragStart={(e) => {
+                    if (isLockedEnd) {
+                      e.preventDefault()
+                      return
+                    }
                     setDraggingNavId(item.id)
                     e.dataTransfer.effectAllowed = 'move'
                     e.dataTransfer.setData('text/plain', item.id)
                   }}
                   onDragOver={(e) => {
+                    if (isLockedEnd) return
                     e.preventDefault()
                     if (dragOverNavId !== item.id) setDragOverNavId(item.id)
                   }}
@@ -1012,12 +1042,13 @@ export function ReadingSpaceWorkbench({
                     setDragOverNavId(null)
                   }}
                   onDrop={(e) => {
+                    if (isLockedEnd) return
                     e.preventDefault()
                     handleDropNavItem(item.id)
                   }}
                   onClick={() => uiStore.setActiveSpace(item.id)}
                   aria-label={item.label}
-                  title={`${item.label}（可按住拖动调整顺序）`}
+                  title={isLockedEnd ? `${item.label}（固定在末尾）` : `${item.label}（可按住拖动调整顺序）`}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',

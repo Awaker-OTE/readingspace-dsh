@@ -276,6 +276,7 @@ export function SelectionToolbar({
       data-rs-theme={ui.theme}
       data-rs-scheme={resolvedScheme}
       data-rs-ignore-anchor="true"
+      data-rs-selection-toolbar="true"
       ref={pillRef}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName !== 'INPUT') {

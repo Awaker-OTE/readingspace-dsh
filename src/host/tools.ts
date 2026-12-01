@@ -1,19 +1,12 @@
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { CHAT_ACTIONS, type ChatActionRequest } from '../core/chat-actions.ts'
 import { isReadingSpaceToolEnabled } from '../core/chat-shortcuts.ts'
 import type { AnnotationStyle, HighlightColor, MindMapNode } from '../core/types.ts'
 import { findGuideSections, readGuideSections } from '../core/user-guide.ts'
-import {
-  MAX_VISUAL_WIDGET_SUMMARY,
-  MAX_VISUAL_WIDGET_TITLE,
-  normalizeVisualChartKind,
-  sanitizeVisualWidgetHtml,
-  VISUAL_CHART_KINDS,
-} from '../core/visual-widget.ts'
-import type { StandaloneBridgeController } from './bridge-server.ts'
+import { VISUAL_CHART_KINDS } from '../core/visual-widget.ts'
+import { executeVisualWidgetGeneration, type StandaloneBridgeController } from './bridge-server.ts'
 import type { ReadingSpaceChatActions } from './chat-actions.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
 import { parseMindMapJsonResilient } from './dsh-query-service.ts'
@@ -68,7 +61,7 @@ export function registerReadingSpaceTools(
 
   disposers.push(register(defineTool({
     name: 'rs_prepare_action',
-    description: 'Open a ReadingSpace action panel in this answer for PDF import (the user can choose a local file in the panel), selecting saved excerpts for the Synapse board (速记板), or a reading reminder (阅读提醒). Call this tool directly: it resolves attachments, offers real library candidates, and prepares the form. Briefly report only what it returns. The user confirms and submits; do not use shell or edit library files. Use rs_help for how-to questions or prompt examples.',
+    description: 'Use only when the user asks to act in ReadingSpace. Opens an answer panel for PDF import, selecting saved excerpts for staging or a mind map, or scheduling a reading reminder. Use the real attachments and confirmed book context. Users choose missing files or details and submit in the panel. For a how-to question, call rs_help.',
     parameters: {
       kind: { type: 'string', enum: [...CHAT_ACTIONS], required: true, description: 'import_pdf, collect_excerpts, or reading_reminder.' },
       query: { type: 'string', description: 'Keyword for excerpts or a ReadingSpace book title. Omit for recent records.' },
@@ -111,7 +104,7 @@ export function registerReadingSpaceTools(
     register(
       defineTool({
         name: 'rs_help',
-        description: 'Answer how to use or troubleshoot the installed ReadingSpace plugin. Searches its bundled guide for exact buttons, steps, prerequisites, and original screenshot links. Call before answering ReadingSpace usage questions or showing its screenshots. This tool only reads the guide.',
+        description: 'Read the installed ReadingSpace guide for usage, feature location, or troubleshooting questions. Returns exact steps, prerequisites and original screenshot links. Use for how-to questions without preparing an action. General chat and unrelated programming questions need no ReadingSpace tool.',
         parameters: {
           query: { type: 'string', description: 'Question, feature name, or a few keywords in the user’s language. Omit to list topics.' },
         },
@@ -206,6 +199,7 @@ export function registerReadingSpaceTools(
                 `ReadingSpace: ${String(v.libraryName)}`,
                 `- 藏书与文章: ${String(v.totalArchives)} (在读: ${String(v.readingArchives)}, 已读完: ${String(v.finishedArchives)})`,
                 `- 高亮摘录卡: ${String(v.totalHighlights)} | 闪念待办: ${String(v.totalQuickNotes)} (待完成: ${String(v.pendingTodos)})`,
+                '到期闪卡 ' + String(v.dueLookupMarks ?? 0) + ' 张',
                 `- 思维导图: ${String(v.totalMindMaps)} | 活跃阅读天数: ${String(v.streakDays)}`,
               ].join('\n'),
             },
@@ -700,26 +694,12 @@ export function registerReadingSpaceTools(
           exec: ToolRunContext,
         ) => {
           exec.signal.throwIfAborted()
-          const cleanTitle = String(args.title ?? '').trim().slice(0, MAX_VISUAL_WIDGET_TITLE) || '可视化回复'
-          const cleanCode = sanitizeVisualWidgetHtml(args.widget_code)
-          if (!cleanCode) {
-            throw new Error('widget_code 内容为空或包含不受支持的脚本标签，请提供纯内联 <svg> 或语义化 HTML/CSS 片段')
-          }
-          const cleanKind = normalizeVisualChartKind(args.kind)
-          const cleanSummary =
-            typeof args.summary === 'string' && args.summary.trim()
-              ? args.summary.trim().slice(0, MAX_VISUAL_WIDGET_SUMMARY)
-              : undefined
-          const createdAt = Date.now()
-          return {
-            id: `vw-${randomUUID().slice(0, 8)}`,
-            title: cleanTitle,
-            kind: cleanKind,
-            ...(cleanSummary ? { summary: cleanSummary } : {}),
-            widgetCode: cleanCode,
-            createdAt,
-            renderMode: /<svg\b/i.test(cleanCode) ? 'svg' : 'html',
-          }
+          const execRec = exec as unknown as Record<string, unknown>
+          const sessionId =
+            typeof execRec?.sessionId === 'string' && execRec.sessionId ? execRec.sessionId : undefined
+          const turn =
+            typeof execRec?.turn === 'number' && Number.isSafeInteger(execRec.turn) ? execRec.turn : undefined
+          return executeVisualWidgetGeneration(configMgr, args, { sessionId, turn })
         },
       }),
     ),

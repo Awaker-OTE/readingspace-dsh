@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { zipSync, strToU8 } from 'fflate'
+import { unzipSync, zipSync, strToU8 } from 'fflate'
 import { CLIENT_DEFAULT_TTS_CONFIG, normalizePluginConfig } from '../client/api.ts'
 import {
   extractTurnsFromChatSnapshot,
@@ -16,18 +17,19 @@ import {
 import { ReadingSpaceUiStore } from '../client/state.ts'
 import { CHAT_OPERATION_GROUPS, QUICK_CHAT_OPERATIONS, searchChatOperations } from '../client/chat-integration/chat-operation-catalog.ts'
 import { resizeMiniPanel } from '../client/mini-panel-geometry.ts'
-import { handleInternalPanelApi, StandaloneBridgeController } from '../host/bridge-server.ts'
+import { executeVisualWidgetGeneration, handleInternalPanelApi, StandaloneBridgeController } from '../host/bridge-server.ts'
 import { ReadingSpaceChatActions } from '../host/chat-actions.ts'
 import { ReadingSpaceConfigManager } from '../host/config-manager.ts'
 import { parseMindMapJsonResilient } from '../host/dsh-query-service.ts'
 import { parseBingHtml, parseYoudaoHtml, parseYoudaoJsonApi } from '../host/online-dictionary-service.ts'
 import { handleBundledAssetRoute, handleRawContentRoute } from '../host/raw-routes.ts'
 import { encodeQrSvgDataUrl, parseRawCookieString, WeReadSyncService } from '../host/weread-sync-service.ts'
-import { CHAT_OPERATION_MENU_PROMPT, CHAT_SHORTCUT_SOURCE, DEFAULT_CHAT_ALIASES, DEFAULT_CHAT_PROMPTS, isChatOperationMenuRequest, isPanelPrompt, isReadingSpaceToolEnabled, matchChatAlias, normalizeChatIntegration, restoreChatPromptDefaults } from './chat-shortcuts.ts'
+import { buildReadingSpaceIntentPrompt, CHAT_OPERATION_MENU_PROMPT, CHAT_SHORTCUT_SOURCE, DEFAULT_CHAT_ALIASES, DEFAULT_CHAT_PROMPTS, isChatOperationMenuRequest, isPanelPrompt, isReadingSpaceToolEnabled, matchChatAlias, normalizeChatIntegration, restoreChatPromptDefaults } from './chat-shortcuts.ts'
 import { isLookupMarkDue } from './lookup-review.ts'
 import { findGuideSections, readGuideSections } from './user-guide.ts'
 import { buildVisualReplySystemPrompt, extractStandaloneSvgFromWidget, sanitizeVisualWidgetHtml } from './visual-widget.ts'
 import { normalizeHighlightColor, parseWeReadExportText, ReadingSpaceVaultStore } from './vault-store.ts'
+import type { OptimizedHighlight } from './types.ts'
 
 test('chat shortcuts persist enabled prompts, keep custom entries on reset and match only the leading alias', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'rs-chat-shortcuts-'))
@@ -41,7 +43,12 @@ test('chat shortcuts persist enabled prompts, keep custom entries on reset and m
   const config = new ReadingSpaceConfigManager()
   const bridge = new StandaloneBridgeController(config)
   const defaults = await handleInternalPanelApi(config, bridge, 'config.chatShortcuts', {})
-  assert.deepEqual(defaults, { chatAliases: DEFAULT_CHAT_ALIASES, chatPrompts: DEFAULT_CHAT_PROMPTS, chatIntegration: normalizeChatIntegration(undefined) })
+  assert.deepEqual(defaults, {
+    chatAliases: DEFAULT_CHAT_ALIASES,
+    chatPrompts: DEFAULT_CHAT_PROMPTS,
+    chatIntegration: normalizeChatIntegration(undefined),
+    dismissedVisualWidgetIds: [],
+  })
   assert.equal(matchChatAlias('RS', DEFAULT_CHAT_ALIASES), '')
   assert.equal(matchChatAlias('＃ＲＳ： 导入 PDF', DEFAULT_CHAT_ALIASES), '导入 PDF')
   assert.equal(isChatOperationMenuRequest(CHAT_OPERATION_MENU_PROMPT), true)
@@ -94,6 +101,7 @@ test('chat integration switches merge and persist independently and guard only t
     visualAutoOpenSidebar: true,
     visualAutoOpenQuickHub: true,
     visualShowHistory: true,
+    visualAutoSaveHistory: true,
   })
   await Promise.all([
     handleInternalPanelApi(config, bridge, 'config.update', { chatIntegration: { aliasesEnabled: false, panelsEnabled: false } }),
@@ -111,6 +119,7 @@ test('chat integration switches merge and persist independently and guard only t
     visualAutoOpenSidebar: true,
     visualAutoOpenQuickHub: true,
     visualShowHistory: true,
+    visualAutoSaveHistory: true,
   })
   assert.equal(isReadingSpaceToolEnabled('rs_help', reopened.getChatIntegration()), true)
   assert.equal(isReadingSpaceToolEnabled('rs_prepare_action', reopened.getChatIntegration()), false)
@@ -150,6 +159,19 @@ test('the full chat catalog has unique entries and finds actions by keyword and 
   const settings = searchChatOperations('关闭 工具').flatMap(({ entries }) => entries)
   assert.ok(settings.some(({ id }) => id === 'dialogue'))
   assert.deepEqual(searchChatOperations('无此功能 -检验-'), [])
+  for (const [query, id] of [
+    ['微信读书续期', 'weread-connector'],
+    ['历史图表', 'visual-charts-history'],
+    ['导入SVG', 'visual-charts-import'],
+    ['经典卡片', 'bookshelf'],
+    ['原书章节排序', 'manage-highlights'],
+  ] as const) {
+    assert.ok(searchChatOperations(query).some(({ entries }) => entries.some((entry) => entry.id === id)))
+  }
+  assert.match(buildReadingSpaceIntentPrompt(true, true), /rs_prepare_action/)
+  assert.match(buildReadingSpaceIntentPrompt(true, false), /rs_help/)
+  assert.doesNotMatch(buildReadingSpaceIntentPrompt(true, false), /rs_prepare_action/)
+  assert.equal(buildReadingSpaceIntentPrompt(false, true), '')
   const ui = new ReadingSpaceUiStore()
   ui.openArchiveImportModal('weread', { tab: 'paste', text: '导出的阅读笔记' })
   assert.deepEqual(ui.getSnapshot().archiveWeReadImport, { tab: 'paste', text: '导出的阅读笔记' })
@@ -314,6 +336,17 @@ test('chat action drafts use the current attachment and apply each selected libr
   await assert.rejects(actions.apply(excerpts.id, { kind: excerpts.kind, selectedIds: ['outside'] }, signal), /这条回答/)
   await actions.apply(excerpts.id, { kind: excerpts.kind, selectedIds: [cited.id] }, signal)
   assert.deepEqual((await store.listSynapsePrompts()).map((item) => item.content), [cited.content])
+  const diagram = await actions.prepare({ kind: 'collect_excerpts', query: '关键词' }, 'session-1', 'call-excerpts-diagram', signal)
+  assert.equal(diagram.kind, 'collect_excerpts')
+  assert.equal(diagram.excerpts.find(({ id }) => id === cited.id)?.origin?.target, cited.filePath)
+  const selection = { kind: diagram.kind, selectedIds: [cited.id, 'selection-b'], target: 'mindmap' }
+  const mapped = await actions.apply(diagram.id, selection, signal)
+  assert.equal(mapped.kind, 'collect_excerpts')
+  assert.ok(mapped.result?.mindMap)
+  const doc = (await store.listMindMaps()).find(({ id }) => id === mapped.result?.mindMap?.id)
+  assert.deepEqual(doc?.root.children[0].children[0].children.map(({ linkedHighlightId }) => linkedHighlightId).sort(),
+    [cited.id, 'selection-b'].sort())
+  assert.deepEqual(await actions.apply(diagram.id, selection, signal), mapped)
 
   const reminder = await actions.prepare({
     kind: 'reading_reminder', archiveId: saved.result.archiveId, title: '读第二页', delayMinutes: 20,
@@ -448,11 +481,19 @@ test('bundled guide answers usage questions with matching steps and leaves unmat
   assert.equal(lookup('怎么关闭 AI 工具')[0].title, '开关 DSH 对话集成')
   assert.equal(lookup('怎么开启可视化回复设置')[0].title, '开关 DSH 对话集成')
   assert.equal(lookup('怎么在侧栏查看对话图表')[0].title, '查看与切换对话可视化回复')
-  assert.equal(lookup('怎么收藏图表到可视化图表库')[0].title, '收藏与管理可视化图表库')
+  assert.equal(lookup('怎么收藏图表到可视化图表库')[0].title, '收藏与管理可视画布图表库')
+  assert.equal(lookup('怎么收藏图表到可视画布图表库')[0].title, '收藏与管理可视画布图表库')
+  assert.equal(lookup('怎么清理未收藏历史图表')[0].title, '收藏与管理可视画布图表库')
+  assert.equal(lookup('怎么导入外部 SVG 或 HTML 图表')[0].title, '导入外部 SVG 或 HTML 图表')
   assert.match(lookup('可视化回复费多少 token')[0].markdown, /600～2,500 输出 Tokens/)
   assert.match(lookup('ReadingSpace 怎么导入本地 ＰＤＦ？')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
   assert.match(lookup('How do I import a local PDF in ReadingSpace?')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
   assert.match(lookup('微信读书怎么做增量同步？')[0].markdown, /「增量同步」/)
+  assert.equal(lookup('微信读书远端删除怎么处理')[0].title, '处理微信读书远端删除与防风控提醒')
+  assert.equal(lookup('微信读书想法本地已修订怎么看原版对照')[0].title, '修订微信读书批注并对照原版想法')
+  assert.equal(lookup('怎么在生态连接器检测并续期连接')[0].title, '在生态连接器管理微信读书账号与续期')
+  assert.equal(lookup('怎么切换经典进度柱卡和列表视图')[0].title, '切换藏书卡片版式、列表视图与阅读状态')
+  assert.equal(lookup('怎么按原书章节位置排序卡片')[0].title, '按原书章节位置排序卡片与查看详情')
   assert.match(lookup('PDF 图表怎么框选？')[0].markdown, /框选图表\/公式/)
   assert.match(lookup('Where is WeRead sync?')[0].markdown, /「增量同步」/)
   assert.deepEqual(lookup('如何重置操作系统密码'), [])
@@ -1459,6 +1500,16 @@ test('Zero hardcoded Emoji & unified terminology static gate across all non-regi
     [],
     `Found UI icon or terminology policy violations:\n${violations.join('\n')}`,
   )
+
+  const themeSrc = await readFile(join(srcRoot, 'client/theme.tsx'), 'utf8')
+  assert.match(themeSrc, /@container \(max-width: 310px\)[\s\S]*?\.rs-hl-direct-staging \{ display: none; \}/)
+  assert.match(themeSrc, /@container \(max-width: 220px\)[\s\S]*?\.rs-hl-direct-quote \{ display: none; \}/)
+  const chatIntSrc = await readFile(join(srcRoot, 'client/chat-integration/DshChatIntegration.tsx'), 'utf8')
+  assert.match(chatIntSrc, /addEventListener\('scroll', onScroll/)
+  const archiveSrc = await readFile(join(srcRoot, 'client/spaces/ArchiveAndReaderViews.tsx'), 'utf8')
+  const highlightSrc = await readFile(join(srcRoot, 'client/spaces/HighlightAndSynapseViews.tsx'), 'utf8')
+  assert.match(archiveSrc, /清除筛选 \$\{chip\.label\}/)
+  assert.match(highlightSrc, /清除筛选 \$\{chip\.label\}/)
 })
 
 test('Web extractor (WeChat / Xiaohongshu / share copy), highlight #tags & batch editing, Synapse drag order, MindCardStyle, Nav/Toolbar customization, and Dida lifecycle config', async () => {
@@ -1594,7 +1645,7 @@ test('Web extractor (WeChat / Xiaohongshu / share copy), highlight #tags & batch
     assert.equal(initialCfg.integrations.didaSyncUpdates, true)
 
     const savedCfg = await mgr.update({
-      navTabOrder: ['reader', 'highlights', 'mind', 'home'],
+      navTabOrder: ['reader', 'settings', 'highlights', 'mind', 'home'],
       hiddenNavTabs: ['data', 'settings'],
       toolbarHiddenItems: { 'selection-toolbar': ['copy', 'speak'] },
       defaultMindCardStyle: 'filled-pill',
@@ -1604,6 +1655,11 @@ test('Web extractor (WeChat / Xiaohongshu / share copy), highlight #tags & batch
     assert.equal(savedCfg.navTabOrder?.[0], 'reader')
     assert.equal(savedCfg.navTabOrder?.length, 10)
     assert.ok(savedCfg.navTabOrder?.includes('charts'))
+    assert.equal(
+      savedCfg.navTabOrder?.[savedCfg.navTabOrder.length - 1],
+      'settings',
+      'settings tab must always remain locked at the very end',
+    )
     assert.deepEqual(savedCfg.hiddenNavTabs, ['data'], 'settings tab must never be hidden')
     assert.deepEqual(savedCfg.toolbarHiddenItems?.['selection-toolbar'], ['copy', 'speak'])
     assert.equal(savedCfg.defaultMindCardStyle, 'filled-pill')
@@ -2564,7 +2620,10 @@ test('WeRead manual sync returns before the catalog and reports each committed b
   const started = await start() as { job: { id: string; state: string; total?: number } }
   assert.equal(started.job.state, 'running')
   assert.equal(started.job.total, undefined)
-  await assert.rejects(start, /正在同步/)
+  const attached = await start() as { busy: boolean; job?: { id: string }; attachedExisting?: boolean }
+  assert.equal(attached.busy, true)
+  assert.equal(attached.attachedExisting, true)
+  assert.equal(attached.job?.id, started.job.id)
   allowCatalog()
   const remote = new WeReadSyncService()
   const readJob = async () => (await remote.getSyncJob(path)).job
@@ -2604,6 +2663,7 @@ test('WeRead full sync refreshes current books, includes shelf books, and protec
   const service = new WeReadSyncService()
   const store = config.getStore()
   await service.saveManualCookie(path, 'wr_vid=demo; wr_skey=synthetic')
+  await service.settings(path, { remoteDeletePolicy: 'delete' })
   const time = 1795834000
   const seed = async (id: string, title: string, quotes: Array<{ bookmarkId: string; quote: string; thought?: string }>) =>
     store.importWeReadOnlineBook({
@@ -2786,12 +2846,95 @@ test('WeRead official-account avatar uses coverBoxInfo.mp_avatar and backfills u
   requested.length = 0
   const recheck = await service.startSync(store, { mode: 'incremental' })
   const preserved = await waitForWeReadJob(async () => (await service.getSyncJob(path)).job, (job) => job.id === recheck.id && job.state !== 'running')
-  assert.equal(preserved.state, 'failed')
-  assert.match(preserved.failures[0].message, /已保留本地文稿/)
+  assert.equal(preserved.state, 'completed')
+  assert.deepEqual((await service.getSyncStatus(path)).pendingRemoteDeletes?.[0].highlightIds, ['wr:MP_WXS_demo:keep'])
   assert.deepEqual(requested, ['i.weread.qq.com/user/notebooks', 'i.weread.qq.com/book/bookmarklist', 'i.weread.qq.com/review/list'])
-  assert.equal((await store.readDocument(archive.id)).content, prior.content)
+  assert.match((await store.readDocument(archive.id)).content, /本书尚无同步的划线、涂鸦或想法/)
   assert.equal((await store.getAllHighlights({ archiveId: archive.id })).length, 1)
 
+})
+
+test('WeRead only reconciles complete snapshots and keeps decisions and local edits independent', async (t) => {
+  const path = await mkdtemp(join(tmpdir(), 'rs-weread-reconcile-'))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const service = new WeReadSyncService()
+  const store = new ReadingSpaceVaultStore(path)
+  await service.saveManualCookie(path, 'wr_vid=demo; wr_skey=synthetic')
+
+  const book = { bookId: 'reconcile', title: '核对书稿', noteCount: 2, reviewCount: 0, bookmarkCount: 2 }
+  const chapter = '第一章'
+  const first = { bookmarkId: 'kept', markText: '保留的原句', chapterUid: 472302, range: '18-30' }
+  const second = { bookmarkId: 'styled', markText: '本地已改颜色的原句', chapterUid: 472302, range: '42-63' }
+  let state = 'initial'
+  let cursorFetched = false
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(input)
+    if (url.pathname === '/user/notebooks') return Response.json({ books: [{ book, noteCount: state === 'empty' ? 0 : 2 }] })
+    if (url.pathname === '/web/book/readInfo') return Response.json({ bookInfo: book })
+    if (url.pathname === '/web/book/getProgress') return Response.json({ book: { progress: 32 } })
+    if (url.pathname === '/book/chapterInfos') return Response.json({ data: [{ updated: [{ chapterUid: first.chapterUid, title: chapter }] }] })
+    if (url.pathname === '/book/bookmarklist') {
+      if (state === 'incomplete') return Response.json({ updated: [first], hasMore: true })
+      const updated = state === 'empty' ? [] : state === 'initial' ? [first, second] : [first]
+      return Response.json({ updated, chapters: [{ chapterUid: first.chapterUid, title: chapter }] })
+    }
+    if (url.pathname === '/review/list') {
+      if (state === 'empty') return Response.json({ reviews: [] })
+      const review = (id: string, content: string) => ({ review: { reviewId: id, abstract: first.markText, range: first.range, content, chapterUid: first.chapterUid } })
+      if (url.searchParams.has('maxIdx')) {
+        cursorFetched = true
+        return Response.json({ reviews: [review('thought-b', '第二条远端想法')] })
+      }
+      return Response.json({ reviews: [review('thought-a', '第一条远端想法')], totalCount: 2, hasMore: 1, maxIdx: 10 })
+    }
+    assert.fail(url.pathname)
+  })
+
+  const sync = async (mode: 'incremental' | 'full') => {
+    const { id } = await service.startSync(store, { mode, bookIds: [book.bookId] })
+    return waitForWeReadJob(async () => {
+      const result = await service.getSyncJob(path)
+      return result.busy ? undefined : result.job
+    }, (job) => job.id === id && job.state !== 'running')
+  }
+  assert.equal((await sync('incremental')).state, 'completed')
+  assert.equal(cursorFetched, true)
+  const [archive] = await store.listArchives()
+  const cards = () => store.getAllHighlights({ archiveId: archive.id })
+  const kept = (await cards()).find((card) => card.content === first.markText)!
+  const styled = (await cards()).find((card) => card.content === second.markText)!
+  const [thoughtA, thoughtB] = kept.comments ?? []
+  assert.deepEqual([thoughtA.content, thoughtB.content], ['第一条远端想法', '第二条远端想法'])
+  await store.updateHighlightComment(kept.id, thoughtA.id, '我的本地修订')
+  await store.deleteHighlightComment(kept.id, thoughtB.id)
+  await store.batchUpdateHighlights([styled.id], { color: 'blue' })
+  await store.updateArchiveProgress(archive.id, { readingStatus: 'unread' })
+  assert.equal((await store.updateArchiveProgress(archive.id, { progress: 90 }))?.readingStatus, 'unread')
+
+  const note = join(path, archive.notePath)
+  const handWritten = '## 我的手写附记\n\n这一段保留原字。'
+  await writeFile(note, `# ${book.title}\n\n> 来源：微信读书在线同步 · 共 2 条划线\n\n## ${chapter}\n\n> ${first.markText}\n\n${handWritten}\n`)
+  const beforePartial = await readFile(note, 'utf8')
+  state = 'incomplete'
+  assert.equal((await sync('incremental')).state, 'failed')
+  assert.equal(await readFile(note, 'utf8'), beforePartial)
+  assert.equal((await service.getSyncStatus(path)).pendingRemoteDeletes, undefined)
+
+  state = 'removed'
+  assert.equal((await sync('full')).state, 'completed')
+  const pending = (await service.getSyncStatus(path)).pendingRemoteDeletes?.[0]
+  assert.deepEqual(pending?.highlightIds, [styled.id])
+  assert.deepEqual(pending?.protectedHighlightIds, [styled.id])
+  assert.equal((await cards()).length, 2)
+  const merged = await readFile(note, 'utf8')
+  assert.ok(merged.includes(handWritten))
+  assert.match(merged, /我的本地修订/)
+  assert.doesNotMatch(merged, /第二条远端想法/)
+  assert.equal(merged.split(first.markText).length, 2)
+  const confirmation = await service.resolvePendingRemoteDeletes(store, { action: 'delete' })
+  assert.equal(confirmation.removedCount, 0)
+  assert.equal(confirmation.taggedCount, 1)
+  assert.ok((await cards()).find((card) => card.id === styled.id)?.tags?.includes('远端已删'))
 })
 
 test('Round 10 (#27-#34): 3 UI skins (zero Switch/Magpie wording, safe radii), synapse title sanitization, batch mindmap delete, and deep-link navigation', async () => {
@@ -2948,8 +3091,8 @@ test('Visual Reply & Visual Charts: sanitizer, independent tool gating, standalo
   assert.match(sanitized, /<svg viewBox="0 0 680 220"/)
   assert.match(sanitized, /<input type="radio" name="tab" id="t1" checked>/)
   assert.match(sanitized, /href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer"/)
-  const exportedSvg = extractStandaloneSvgFromWidget(sanitized, '架构总览')
-  assert.match(exportedSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+  const exportedWidget = extractStandaloneSvgFromWidget(sanitized, '架构总览')
+  assert.match(exportedWidget, /<iframe [^>]* sandbox srcdoc=/)
 
   // 2. Prompt & tool gating: `rs_show_widget` follows `visualReplyMode` independently of library `toolsEnabled`
   assert.equal(buildVisualReplySystemPrompt('off'), '')
@@ -3099,4 +3242,1281 @@ test('Visual Reply & Visual Charts: sanitizer, independent tool gating, standalo
   assert.match(settingsSrc, /额外 Token 消耗为 0/)
   assert.match(settingsSrc, /600～2,500 输出 Tokens/)
   assert.match(chartsSrc, /600～2,500 输出 Tokens/)
+})
+
+test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstract cross-page doodles, cache idempotently, and bundle into .zip backups', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rs-weread-doodle-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const service = new WeReadSyncService()
+  const store = new ReadingSpaceVaultStore(dir)
+  await service.saveManualCookie(dir, 'wr_vid=demo; wr_skey=synthetic')
+
+  const time = 1796028176
+  const bookId = '3300200209'
+  const watermark = JSON.stringify([time * 1000, 4, 100, true])
+
+  // Simulate a legacy synced archive before doodle support (`doodleChecked` is undefined)
+  const { archive: legacyArc } = await store.importWeReadOnlineBook({
+    bookId,
+    title: '第一性原理演示书',
+    author: '演示作者',
+    chapterCount: 2,
+    bookmarkCount: 1,
+    reviewCount: 1,
+    entries: [{ bookmarkId: 'bm-1', quote: '强观点、弱持有', chapter: '第 8 章' }],
+    metadata: { bookId, kind: 'book', progress: 100, readingSeconds: 1800, watermark },
+  })
+  // Strip `doodleChecked` to mimic pre-upgrade persisted archive metadata
+  await store.refreshWeReadArchiveProgress(legacyArc.id, bookId, { doodleChecked: undefined })
+
+  // Valid >=64-byte PNG fixture
+  const validPng = Buffer.concat([
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfi8AAAAASUVORK5CYII=', 'base64'),
+    Buffer.alloc(32, 0),
+  ])
+  let pngFetchCount = 0
+
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname === '/user/notebooks') {
+      return Response.json({
+        books: [
+          {
+            book: { bookId, title: '第一性原理演示书', author: '演示作者' },
+            bookmarkCount: 1,
+            reviewCount: 3,
+            noteCount: 4,
+            readingProgress: { progress: 100, readingTime: 1800 },
+            finishReading: 1,
+            sort: time,
+          },
+        ],
+      })
+    }
+    if (url.pathname === '/web/book/readInfo') {
+      return Response.json({ bookInfo: { bookId, title: '第一性原理演示书', author: '演示作者' } })
+    }
+    if (url.pathname === '/web/book/getProgress') {
+      return Response.json({ book: { progress: 100, readingTime: 1800, updateTime: time } })
+    }
+    if (url.pathname === '/book/bookmarklist') {
+      return Response.json({
+        chapters: [
+          { chapterUid: 11, title: '第 7 章 五个习惯' },
+          { chapterUid: 14, title: '附录：延伸资源' },
+        ],
+        updated: [{ bookmarkId: 'bm-1', markText: '强观点、弱持有', chapterUid: 11, style: 1, colorStyle: 2 }],
+      })
+    }
+    if (url.pathname === '/review/list') {
+      return Response.json({
+        totalCount: 4,
+        hasMore: 0,
+        reviews: [
+          {
+            reviewId: 'rv-thought',
+            review: {
+              reviewId: 'rv-thought',
+              abstract: '强观点、弱持有',
+              content: '面对新事实随时修正结论',
+              chapterUid: 11,
+              type: 1,
+              createTime: time,
+            },
+          },
+          {
+            reviewId: 'rv-doodle-a',
+            review: {
+              reviewId: 'rv-doodle-a',
+              abstract: '附录整页正文内容：多元思维模型与概率思考',
+              content: '',
+              chapterUid: 14,
+              type: 1,
+              createTime: time,
+              pencilNote: {
+                imageUrl: 'http://review.weread.qq.com/76/doodle_a.png',
+                imageWidth: 1366,
+                imageHeight: 1024,
+                doddleDrawingUrl: 'https://review.weread.qq.com/76/doodle_a.bin',
+              },
+            },
+          },
+          {
+            reviewId: 'rv-doodle-b',
+            review: {
+              reviewId: 'rv-doodle-b',
+              abstract: '附录整页正文内容：多元思维模型与概率思考',
+              content: '',
+              chapterUid: 14,
+              type: 1,
+              createTime: time,
+              pencilNote: {
+                imageUrl: 'https://review.weread.qq.com/76/doodle_b.png',
+                imageWidth: 1366,
+                imageHeight: 1024,
+              },
+            },
+          },
+          {
+            reviewId: 'rv-doodle-cross',
+            review: {
+              reviewId: 'rv-doodle-cross',
+              abstract: '',
+              contextAbstract: '人都陷入僵化。\n[插图]\n\uFFFC\n',
+              content: '',
+              chapterUid: 11,
+              type: 1,
+              createTime: time,
+              pencilNote: {
+                imageUrl: 'https://review.weread.qq.com/76/doodle_cross.png',
+                imageWidth: 1366,
+                imageHeight: 1024,
+                abstract: '\uFFFC',
+              },
+            },
+          },
+        ],
+      })
+    }
+    if (url.hostname === 'review.weread.qq.com') {
+      assert.equal(url.protocol, 'https:')
+      assert.equal(new Headers(init?.headers).has('cookie'), false)
+      pngFetchCount++
+      return new Response(validPng, { headers: { 'content-type': 'image/png' } })
+    }
+    assert.fail(`Unexpected URL in doodle test: ${url.href}`)
+  })
+
+  // 1. Pre-upgrade archive with reviewCount > 0 is marked `updated` for doodle backfill
+  const [listed] = await service.fetchNotebooks(store)
+  assert.equal(listed.syncStatus, 'updated')
+
+  const batch = await service.syncSelectedBooks(store, [listed])
+  assert.equal(batch.totalBooks, 1)
+  assert.equal(pngFetchCount, 3)
+
+  const syncedArchive = batch.results[0].archive
+  assert.equal(syncedArchive.wereadMeta?.doodleCount, 3)
+  assert.equal(syncedArchive.wereadMeta?.doodleChecked, true)
+  assert.match(syncedArchive.summary ?? '', /3 幅涂鸦/)
+
+  // 2. Subsequent notebook check marks the book `current` (no redundant re-sync)
+  const [listedAfter] = await service.fetchNotebooks(store)
+  assert.equal(listedAfter.syncStatus, 'current')
+
+  // 3. Verify all 4 entries (1 bookmark+thought + 2 same-page doodles + 1 empty-abstract cross-page doodle) persisted
+  const cards = await store.getAllHighlights({ archiveId: syncedArchive.id })
+  assert.equal(cards.length, 4)
+  const doodleCards = cards.filter((c) => Boolean(c.meta?.imageAssetPath))
+  assert.equal(doodleCards.length, 3)
+  for (const dc of doodleCards) {
+    assert.ok(dc.tags?.includes('涂鸦笔记'))
+    assert.equal(dc.meta?.imageWidth, 1366)
+    assert.equal(dc.meta?.imageHeight, 1024)
+    assert.equal(dc.content.includes('\uFFFC'), false)
+  }
+  const crossCard = cards.find((c) => c.id.endsWith('rv-doodle-cross'))
+  assert.ok(crossCard)
+  assert.match(crossCard.content, /人都陷入僵化/)
+
+  // 4. Verify generated Markdown embeds POSIX relative image links resolvable via `resolveRelativeAssetPath`
+  const doc = await store.readDocument(syncedArchive.id)
+  const mdImageMatches = [...doc.content.matchAll(/!\[涂鸦笔记\]\(([^)]+)\)/g)]
+  assert.equal(mdImageMatches.length, 3)
+  for (const m of mdImageMatches) {
+    assert.equal(m[1].includes('\\'), false)
+    const resolvedAbs = await store.resolveRelativeAssetPath(doc.notePath, m[1])
+    assert.deepEqual(await readFile(resolvedAbs), validPng)
+  }
+
+  // 5. Re-importing the same preview hits cached local PNGs with zero network downloads
+  const previewAgain = await service.fetchBookPreview(dir, bookId, listedAfter)
+  pngFetchCount = 0
+  await store.importWeReadOnlineBook(previewAgain)
+  assert.equal(pngFetchCount, 0)
+
+  // 6. Full `.zip` backup bundles all synced doodle PNG files
+  const { zipBytes } = await store.exportFullLibraryArchiveZip()
+  const unzipped = unzipSync(zipBytes)
+  for (const dc of doodleCards) {
+    const zipKey = `files/${dc.meta?.imageAssetPath}`
+    assert.ok(unzipped[zipKey], `Expected ${zipKey} inside full library .zip backup`)
+  }
+})
+
+test('WeRead Batch 1 (Modules A/B/E/G): managed .md region, local tombstones, dual-track thought original comparison, remote-delete 3-tier policy + 0-note book detection, single-flight renewal + wr_rt rotation, backup auth preservation, and bypassable rate guard', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rs-weread-batch1-'))
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  t.after(async () => {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    await rm(dir, { recursive: true, force: true })
+  })
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: dir })
+  const bridge = new StandaloneBridgeController(cfg)
+  const store = cfg.getStore()
+  const service = new WeReadSyncService()
+  await service.saveManualCookie(dir, 'wr_vid=88001; wr_skey=stale_skey; wr_rt=old_refresh_token')
+
+  // ── 1. Module G1: Single-flight renewal mutex + `wr_rt` rotation under concurrent `-2012` ──
+  let renewalCallCount = 0
+  let activeSkey = 'stale_skey'
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input)
+    const cookieHdr = new Headers(init?.headers).get('cookie') || ''
+    if (url.pathname === '/' && url.hostname === 'weread.qq.com') {
+      return new Response('<html></html>', { headers: { 'set-cookie': 'wr_fp=fp_demo; Path=/' } })
+    }
+    if (url.pathname === '/web/login/renewal') {
+      renewalCallCount++
+      await new Promise((r) => setTimeout(r, 40))
+      activeSkey = 'fresh_skey_v2'
+      return Response.json({
+        succ: 1,
+        vid: 88001,
+        accessToken: 'fresh_skey_v2',
+        refreshToken: 'rotated_rt_v2',
+      })
+    }
+    if (url.pathname === '/user/notebooks') {
+      if (!cookieHdr.includes(`wr_skey=${activeSkey}`) || cookieHdr.includes('wr_skey=stale_skey')) {
+        return Response.json({ errcode: -2012 }, { status: 401 })
+      }
+      return Response.json({ books: [] })
+    }
+    return Response.json({})
+  })
+
+  const [nbA, nbB] = await Promise.all([
+    service.fetchNotebooks(store, { forceRefresh: true }),
+    service.fetchNotebooks(store, { forceRefresh: true }),
+  ])
+  assert.equal(nbA.length, 0)
+  assert.equal(nbB.length, 0)
+  assert.equal(renewalCallCount, 1, 'Concurrent -2012 requests must share a single renewal flight')
+  const authDisk = JSON.parse(await readFile(join(dir, '.reading-space/metadata/weread-auth.json'), 'utf8')) as {
+    cookies: Record<string, string>
+  }
+  assert.equal(authDisk.cookies.wr_skey, 'fresh_skey_v2')
+  assert.equal(authDisk.cookies.wr_rt, 'rotated_rt_v2')
+
+  // ── 2. Module A + B: Managed `.md` region, local deletion tombstones & restore, and dual-track thought original comparison ──
+  const bookId = '99001'
+  const impInit = await store.importWeReadOnlineBook({
+    bookId,
+    title: '双轨保护测试书',
+    author: '测试作者',
+    chapterCount: 1,
+    bookmarkCount: 3,
+    reviewCount: 1,
+    metadata: { bookId, kind: 'book', readingStatus: 'reading', progress: 45 },
+    entries: [
+      { bookmarkId: 'bm-keep', reviewId: 'rv-1', quote: '第一条核心原句', thought: '微信读书原始想法版本一', chapter: '第一章' },
+      { bookmarkId: 'bm-tomb', quote: '第二条准备本地删除的废划线', chapter: '第一章' },
+      { bookmarkId: 'bm-rem-del', quote: '第三条稍后远端删除但含本地手写批注的划线', chapter: '第一章' },
+    ],
+  })
+
+  // Append handwritten personal notes outside `<!-- reading-space-weread-sync:start/end -->`
+  const absNote = join(dir, impInit.archive.notePath)
+  const rawMdBefore = await readFile(absNote, 'utf8')
+  assert.match(rawMdBefore, /<!-- reading-space-weread-sync:start -->/)
+  await writeFile(
+    absNote,
+    `${rawMdBefore}\n## 我的本地手写读后感\n\n这段个人总结绝不能被微信读书同步冲掉。\n`,
+    'utf8',
+  )
+
+  // Locally edit the synced WeRead thought -> sets `localEdited: true` & preserves `wereadOriginalContent`
+  const keepCard0 = (await store.getAllHighlights({ archiveId: impInit.archive.id })).find((c) => c.id === 'wr:99001:bm-keep')!
+  const wrCommentId = keepCard0.comments![0].id
+  const afterEditThought = await store.updateHighlightComment(keepCard0.id, wrCommentId, '我在本地精炼后的深度思考 #精读')
+  assert.equal(afterEditThought?.comments?.[0].localEdited, true)
+  assert.equal(afterEditThought?.comments?.[0].wereadOriginalContent, '微信读书原始想法版本一')
+  assert.ok(afterEditThought?.tags?.includes('精读'))
+
+  // Add a local manual comment onto `bm-rem-del` so it qualifies as locally enriched
+  await store.addHighlightComment('wr:99001:bm-rem-del', '本地手写补充批注')
+
+  // Locally delete `bm-tomb` -> recorded in `dismissedHighlightIds` tombstone
+  await store.deleteHighlight('wr:99001:bm-tomb')
+  const arcAfterDel = (await store.listArchives()).find((a) => a.id === impInit.archive.id)!
+  assert.ok(arcAfterDel.wereadMeta?.dismissedHighlightIds?.includes('wr:99001:bm-tomb'))
+
+  // Locally override readingStatus to `finished` -> protected against remote `reading`
+  await store.updateArchiveProgress(impInit.archive.id, { readingStatus: 'finished' })
+  assert.equal((await store.listArchives()).find((a) => a.id === impInit.archive.id)?.localStatusOverride, true)
+
+  // Re-sync (even with `replaceSource = true` and updated remote thought text, while `bm-tomb` is still on remote):
+  await store.importWeReadOnlineBook(
+    {
+      bookId,
+      title: '双轨保护测试书',
+      author: '测试作者',
+      chapterCount: 1,
+      bookmarkCount: 3,
+      reviewCount: 1,
+      metadata: { bookId, kind: 'book', readingStatus: 'reading', progress: 50 },
+      entries: [
+        { bookmarkId: 'bm-keep', reviewId: 'rv-1', quote: '第一条核心原句', thought: '微信读书远端后来微调的想法版本二', chapter: '第一章' },
+        { bookmarkId: 'bm-tomb', quote: '第二条准备本地删除的废划线', chapter: '第一章' },
+        { bookmarkId: 'bm-rem-del', quote: '第三条稍后远端删除但含本地手写批注的划线', chapter: '第一章' },
+      ],
+    },
+    [],
+    true,
+  )
+
+  // Verify: handwritten `.md` footer intact, `bm-tomb` NOT resurrected, local thought preserved + remote v2 stored for comparison, local `finished` status preserved!
+  const mdAfterSync = await readFile(absNote, 'utf8')
+  assert.match(mdAfterSync, /这段个人总结绝不能被微信读书同步冲掉/)
+  assert.doesNotMatch(mdAfterSync, /第二条准备本地删除的废划线/)
+
+  const cardsAfterSync = await store.getAllHighlights({ archiveId: impInit.archive.id })
+  assert.equal(cardsAfterSync.some((c) => c.id === 'wr:99001:bm-tomb'), false, 'Tombstoned card must not bounce back')
+  const keepCardAfter = cardsAfterSync.find((c) => c.id === 'wr:99001:bm-keep')!
+  assert.equal(keepCardAfter.comments?.[0].content, '我在本地精炼后的深度思考 #精读')
+  assert.equal(keepCardAfter.comments?.[0].wereadOriginalContent, '微信读书远端后来微调的想法版本二')
+
+  const arcProtected = (await store.listArchives()).find((a) => a.id === impInit.archive.id)!
+  assert.equal(arcProtected.readingStatus, 'finished')
+  assert.equal(arcProtected.wereadMeta?.readingStatus, 'reading')
+
+  // Restore remote reading status & restore original WeRead thought via RPC
+  await handleInternalPanelApi(cfg, bridge, 'archives.progress', {
+    archiveId: impInit.archive.id,
+    restoreRemoteStatus: true,
+  })
+  assert.equal((await store.listArchives()).find((a) => a.id === impInit.archive.id)?.readingStatus, 'reading')
+
+  const restoredThoughtRes = (await handleInternalPanelApi(cfg, bridge, 'highlights.restoreOriginalComment', {
+    highlightId: keepCardAfter.id,
+    commentId: wrCommentId,
+  })) as { highlight: { comments?: Array<{ content: string; localEdited?: boolean }> } }
+  assert.equal(restoredThoughtRes.highlight.comments?.[0].content, '微信读书远端后来微调的想法版本二')
+  assert.equal(restoredThoughtRes.highlight.comments?.[0].localEdited, undefined)
+
+  // Restore locally dismissed card when `restoreDismissed: true` is checked
+  await store.importWeReadOnlineBook(
+    {
+      bookId,
+      title: '双轨保护测试书',
+      author: '测试作者',
+      chapterCount: 1,
+      bookmarkCount: 3,
+      reviewCount: 1,
+      entries: [
+        { bookmarkId: 'bm-keep', reviewId: 'rv-1', quote: '第一条核心原句', thought: '微信读书远端后来微调的想法版本二', chapter: '第一章' },
+        { bookmarkId: 'bm-tomb', quote: '第二条准备本地删除的废划线', chapter: '第一章' },
+        { bookmarkId: 'bm-rem-del', quote: '第三条稍后远端删除但含本地手写批注的划线', chapter: '第一章' },
+      ],
+    },
+    [],
+    true,
+    { restoreDismissed: true },
+  )
+  assert.equal((await store.getAllHighlights({ archiveId: impInit.archive.id })).length, 3)
+
+  // ── 3. Module E: Remote deletion (`ask` -> resolve `delete` protects local work with `#远端已删`, re-highlight clears tag, 0-note book detected) ──
+  const askRes = await store.importWeReadOnlineBook(
+    {
+      bookId,
+      title: '双轨保护测试书',
+      author: '测试作者',
+      chapterCount: 1,
+      bookmarkCount: 1,
+      reviewCount: 1,
+      entries: [
+        { bookmarkId: 'bm-keep', reviewId: 'rv-1', quote: '第一条核心原句', thought: '微信读书远端后来微调的想法版本二', chapter: '第一章' },
+      ],
+    },
+    [],
+    false,
+    { remoteDeletePolicy: 'ask' },
+  )
+  assert.equal(askRes.remoteDeletedIds?.length, 2)
+  assert.deepEqual(askRes.protectedRemoteDeletedIds, ['wr:99001:bm-rem-del'])
+
+  // User chooses `delete`: unmodified `bm-tomb` is deleted, while locally commented `bm-rem-del` is kept & tagged `#远端已删`!
+  const resolvedDel = await store.resolveWeReadRemoteDeletes(askRes.remoteDeletedIds!, 'delete')
+  assert.equal(resolvedDel.removedCount, 1)
+  assert.equal(resolvedDel.taggedCount, 1)
+  const protectedAfterDel = (await store.getAllHighlights({ archiveId: impInit.archive.id })).find(
+    (c) => c.id === 'wr:99001:bm-rem-del',
+  )!
+  assert.ok(protectedAfterDel.tags?.includes('远端已删'))
+  assert.ok(typeof protectedAfterDel.meta?.wereadRemoteDeletedAt === 'number')
+
+  // Re-highlighting `bm-rem-del` on WeRead automatically clears `#远端已删`!
+  await store.importWeReadOnlineBook({
+    bookId,
+    title: '双轨保护测试书',
+    author: '测试作者',
+    chapterCount: 1,
+    bookmarkCount: 2,
+    reviewCount: 1,
+    entries: [
+      { bookmarkId: 'bm-keep', reviewId: 'rv-1', quote: '第一条核心原句', thought: '微信读书远端后来微调的想法版本二', chapter: '第一章' },
+      { bookmarkId: 'bm-rem-del', quote: '第三条稍后远端删除但含本地手写批注的划线', chapter: '第一章' },
+    ],
+  })
+  const rehighlighted = (await store.getAllHighlights({ archiveId: impInit.archive.id })).find(
+    (c) => c.id === 'wr:99001:bm-rem-del',
+  )!
+  assert.equal(rehighlighted.tags?.includes('远端已删'), false)
+  assert.equal(rehighlighted.meta?.wereadRemoteDeletedAt, undefined)
+
+  // ── 4. Module G3 & G1.4 & G2: Bypassable rate guard, full backup `replace` preserving `weread-auth.json`, and `logout` keeping local books ──
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(input)
+    if (url.pathname === '/user/notebooks') return Response.json({ books: [] })
+    if (url.pathname === '/web/book/readInfo') return Response.json({ bookInfo: { bookId, title: '双轨保护测试书' } })
+    if (url.pathname === '/web/book/getProgress') return Response.json({ book: { progress: 60, readingTime: 900 } })
+    if (url.pathname === '/book/bookmarklist') return Response.json({ updated: [] })
+    if (url.pathname === '/review/list') return Response.json({ totalCount: 0, reviews: [] })
+    return Response.json({})
+  })
+
+  // First manual UI sync records timestamp AND detects 0-note book missing from `/user/notebooks` -> populates `pendingRemoteDeletes`!
+  const firstUiSync = (await handleInternalPanelApi(cfg, bridge, 'weread.startSync', {
+    mode: 'incremental',
+    checkRateGuard: true,
+  })) as { job?: { id: string } }
+  assert.ok(firstUiSync.job?.id)
+  await waitForWeReadJob(
+    async () => (await service.getSyncJob(dir)).job,
+    (job) => job.id === firstUiSync.job!.id && job.state !== 'running',
+  )
+  const syncAfterZero = await service.getSyncStatus(dir)
+  assert.equal(syncAfterZero.pendingRemoteDeletes?.length, 1)
+  assert.equal(syncAfterZero.pendingRemoteDeletes?.[0].highlightIds.length, 2)
+
+  // Resolve pending remote deletes via RPC with `'tag'`
+  const rpcTagRes = (await handleInternalPanelApi(cfg, bridge, 'weread.resolveRemoteDeletes', {
+    action: 'tag',
+  })) as { taggedCount: number; sync: { pendingRemoteDeletes?: unknown[] } }
+  assert.equal(rpcTagRes.taggedCount, 2)
+  assert.equal(rpcTagRes.sync.pendingRemoteDeletes, undefined)
+
+  // Immediate second manual UI sync (< 45s) triggers soft rate-guard warning without locking out user
+  const rapidSecond = (await handleInternalPanelApi(cfg, bridge, 'weread.startSync', {
+    mode: 'incremental',
+    checkRateGuard: true,
+  })) as { job?: unknown; guardWarning?: { triggered: boolean; reason: string } }
+  assert.equal(rapidSecond.job, undefined)
+  assert.equal(rapidSecond.guardWarning?.triggered, true)
+  assert.match(rapidSecond.guardWarning?.reason ?? '', /距离上次手动同步/)
+
+  // Passing `forceBypassGuard: true` immediately overrides the soft warning and launches sync
+  const bypassedSync = (await handleInternalPanelApi(cfg, bridge, 'weread.startSync', {
+    mode: 'incremental',
+    checkRateGuard: true,
+    forceBypassGuard: true,
+  })) as { job?: { id: string } }
+  assert.ok(bypassedSync.job?.id)
+  await waitForWeReadJob(
+    async () => (await service.getSyncJob(dir)).job,
+    (job) => job.id === bypassedSync.job!.id && job.state !== 'running',
+  )
+
+  // Full backup `replace` restore preserves `weread-auth.json` so user stays logged in without re-scanning QR
+  const snapshotBundle = await store.exportFullBackupBundle()
+  await store.importBackupBundle(snapshotBundle, { mode: 'replace' })
+  assert.equal((await service.getSessionStatus(dir)).loggedIn, true)
+
+  // Explicit `weread.logout` deletes `weread-auth.json` cookies while keeping local books & cards intact
+  await handleInternalPanelApi(cfg, bridge, 'weread.logout', {})
+  assert.equal((await service.getSessionStatus(dir)).loggedIn, false)
+  assert.equal(existsSync(join(dir, '.reading-space/metadata/weread-auth.json')), false)
+  assert.equal((await store.listArchives()).some((a) => a.id === impInit.archive.id), true)
+  assert.equal((await store.getAllHighlights({ archiveId: impInit.archive.id })).length, 2)
+})
+
+test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card view config & highlight sort modes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rs-batch2-order-'))
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  t.after(async () => {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: dir })
+  const bridge = new StandaloneBridgeController(cfg)
+  const store = cfg.getStore()
+  await store.initialize()
+  const service = new WeReadSyncService()
+  await service.saveManualCookie(dir, 'wr_vid=778899; wr_skey=batch2token')
+
+  // 1. Verify WeRead reverse-chronological API responses are sorted into natural book chapter + paragraph offset order
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(input)
+    switch (url.pathname) {
+      case '/web/book/readInfo':
+        return Response.json({
+          bookInfo: {
+            bookId: '3300099111',
+            title: '半小时讲透第一性原理（轻思维）',
+            author: '樊中恺',
+            categoryTitle: '哲学思维',
+          },
+        })
+      case '/web/book/getProgress':
+        return Response.json({ book: { progress: 86, readingTime: 5400, updateTime: 1796040000 } })
+      case '/book/chapterInfos':
+        return Response.json({
+          data: [
+            {
+              bookId: '3300099111',
+              updated: [
+                { chapterUid: 901, chapterIdx: 1, title: '前言 回归事物最基本的条件' },
+                { chapterUid: 404, chapterIdx: 2, title: '4 第一性原理在日常生活中的应用' },
+                { chapterUid: 808, chapterIdx: 3, title: '8 第一性原理的边界与谦逊' },
+                { chapterUid: 999, chapterIdx: 4, title: '附录：推荐阅读与延伸资源' },
+              ],
+            },
+          ],
+        })
+      case '/book/bookmarklist':
+        // Intentionally returned in reverse chronological order (Chapter 8 first, then Chapter 4, then Preface)
+        return Response.json({
+          chapters: [
+            { chapterUid: 808, chapterIdx: 3, title: '8 第一性原理的边界与谦逊' },
+            { chapterUid: 404, chapterIdx: 2, title: '4 第一性原理在日常生活中的应用' },
+            { chapterUid: 901, chapterIdx: 1, title: '前言 回归事物最基本的条件' },
+          ],
+          updated: [
+            {
+              bookmarkId: 'bm-ch8',
+              chapterUid: 808,
+              range: '520-532',
+              markText: '强观点、弱持有',
+              colorStyle: 0,
+              style: 1,
+              createTime: 1796039000,
+            },
+            {
+              bookmarkId: 'bm-ch4-late',
+              chapterUid: 404,
+              range: '410-468',
+              markText: '人脑不擅长存储孤立的信息，它擅长的是建立连接。',
+              colorStyle: 2,
+              style: 0,
+              createTime: 1796035000,
+            },
+            {
+              bookmarkId: 'bm-preface',
+              chapterUid: 901,
+              range: '45-88',
+              markText: '第一性原理要求我们剥离层层假设。',
+              colorStyle: 1,
+              style: 1,
+              createTime: 1796010000,
+            },
+          ],
+        })
+      case '/review/list':
+        return Response.json({
+          reviews: [
+            {
+              review: {
+                reviewId: 'rv-appendix-doodle',
+                chapterUid: 999,
+                chapterTitle: '附录：推荐阅读与延伸资源',
+                range: '80-160',
+                abstract: '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。',
+                content: '',
+                contextAbstract: 'https://cdn.weread.example/doodle-appendix.png',
+                createTime: 1796039500,
+              },
+            },
+            {
+              review: {
+                reviewId: 'rv-ch4-early-doodle',
+                chapterUid: 404,
+                chapterTitle: '4 第一性原理在日常生活中的应用',
+                range: '120-185',
+                abstract: '决策前先列出隐含假设并逐一检验。',
+                content: '把假设写出来本身就能消解焦虑',
+                contextAbstract: 'https://cdn.weread.example/doodle-ch4.png',
+                createTime: 1796038000,
+              },
+            },
+            {
+              review: {
+                reviewId: 'rv-ch8-thought',
+                chapterUid: 808,
+                range: '520-532',
+                abstract: '强观点、弱持有',
+                content: '既要有清晰判断，也随时准备被新证据修正。',
+                createTime: 1796039100,
+              },
+            },
+          ],
+        })
+      default:
+        return new Response('fake-png', { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+  })
+
+  const preview = await service.fetchBookPreview(dir, '3300099111', {
+    bookId: '3300099111',
+    title: '半小时讲透第一性原理（轻思维）',
+    author: '樊中恺',
+    noteCount: 5,
+    reviewCount: 3,
+    bookmarkCount: 3,
+  })
+  assert.deepEqual(
+    preview.entries.map((e) => e.quote),
+    [
+      '第一性原理要求我们剥离层层假设。',
+      '决策前先列出隐含假设并逐一检验。',
+      '人脑不擅长存储孤立的信息，它擅长的是建立连接。',
+      '强观点、弱持有',
+      '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。',
+    ],
+    'Preview entries must be ordered by book chapter order + in-chapter range startOffset (interleaving highlights & doodles)',
+  )
+
+  const imported = await store.importWeReadOnlineBook(preview)
+  assert.equal(imported.archive.wereadMeta?.orderNormalizedVersion, 1)
+
+  const docRead = await store.readDocument(imported.archive.id)
+  const posPreface = docRead.content.indexOf('## 前言 回归事物最基本的条件')
+  const posCh4 = docRead.content.indexOf('## 4 第一性原理在日常生活中的应用')
+  const posCh8 = docRead.content.indexOf('## 8 第一性原理的边界与谦逊')
+  const posAppendix = docRead.content.indexOf('## 附录：推荐阅读与延伸资源')
+  assert.ok(posPreface > 0 && posPreface < posCh4 && posCh4 < posCh8 && posCh8 < posAppendix)
+
+  // Verify `highlights.list` RPC sort modes (`bookOrder`, `created`, `commentCount`)
+  const byBookOrderAsc = (await handleInternalPanelApi(cfg, bridge, 'highlights.list', {
+    archiveId: imported.archive.id,
+    sortBy: 'bookOrder',
+    sortOrder: 'asc',
+  })) as { highlights: Array<{ content: string }> }
+  assert.deepEqual(
+    byBookOrderAsc.highlights.map((h) => h.content),
+    [
+      '第一性原理要求我们剥离层层假设。',
+      '决策前先列出隐含假设并逐一检验。',
+      '人脑不擅长存储孤立的信息，它擅长的是建立连接。',
+      '强观点、弱持有',
+      '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。',
+    ],
+  )
+
+  const byCreatedDesc = (await handleInternalPanelApi(cfg, bridge, 'highlights.list', {
+    archiveId: imported.archive.id,
+    sortBy: 'created',
+    sortOrder: 'desc',
+  })) as { highlights: Array<{ content: string }> }
+  assert.equal(byCreatedDesc.highlights[0].content, '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。')
+  assert.equal(
+    byCreatedDesc.highlights[byCreatedDesc.highlights.length - 1].content,
+    '第一性原理要求我们剥离层层假设。',
+  )
+
+  // Add an extra manual comment on one card and verify `commentCount` sort
+  const ch8Card = (await store.getAllHighlights({ archiveId: imported.archive.id })).find((h: { content: string }) =>
+    h.content.includes('强观点、弱持有'),
+  )!
+  await store.addHighlightComment(ch8Card.id, '补充第二条本地思考 #第一性原理')
+  const byCommentDesc = await store.getAllHighlights({
+    archiveId: imported.archive.id,
+    sortBy: 'commentCount',
+    sortOrder: 'desc',
+  })
+  assert.equal(byCommentDesc[0].id, ch8Card.id)
+
+  // 2. Legacy out-of-order WeRead book self-healing on startup (preserves local comments & handwritten notes)
+  const legacyDir = await mkdtemp(join(tmpdir(), 'rs-batch2-legacy-heal-'))
+  t.after(() => rm(legacyDir, { recursive: true, force: true }))
+  const legacyStore1 = new ReadingSpaceVaultStore(legacyDir)
+  await legacyStore1.initialize()
+
+  // Simulate an older WeRead book imported in reverse chapter order without `orderNormalizedVersion`
+  const legacySync = await legacyStore1.importWeReadOnlineBook({
+    bookId: 'legacy-99',
+    title: '旧版乱序测试书',
+    author: '测试作者',
+    chapterCount: 2,
+    bookmarkCount: 2,
+    reviewCount: 1,
+    entries: [
+      {
+        chapter: '8 第八章结论',
+        chapterIdx: 8,
+        wereadRange: '300-350',
+        quote: '第八章的末尾金句',
+        thought: '原版想法',
+        bookmarkId: 'lg-8',
+      },
+      {
+        chapter: '1 第一章起点',
+        chapterIdx: 1,
+        wereadRange: '20-60',
+        quote: '第一章的开篇定义',
+        bookmarkId: 'lg-1',
+      },
+    ],
+  })
+
+  // Corrupt the markdown managed block & metadata to mimic pre-fix state (Chapter 8 before Chapter 1, missing orderNormalizedVersion)
+  const archiveJsonPath = join(legacyDir, '.reading-space/metadata/archives-index.json')
+  const rawIndex = JSON.parse(await readFile(archiveJsonPath, 'utf-8')) as Record<string, Record<string, unknown>>
+  const legacyArc = rawIndex[legacySync.archive.id] as {
+    notePath: string
+    wereadMeta: Record<string, unknown>
+  }
+  delete legacyArc.wereadMeta.orderNormalizedVersion
+  await writeFile(archiveJsonPath, JSON.stringify(rawIndex, null, 2), 'utf-8')
+
+  const absMdPath = join(legacyDir, legacyArc.notePath)
+  await writeFile(
+    absMdPath,
+    [
+      '# 旧版乱序测试书',
+      '',
+      '<!-- reading-space-weread-sync:start -->',
+      '> 来源：微信读书在线同步 · 作者：测试作者',
+      '',
+      '## 8 第八章结论',
+      '',
+      '> 第八章的末尾金句',
+      '',
+      '**想法批注**：原版想法',
+      '',
+      '## 1 第一章起点',
+      '',
+      '> 第一章的开篇定义',
+      '<!-- reading-space-weread-sync:end -->',
+      '',
+      '## 我的本地手写读后感',
+      '',
+      '这段手写总结绝不能丢失！',
+      '',
+    ].join('\n'),
+    'utf-8',
+  )
+
+  // Also locally edit the comment on Chapter 8 card and corrupt `chapterIndex`
+  const [lgCard8] = (await legacyStore1.getAllHighlights({ archiveId: legacySync.archive.id })).filter((c) =>
+    c.content.includes('第八章'),
+  )
+  await legacyStore1.updateHighlightComment(lgCard8.id, lgCard8.comments![0].id, '本地深度修订后的第八章批注')
+
+  const { readdir: listDir } = await import('node:fs/promises')
+  const hlShardDir = join(legacyDir, '.reading-space/highlights')
+  for (const shardName of await listDir(hlShardDir)) {
+    if (!shardName.endsWith('.json')) continue
+    const shardPath = join(hlShardDir, shardName)
+    const rawHl = JSON.parse(await readFile(shardPath, 'utf-8')) as {
+      highlights: Record<string, { content: string; position?: number; meta?: Record<string, unknown> }>
+    }
+    for (const h of Object.values(rawHl.highlights ?? {})) {
+      delete h.position
+      if (h.meta) {
+        delete h.meta.chapterIndex
+        if (h.content.includes('第八章')) h.meta.chapterIdx = 999888 // bogus raw chapterUid
+        if (h.content.includes('第一章')) h.meta.chapterIdx = 777666
+      }
+    }
+    await writeFile(shardPath, JSON.stringify(rawHl, null, 2), 'utf-8')
+  }
+
+  // Re-open store: `initialize()` must heal the legacy book seamlessly without network access!
+  const healedStore = new ReadingSpaceVaultStore(legacyDir)
+  await healedStore.initialize()
+  const healedDoc = await healedStore.readDocument(legacySync.archive.id)
+  assert.equal(healedDoc.archive?.wereadMeta?.orderNormalizedVersion, 1)
+  assert.ok(
+    healedDoc.content.indexOf('## 1 第一章起点') < healedDoc.content.indexOf('## 8 第八章结论'),
+    'Self-healing must reorder managed Markdown sections into natural chapter order',
+  )
+  assert.match(healedDoc.content, /我的本地手写读后感[\s\S]+这段手写总结绝不能丢失/)
+
+  const healedCards = await healedStore.getAllHighlights({
+    archiveId: legacySync.archive.id,
+    sortBy: 'bookOrder',
+    sortOrder: 'asc',
+  })
+  assert.deepEqual(
+    healedCards.map((c) => c.content),
+    ['第一章的开篇定义', '第八章的末尾金句'],
+  )
+  assert.equal(healedCards[1].comments?.[0].content, '本地深度修订后的第八章批注')
+  assert.equal(healedCards[1].comments?.[0].localEdited, true)
+
+  // 3. Verify 7 new shelf/card view, sort & timestamp preferences round-trip via RPC `config.update`
+  const updatedCfgRes = (await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    archiveViewMode: 'list',
+    archiveCardStyle: 'classic',
+    archiveSortBy: 'noteCount',
+    archiveSortOrder: 'asc',
+    highlightSortBy: 'bookOrder',
+    highlightSortOrder: 'asc',
+    showCardTimestamp: true,
+  })) as { config: Record<string, unknown> }
+  assert.equal(updatedCfgRes.config.archiveViewMode, 'list')
+  assert.equal(updatedCfgRes.config.archiveCardStyle, 'classic')
+  assert.equal(updatedCfgRes.config.archiveSortBy, 'noteCount')
+  assert.equal(updatedCfgRes.config.archiveSortOrder, 'asc')
+  assert.equal(updatedCfgRes.config.highlightSortBy, 'bookOrder')
+  assert.equal(updatedCfgRes.config.highlightSortOrder, 'asc')
+  assert.equal(updatedCfgRes.config.showCardTimestamp, true)
+})
+
+test('Batch 3 (Module H): Visual Canvas 3-tab lifecycle, auto-save history, legacy starred compatibility, bidirectional bookmarking, tombstone anti-resurrection, clear unstarred, and external SVG/HTML import', async (t) => {
+  const dshHomeDir = await mkdtemp(join(tmpdir(), 'rs-mod-h-dsh-home-'))
+  const standaloneDir = join(dshHomeDir, 'readingspace')
+  const externalObsDir = await mkdtemp(join(tmpdir(), 'rs-mod-h-obsidian-'))
+  const prevDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHomeDir
+  t.after(async () => {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevDshHome
+    await rm(dshHomeDir, { recursive: true, force: true })
+    await rm(externalObsDir, { recursive: true, force: true })
+  })
+  await mkdir(join(externalObsDir, '.obsidian'), { recursive: true })
+
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: standaloneDir })
+  const bridge = new StandaloneBridgeController(cfg)
+  const store = cfg.getStore()
+  await store.initialize()
+
+  // 1. Default `visualAutoSaveHistory` is `true` and legacy JSON without `starred` normalizes to `starred: true`
+  assert.equal(cfg.getChatIntegration().visualAutoSaveHistory, true)
+  const chartDir = join(standaloneDir, '.reading-space/visual-charts')
+  await mkdir(chartDir, { recursive: true })
+  await writeFile(
+    join(chartDir, 'vchart-legacy-01.json'),
+    JSON.stringify({
+      id: 'vchart-legacy-01',
+      title: '旧版已收藏图表（无 starred 字段）',
+      kind: 'diagram',
+      widgetCode: '<svg viewBox="0 0 680 120"><text x="20" y="60">Legacy</text></svg>',
+      tags: ['历史兼容'],
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+    }),
+    'utf8',
+  )
+  const initialList = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.list', {})) as {
+    visualCharts: Array<{ id: string; starred?: boolean; sourceKind?: string }>
+    dismissedVisualWidgetIds: string[]
+  }
+  assert.equal(initialList.visualCharts.length, 1)
+  assert.equal(initialList.visualCharts[0].id, 'vchart-legacy-01')
+  assert.equal(initialList.visualCharts[0].starred, true, 'Legacy chart without starred field must default to starred: true')
+  assert.equal(initialList.visualCharts[0].sourceKind, 'chat_reply')
+
+  // 2. Even when external Obsidian vault is mounted, `rs_show_widget` & `syncHistoryBatch` write ONLY to standalone library (`starred: false`)
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    integrations: { obsidianEnabled: true, obsidianMode: 'mount', obsidianVaultPath: externalObsDir },
+  })
+  const gen1 = await executeVisualWidgetGeneration(cfg, {
+    title: '自动归档架构流转图',
+    widget_code: '<svg viewBox="0 0 680 160"><rect x="10" y="10" width="200" height="80"/></svg>',
+    kind: 'process',
+    summary: '验证生成即自动写入全部历史',
+  })
+  assert.ok(String(gen1.id).startsWith('vw-'))
+  assert.equal(existsSync(join(externalObsDir, '.reading-space/visual-charts')), false)
+
+  // Backfill sessionId & turn via `visualCharts.syncHistoryBatch` + add a second replayed historical session widget
+  const syncBatchRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.syncHistoryBatch', {
+    items: [
+      {
+        id: String(gen1.id),
+        title: String(gen1.title),
+        summary: '验证生成即自动写入全部历史',
+        kind: 'process',
+        widgetCode: String(gen1.widgetCode),
+        sessionId: 'sess-h-01',
+        turn: 2,
+        createdAt: Number(gen1.createdAt),
+      },
+      {
+        id: 'vw-replay-02',
+        title: '旧会话回放补录图表',
+        kind: 'comparison',
+        widgetCode: '<svg viewBox="0 0 680 140"><text x="16" y="70">Replay</text></svg>',
+        sessionId: 'sess-h-00',
+        turn: 1,
+        createdAt: Date.now() - 120_000,
+      },
+    ],
+  })) as { syncedCount: number; visualCharts: Array<{ id: string; starred?: boolean; sessionId?: string; turn?: number }> }
+  assert.equal(syncBatchRes.syncedCount, 2)
+  const autoDoc1 = syncBatchRes.visualCharts.find((c) => c.id === `vchart-${String(gen1.id)}`)!
+  assert.equal(autoDoc1.starred, false, 'Auto-saved history chart starts unstarred')
+  assert.equal(autoDoc1.sessionId, 'sess-h-01')
+  assert.equal(autoDoc1.turn, 2)
+
+  // 3. Bidirectional star toggle (`visualCharts.setStarred`: false -> true -> false)
+  const starOn = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.setStarred', {
+    chartId: String(gen1.id),
+    starred: true,
+  })) as { chart: { starred?: boolean } }
+  assert.equal(starOn.chart.starred, true)
+
+  // Re-running `syncHistoryBatch` must NEVER downgrade an already-starred chart back to `false`!
+  await handleInternalPanelApi(cfg, bridge, 'visualCharts.syncHistoryBatch', {
+    items: [
+      {
+        id: String(gen1.id),
+        title: String(gen1.title),
+        widgetCode: String(gen1.widgetCode),
+        sessionId: 'sess-h-01',
+        turn: 2,
+      },
+    ],
+  })
+  const afterReplayStarred = (await store.listVisualCharts()).find((c) => c.id === `vchart-${String(gen1.id)}`)!
+  assert.equal(afterReplayStarred.starred, true)
+
+  // Unstar moves it out of Saved Library (`starred: false`) while keeping it in All History
+  const starOff = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.setStarred', {
+    chartId: `vchart-${String(gen1.id)}`,
+    starred: false,
+  })) as { chart: { starred?: boolean } }
+  assert.equal(starOff.chart.starred, false)
+
+  // 4. Turning OFF `visualAutoSaveHistory` stops auto-saving new widgets
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    chatIntegration: { visualAutoSaveHistory: false },
+  })
+  assert.equal(cfg.getChatIntegration().visualAutoSaveHistory, false)
+  const genWhenOff = await executeVisualWidgetGeneration(cfg, {
+    title: '关闭自动归档时生成的临时图',
+    widget_code: '<svg viewBox="0 0 680 120"><circle cx="60" cy="60" r="30"/></svg>',
+  })
+  assert.equal(
+    (await store.listVisualCharts()).some((c) => c.id === `vchart-${String(genWhenOff.id)}`),
+    false,
+    'Disabling visualAutoSaveHistory must skip disk persistence',
+  )
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    chatIntegration: { visualAutoSaveHistory: true },
+  })
+
+  // 5. External manual SVG/HTML import (`sourceKind: 'manual_import'`, script sanitization, `starred: true`)
+  const importedRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.save', {
+    title: '外部导入第一性原理矩阵',
+    summary: '手动上传 SVG 架构图',
+    kind: 'comparison',
+    widgetCode: '<svg viewBox="0 0 680 180" onload="alert(1)"><script>evil()</script><rect width="120" height="60"/></svg>',
+    tags: ['#手动导入', '第一性原理'],
+    starred: true,
+    sourceKind: 'manual_import',
+  })) as { chart: { id: string; starred?: boolean; sourceKind?: string; widgetCode: string } }
+  assert.equal(importedRes.chart.starred, true)
+  assert.equal(importedRes.chart.sourceKind, 'manual_import')
+  assert.equal(/<script|onload=/i.test(importedRes.chart.widgetCode), false)
+
+  // 6. Delete tombstone (`dismissedVisualWidgetIds`) prevents resurrection in both backend replay & `ReadingSpaceUiStore`
+  const delReplay = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.delete', {
+    chartId: 'vw-replay-02',
+  })) as { deleted: boolean; dismissedVisualWidgetIds: string[] }
+  assert.equal(delReplay.deleted, true)
+  assert.ok(delReplay.dismissedVisualWidgetIds.includes('vw-replay-02'))
+
+  // Attempting to replay deleted `vw-replay-02` via `syncHistoryBatch` is ignored by tombstone!
+  const replayDeleted = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.syncHistoryBatch', {
+    items: [
+      {
+        id: 'vw-replay-02',
+        title: '旧会话回放补录图表',
+        widgetCode: '<svg viewBox="0 0 680 140"></svg>',
+        sessionId: 'sess-h-00',
+        turn: 1,
+      },
+    ],
+  })) as { syncedCount: number }
+  assert.equal(replayDeleted.syncedCount, 0)
+
+  const uiStore = new ReadingSpaceUiStore()
+  uiStore.setDismissedVisualWidgetIds(delReplay.dismissedVisualWidgetIds)
+  uiStore.syncTurnVisualWidgets('sess-h-00', 1, [
+    {
+      id: 'vw-replay-02',
+      title: '被删图表不应复活',
+      kind: 'comparison',
+      widgetCode: '<svg viewBox="0 0 680 140"></svg>',
+      seq: 3,
+      createdAt: Date.now() - 50_000,
+    },
+    {
+      id: 'vw-alive-03',
+      title: '未删图表正常保留',
+      kind: 'diagram',
+      widgetCode: '<svg viewBox="0 0 680 140"></svg>',
+      seq: 4,
+      createdAt: Date.now() - 50_000,
+    },
+  ])
+  assert.deepEqual(
+    uiStore.getSnapshot().sessionVisualWidgets['sess-h-00'].map((w) => w.id),
+    ['vw-alive-03'],
+  )
+  uiStore.navigateToVisualCharts({ subTab: 'history' })
+  assert.equal(uiStore.getSnapshot().chartsTarget?.subTab, 'history')
+
+  // 7. `visualCharts.clearUnstarred` removes ONLY `starred === false` history charts while preserving all starred charts!
+  const clearRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.clearUnstarred', {})) as {
+    removedCount: number
+    visualCharts: Array<{ id: string; starred?: boolean }>
+    dismissedVisualWidgetIds: string[]
+  }
+  assert.equal(clearRes.removedCount, 1, 'Only unstarred auto-history chart should be cleared')
+  assert.deepEqual(
+    clearRes.visualCharts.map((c) => c.id).sort(),
+    ['vchart-legacy-01', importedRes.chart.id].sort(),
+    'Both legacy starred chart and manually imported starred chart must remain intact',
+  )
+  assert.ok(clearRes.dismissedVisualWidgetIds.includes(String(gen1.id)))
+
+  // 8. Full-library backup & `replace` restore preserves `dismissedVisualWidgetIds` tombstones so deleted charts never resurrect
+  const backupSnap = await store.exportFullBackupBundle()
+  assert.ok(Array.isArray(backupSnap.dismissedVisualWidgetIds))
+  assert.ok((backupSnap.dismissedVisualWidgetIds as string[]).includes('vw-replay-02'))
+  const restoredTargetDir = await mkdtemp(join(tmpdir(), 'rs-mod-h-restore-'))
+  t.after(() => rm(restoredTargetDir, { recursive: true, force: true }))
+  const restoredStore = new ReadingSpaceVaultStore(restoredTargetDir)
+  await restoredStore.importBackupBundle(backupSnap, { mode: 'replace' })
+  const restoredTombstones = await restoredStore.getDismissedVisualWidgetIds()
+  assert.ok(restoredTombstones.includes('vw-replay-02'))
+  assert.ok(restoredTombstones.includes(String(gen1.id)))
+})
+
+test('visual deletions beat archived replay, parallel edits and older backups', async (t) => {
+  const path = await mkdtemp(join(tmpdir(), 'rs-visual-reconcile-'))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const desktop = new ReadingSpaceVaultStore(path)
+  const web = new ReadingSpaceVaultStore(path)
+  const widget = { id: 'vchart-vw-sample', title: '阅读记录图', widgetCode: '<svg viewBox="0 0 680 100"><rect width="680" height="100"/></svg>' }
+  await desktop.archiveVisualChart(widget)
+  const oldBackup = await desktop.exportFullBackupBundle()
+
+  await Promise.all([
+    desktop.setVisualChartStarred(widget.id, true),
+    web.archiveVisualChart({ ...widget, title: '旧对话标题', sessionId: 'fixture-session', turn: 2 }),
+  ])
+  const [bookmarked] = await web.listVisualCharts()
+  assert.equal(bookmarked.title, widget.title)
+  assert.equal(bookmarked.starred, true)
+  assert.equal(bookmarked.turn, 2)
+
+  await Promise.all([desktop.deleteVisualChart(widget.id), web.deleteVisualChart('vw-inline-only')])
+  await assert.rejects(web.setVisualChartStarred(widget.id, true, widget), /图表已删除/)
+  assert.equal(await web.archiveVisualChart(widget), false)
+  for (const mode of ['replace', 'merge'] as const) {
+    await desktop.importBackupBundle(oldBackup, { mode })
+    assert.deepEqual(await web.listVisualCharts(), [])
+    assert.ok((await web.getDismissedVisualWidgetIds()).includes('vw-inline-only'))
+    assert.ok((await web.getDismissedVisualWidgetIds()).includes(widget.id))
+  }
+  const exported = extractStandaloneSvgFromWidget('<div><details><summary>章节</summary>证据</details></div>')
+  assert.match(exported, /<iframe [^>]* sandbox srcdoc=/)
+  assert.match(exported, /Content-Security-Policy/)
+  assert.match(extractStandaloneSvgFromWidget(widget.widgetCode), /<image [^>]*href="data:image\/svg\+xml,/)
+})
+
+test('full archive counts include legacy path-only cards and shape/date filters run before the result limit', async (t) => {
+  const path = await mkdtemp(join(tmpdir(), 'rs-archive-counts-'))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const store = new ReadingSpaceVaultStore(path)
+  const archive = await store.createOrUpdateArchiveDocument({ title: '带有旧摘录的书', content: '正文' })
+  const another = await store.createOrUpdateArchiveDocument({ title: '空书', content: '正文' })
+  const fixtures: Array<Partial<OptimizedHighlight> & { content: string }> = [
+    { id: 'legacy-path', content: '旧版摘录', updated: 1, created: 2, meta: { imageAssetPath: 'clipping.png', remoteCreatedAt: 500 } },
+    { id: 'recent-text', content: '普通摘录', archiveId: archive.id, updated: 1000, created: 800 },
+    { id: 'outside-date', content: '时间范围外', archiveId: archive.id, updated: 1002, created: 300, meta: { imageAssetPath: 'older.png' } },
+  ]
+  for (const card of fixtures) await store.upsertHighlight({ ...card, filePath: archive.notePath })
+  const counts = await store.countArchiveNotes([archive, another])
+  assert.deepEqual([counts[archive.id].totalCards, counts[archive.id].doodleCards, counts[another.id].totalCards], [3, 2, 0])
+  const matches = await store.getAllHighlights({ archiveId: archive.id, feature: 'doodle', createdAfter: 400, createdBefore: 700, limit: 1 })
+  assert.deepEqual(matches.map((card) => card.id), ['legacy-path'])
+})
+
+test('WeRead stop survives a fresh host and resumes the same batch by book ID', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-weread-stop-'))
+  const store = new ReadingSpaceVaultStore(root)
+  const worker = new WeReadSyncService()
+  const observer = new WeReadSyncService()
+  t.after(async () => { await worker.shutdown(); await rm(root, { recursive: true, force: true }) })
+  await worker.saveManualCookie(root, 'wr_vid=7120; wr_skey=demo')
+  const readIds: string[] = []
+  let catalogCalls = 0
+  let block = true
+  let signalSeen!: () => void
+  const secondRequested = new Promise<void>((resolve) => { signalSeen = resolve })
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const target = new URL(input)
+    const id = target.searchParams.get('bookId')
+    if (target.pathname === '/user/notebooks') {
+      catalogCalls++
+      return Response.json({ books: ['101', '102'].map((bookId) => ({ book: { bookId, title: '演示书' + bookId }, noteCount: 0 })) })
+    }
+    if (target.pathname === '/web/book/readInfo') {
+      readIds.push(id!)
+      if (id === '102' && block) {
+        signalSeen()
+        return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }))
+      }
+      return Response.json({ bookInfo: {} })
+    }
+    if (target.pathname === '/web/book/getProgress') return Response.json({ book: { readingProgress: 0 } })
+    assert.fail(target.pathname)
+  })
+  const started = await worker.startSync(store, { mode: 'incremental' })
+  await secondRequested
+  const stopping = await observer.cancelSync(root, started.id)
+  assert.ok(stopping.job?.state === 'stopping' || stopping.job?.state === 'stopped')
+  const idleJob = async () => {
+    const { busy, job } = await new WeReadSyncService().getSyncJob(root)
+    return busy ? undefined : job
+  }
+  const stopped = await waitForWeReadJob(idleJob, (job) => job.state === 'stopped')
+  assert.equal(stopped.updated, 1)
+  assert.equal(stopped.total, 2)
+  assert.ok(stopped.finishedAt! >= stopped.startedAt)
+  assert.equal((await observer.getSyncStatus(root)).schedule, 'off')
+  assert.deepEqual(stopped.updatedBooks.map(({ bookId }) => bookId), ['101'])
+  block = false
+  const resumed = await worker.startSync(store, { mode: 'incremental', resumeJobId: stopped.id })
+  assert.notEqual(resumed.id, stopped.id)
+  await observer.cancelSync(root, stopped.id)
+  const finished = await waitForWeReadJob(idleJob, (job) => job.id === resumed.id && job.state === 'completed')
+  assert.equal(finished.updated, 2)
+  assert.equal(catalogCalls, 1)
+  assert.deepEqual(readIds, ['101', '102', '102'])
+  assert.equal((await store.listArchives()).length, 2)
+})
+
+test('two real WeRead hosts can recover a fresh orphan lock with one active writer', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-weread-lease-'))
+  const metadata = join(root, '.reading-space', 'metadata')
+  await mkdir(metadata, { recursive: true })
+  const orphan = join(metadata, 'weread-sync.json.lock')
+  await writeFile(orphan, '2147483647\nold-job')
+  const moduleUrl = new URL('../host/weread-sync-service.ts', import.meta.url).href
+  const code = [
+    'const { WeReadSyncService } = await import(process.argv[1]);',
+    'process.send("ready");',
+    'process.once("message", async () => {',
+    'const service = new WeReadSyncService();',
+    'for (let attempt = 0; attempt < 5; attempt++) {',
+    'try { await service.withSyncLease(process.argv[2], async () => {',
+    '  process.send("owner"); await new Promise((resolve) => process.once("message", resolve));',
+    '}, "demo"); break; } catch {',
+    '  if ((await service.getSyncJob(process.argv[2])).busy) { process.send("busy"); break; }',
+    '  await new Promise((r) => setTimeout(r, 25 + Math.random()*20));',
+    '}',
+    '}',
+    'process.disconnect();',
+    '});',
+  ].join('\n')
+  const children = [1, 2].map(() => spawn(process.execPath,
+    ['--experimental-strip-types', '--input-type=module', '-e', code, moduleUrl, root],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }))
+  t.after(async () => {
+    for (const child of children) if (child.connected) child.kill()
+    await rm(root, { recursive: true, force: true })
+  })
+  await Promise.all(children.map((child) => once(child, 'message')))
+  const results = children.map((child) => once(child, 'message'))
+  children.forEach((child) => child.send('start'))
+  const observed = (await Promise.all(results)).map(([event]) => event)
+  assert.deepEqual([...observed].sort(), ['busy', 'owner'])
+  const exit = children.map((child) => child.exitCode === null ? once(child, 'exit') : Promise.resolve())
+  children[observed.indexOf('owner')].send('release')
+  await Promise.all(exit)
+  assert.equal(existsSync(orphan), false)
+})
+
+test('stopping the startup sync preserves its scheduling preference', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-weread-scheduled-stop-'))
+  const store = new ReadingSpaceVaultStore(root)
+  const worker = new WeReadSyncService()
+  const observer = new WeReadSyncService()
+  t.after(async () => { await worker.shutdown(); await rm(root, { recursive: true, force: true }) })
+  await worker.saveManualCookie(root, 'wr_vid=7122; wr_skey=demo')
+  await worker.settings(root, { schedule: 'startup' })
+  let reachedCatalog!: () => void
+  const requested = new Promise<void>((resolve) => { reachedCatalog = resolve })
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    assert.equal(new URL(input).pathname, '/user/notebooks')
+    reachedCatalog()
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }))
+  })
+  const dispose = worker.startAutoSync(() => store)
+  t.after(dispose)
+  await requested
+  const { job } = await observer.getSyncJob(root)
+  assert.ok(job)
+  await observer.cancelSync(root, job.id)
+  const stopped = await waitForWeReadJob(async () => {
+    const { busy, job: current } = await observer.getSyncJob(root)
+    return busy ? undefined : current
+  }, (current) => current.state === 'stopped')
+  assert.equal(stopped.id, job.id)
+  assert.equal((await observer.getSyncStatus(root)).schedule, 'startup')
+})
+
+test('reading time tracks actual reading, and two hosts claim recurring and restore notices only once', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-reading-notices-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: root })
+  const another = new ReadingSpaceConfigManager({ standaloneLibraryPath: root })
+  const service = (config: ReadingSpaceConfigManager, name: string) =>
+    handleInternalPanelApi(config, new StandaloneBridgeController(config), name, {})
+  const store = cfg.getStore()
+  const book = await store.createOrUpdateArchiveDocument({ title: '演示读物', content: '正文' })
+  assert.equal(book.lastReadAt, undefined)
+  assert.equal((await store.updateArchiveProgress(book.id, { readingStatus: 'finished' }))?.lastReadAt, undefined)
+  assert.ok((await store.updateArchiveProgress(book.id, { readingOpened: true }))?.lastReadAt)
+  const dueAt = Date.now() - 3_600_000
+  const note = await store.upsertQuickNote({ clientNoteId: 'qn-due-demo', kind: 'todo', title: '读一章', content: '读一章', tags: [], dueAt, recurrence: 'daily' })
+  const reminders = await Promise.all([cfg, another].map((config) => service(config, 'notices.dueReminder'))) as Array<{ reminder?: unknown }>
+  assert.equal(reminders.filter(({ reminder }) => reminder).length, 1)
+  const nextDueAt = (await store.readQuickNote(note.clientNoteId))!.dueAt!
+  assert.ok(nextDueAt > Date.now())
+  await handleInternalPanelApi(cfg, new StandaloneBridgeController(cfg), 'quicknotes.toggleTodo', { clientNoteId: note.clientNoteId, reminderDueAt: dueAt })
+  assert.equal((await store.readQuickNote(note.clientNoteId))?.dueAt, nextDueAt)
+  await store.importBackupBundle(await store.exportFullBackupBundle())
+  const notices = await Promise.all([cfg, another].map((config) => service(config, 'notices.next'))) as Array<{ notice?: { kind: string } }>
+  assert.equal(notices.filter(({ notice }) => notice?.kind === 'restore').length, 1)
+  assert.deepEqual(await service(another, 'notices.next'), {})
+})
+test('a missing saved standalone directory stays missing until the user selects a library', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-isolated-config-'))
+  const original = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (original === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = original
+    await rm(root, { recursive: true, force: true })
+  })
+  const configured = join(root, 'custom', 'removed')
+  await mkdir(join(root, 'readingspace'))
+  await writeFile(join(root, 'readingspace', 'config-v2.json'), JSON.stringify({ standaloneLibraryPath: configured }))
+  const config = new ReadingSpaceConfigManager()
+  await config.load()
+  assert.equal(config.getConfig().standaloneLibraryPath, configured)
+  assert.match(config.getStandaloneLibraryError() ?? '', /重新选择/)
+  assert.equal(existsSync(configured), false)
+  const next = join(root, 'custom', 'new-library')
+  await config.update({ standaloneLibraryPath: next, highlightViewMode: 'list' })
+  assert.equal(config.getStandaloneStore().getLibraryPath(), next)
+  const restored = new ReadingSpaceConfigManager()
+  await restored.load()
+  assert.equal(restored.getConfig().highlightViewMode, 'list')
+  assert.equal(restored.getStandaloneLibraryError(), undefined)
+  assert.equal((await new WeReadSyncService().getSyncJob(next)).job, undefined)
 })

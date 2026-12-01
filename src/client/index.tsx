@@ -310,7 +310,12 @@ function HeaderToggleCapsule({
   const hubPinned = state.quickHubPinned
   const hubTab = state.quickHubTab
   const sid = sessionId || state.activeChatSessionId || undefined
-  const sessionCharts = sid && state.sessionVisualWidgets[sid] ? [...state.sessionVisualWidgets[sid]].reverse() : []
+  const sessionCharts =
+    sid && state.sessionVisualWidgets[sid]
+      ? [...state.sessionVisualWidgets[sid]]
+          .filter((c) => !uiStore.isVisualWidgetDismissed(c.id))
+          .reverse()
+      : []
 
   useEffect(() => {
     if (sessionId) onCaptureSession(sessionId)
@@ -382,7 +387,7 @@ function HeaderToggleCapsule({
           type="button"
           onClick={() => uiStore.setQuickHubOpen(!hubOpen)}
           aria-label="RS 快捷台"
-          title="RS 快捷台：一键控制番茄时钟、可视化图表、速记板、闪念待办与朗读"
+          title="RS 快捷台：一键控制番茄时钟、可视画布、速记板、闪念待办与朗读"
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -470,6 +475,8 @@ function HeaderToggleCapsule({
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'tools'}
+                  aria-label="快捷工具"
+                  title="快捷工具"
                   className="rs-segmented-item"
                   data-active={hubTab === 'tools'}
                   onClick={() => uiStore.setQuickHubTab('tools')}
@@ -486,6 +493,8 @@ function HeaderToggleCapsule({
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'charts'}
+                  aria-label="可视画布"
+                  title="可视画布"
                   className="rs-segmented-item"
                   data-active={hubTab === 'charts'}
                   onClick={() => uiStore.setQuickHubTab('charts')}
@@ -494,7 +503,7 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="charts"
-                    label={`可视化图表${sessionCharts.length > 0 ? ` (${sessionCharts.length})` : ''}`}
+                    label={`可视画布${sessionCharts.length > 0 ? ` (${sessionCharts.length})` : ''}`}
                     size={11.5}
                   />
                 </button>
@@ -567,6 +576,7 @@ function HeaderToggleCapsule({
                     uiStore={uiStore}
                     widget={currentHubChart}
                     surface="quick_hub"
+                    onDeleteSaved={(targetId) => void uiStore.dismissVisualWidgets(targetId)}
                   />
                 ) : (
                   <div
@@ -582,15 +592,15 @@ function HeaderToggleCapsule({
                     }}
                   >
                     <RsIcon name="charts" mode={state.iconStyle} size={22} />
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视化图表</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视画布内容</div>
                     <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
                       在对话中触发可视化回复后，最新图表可在此处即时查看。
                     </div>
                     <button
                       type="button"
                       className="rs-btn rs-btn-secondary"
-                      aria-label="打开可视化图表侧栏"
-                      title="打开右侧栏「可视化图表」Tab 查看收藏图表库与设置"
+                      aria-label="打开可视画布侧栏"
+                      title="打开右侧栏「可视画布」Tab 查看收藏图表库与设置"
                       onClick={() => {
                         if (!hubPinned) uiStore.setQuickHubOpen(false)
                         uiStore.openVisualChartsSidebar({ subTab: 'saved' })
@@ -619,8 +629,9 @@ function HeaderToggleCapsule({
                   ] as const).map(([phase, icon, label]) => (
                     <button key={phase} type="button" className="rs-segmented-item"
                       data-active={pom.phase === phase} aria-pressed={pom.phase === phase}
+                      aria-label={label} title={label}
                       onClick={() => uiStore.switchPomodoroPhase(phase)}>
-                      <RsBtnLabel iconStyle={state.iconStyle} icon={icon} label={label} />
+                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={icon} label={label} />
                     </button>
                   ))}
                 </div>
@@ -629,20 +640,23 @@ function HeaderToggleCapsule({
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                <button type="button" className="rs-btn rs-btn-primary" onClick={uiStore.togglePomodoroRunning}>
-                  <RsBtnLabel iconStyle={state.iconStyle} icon={pom.running ? 'pause' : 'play'}
+                <button type="button" className="rs-btn rs-btn-primary" onClick={uiStore.togglePomodoroRunning}
+                  aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'} title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}>
+                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={pom.running ? 'pause' : 'play'}
                     label={pom.running ? '暂停' : pom.phase === 'focus' ? '开始专注' : '开始休息'} />
                 </button>
-                <button type="button" className="rs-btn rs-btn-secondary" onClick={uiStore.resetPomodoro}>
-                  <RsBtnLabel iconStyle={state.iconStyle} icon="undo" label="重置" />
+                <button type="button" className="rs-btn rs-btn-secondary" onClick={uiStore.resetPomodoro}
+                  aria-label="重置番茄时钟" title="重置番茄时钟">
+                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="undo" label="重置" />
                 </button>
                 <button type="button" className="rs-btn rs-btn-ghost"
+                  aria-label={state.floatingPomodoroOpen ? '收起悬浮小钟' : '悬浮小钟'} title={state.floatingPomodoroOpen ? '收起悬浮小钟' : '打开悬浮小钟'}
                   aria-pressed={state.floatingPomodoroOpen} style={{ marginLeft: 'auto' }}
                   onClick={() => {
                     uiStore.setFloatingPomodoroOpen(!state.floatingPomodoroOpen)
                     uiStore.setQuickHubOpen(false)
                   }}>
-                  <RsBtnLabel iconStyle={state.iconStyle} icon="pin"
+                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="pin"
                     label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'} />
                 </button>
               </div>
@@ -679,7 +693,7 @@ function HeaderToggleCapsule({
                         cursor: 'pointer',
                       }}
                     >
-                      <RsBtnLabel mode="both" iconStyle={state.iconStyle} icon={ic} label={lb} size={10.5} />
+                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={ic} label={lb} size={10.5} />
                     </button>
                   ))}
                 </div>
@@ -723,7 +737,7 @@ function HeaderToggleCapsule({
                     opacity: !quickInput.trim() ? 0.5 : 1,
                   }}
                 >
-                  <RsBtnLabel mode="both" iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
+                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
                 </button>
               </div>
               {quickKind === 'todo' && (
@@ -758,7 +772,7 @@ function HeaderToggleCapsule({
                 }}
               >
                 <RsBtnLabel
-                  mode="both"
+                  mode={state.buttonDisplayMode}
                   iconStyle={state.iconStyle}
                   icon="synapse"
                   label={`打开速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
@@ -849,15 +863,20 @@ export function apply(ctx: ClientCordisContext): void {
   let activeSessionId: string | undefined
   let defaultModePref: 'workspace' | 'companion' = 'workspace'
 
-  void rsApi.chatShortcuts().then(({ chatIntegration }) => {
+  void rsApi.chatShortcuts().then(({ chatIntegration, dismissedVisualWidgetIds }) => {
     if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(chatIntegration)
+    if (dismissedVisualWidgetIds.length > 0) uiStore.setDismissedVisualWidgetIds(dismissedVisualWidgetIds)
+  }).catch(() => {})
+  void rsApi.listVisualCharts().then(({ visualCharts, dismissedVisualWidgetIds }) => {
+    uiStore.syncVisualChartCatalogMeta(visualCharts, dismissedVisualWidgetIds)
   }).catch(() => {})
 
   rsApi
     .overview()
     .then(({ overview, config, ttsVoices, edgeCompanion, dshModels }) => {
       if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(normalizeChatIntegration(config.chatIntegration))
-      uiStore.setBadges(overview.totalHighlights, overview.totalSynapseItems)
+      uiStore.setBadges(overview?.totalHighlights ?? 0, overview?.totalSynapseItems ?? 0)
+      uiStore.setHighlightViewMode(config.highlightViewMode ?? 'card', false)
       uiStore.setIconStyle(config.iconStyle)
       uiStore.setButtonDisplayMode(config.buttonDisplayMode)
       uiStore.setSelectionToolbarRows(config.selectionToolbarRows)
@@ -908,49 +927,26 @@ export function apply(ctx: ClientCordisContext): void {
   // Background 25s Reading Todo Due-Checker (100% local & generic for all users)
   ctx.effect(() => {
     let cancelled = false
+    let checking = false
     const checkDueTodos = async () => {
-      if (cancelled) return
+      if (cancelled || checking || document.visibilityState === 'hidden') return
+      checking = true
       try {
-        const { quickNotes } = await rsApi.listQuickNotes()
-        const now = Date.now()
-        const dueHit = quickNotes.find(
-          (qn) =>
-            qn.kind === 'todo' &&
-            !qn.completed &&
-            typeof qn.dueAt === 'number' &&
-            qn.dueAt <= now &&
-            (!qn.remindedAt || qn.remindedAt < qn.dueAt),
-        )
-        if (dueHit && !cancelled) {
-          await rsApi.upsertQuickNote({
-            clientNoteId: dueHit.clientNoteId,
-            kind: 'todo',
-            completed: false,
-            linkedArchiveId: dueHit.linkedArchiveId,
-            linkedHighlightId: dueHit.linkedHighlightId,
-            dueAt: dueHit.dueAt,
-            remindedAt: now,
-            recurrence: dueHit.recurrence,
-            priority: dueHit.priority,
-            externalTaskId: dueHit.externalTaskId,
-            externalTaskUrl: dueHit.externalTaskUrl,
-            title: dueHit.title,
-            content: dueHit.content,
-            tags: dueHit.tags,
-          })
-          uiStore.setDueReminderTodo(dueHit)
-          try {
+        const snap = uiStore.getSnapshot()
+        await Promise.allSettled([
+          snap.statusNotice ? undefined : rsApi.nextStatusNotice().then(({ notice }) => {
+            if (!cancelled && notice) uiStore.setStatusNotice(notice)
+          }),
+          snap.dueReminderTodo ? undefined : rsApi.claimDueReadingReminder().then(({ reminder }) => {
+            if (cancelled || !reminder) return
+            uiStore.setDueReminderTodo(reminder)
             if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              new Notification(`阅读待办提醒：${dueHit.title}`, {
-                body: dueHit.content.slice(0, 100),
-              })
+              new Notification('阅读待办提醒 · ' + reminder.title, { body: reminder.content.slice(0, 100) })
             }
-          } catch {
-            /* ignore OS notification restrictions */
-          }
-        }
-      } catch {
-        /* ignore background polling errors */
+          }),
+        ])
+      } finally {
+        checking = false
       }
     }
     const bootTimer = setTimeout(() => void checkDueTodos(), 4500)
@@ -1094,26 +1090,60 @@ export function apply(ctx: ClientCordisContext): void {
   }
 
   // Register bidirectional jump-back handler (`dsh://session/<sessionId>#turn=<n>`)
-  uiStore.registerJumpToDshSessionHandler((targetSessionId) => {
-    exitMainPanelBackToChat()
+  let cancelTurnJump: (() => void) | undefined
+  uiStore.registerJumpToDshSessionHandler((targetSessionId, turn) => {
+    cancelTurnJump?.()
     try {
+      const workspace = ctx.get('uiWorkspace') as { openSession?: (id: string) => void } | undefined
       const sessions = ctx.get('sessions') as
-        | { select?: (id: string) => void; open?: (id: string) => void }
+        | {
+            select?: (id: string) => void
+            open?: (id: string) => void
+            binding?: (id: string) => { session?: {
+              loadThrough?: (seq: number) => Promise<void>
+              projections?: { faceOf(key: string): { getSnapshot(): unknown } }
+            } } | undefined
+          }
         | undefined
-      if (typeof sessions?.select === 'function') {
-        sessions.select(targetSessionId)
-        activeSessionId = targetSessionId
-        return
+      const binding = sessions?.binding?.(targetSessionId)
+      if (workspace?.openSession) workspace.openSession(targetSessionId)
+      else if (sessions?.select || sessions?.open) {
+        exitMainPanelBackToChat()
+        if (sessions.select) sessions.select(targetSessionId)
+        else sessions.open?.(targetSessionId)
+      } else {
+        throw new Error('当前 DSH 未提供对话定位入口')
       }
-      if (typeof sessions?.open === 'function') {
-        sessions.open(targetSessionId)
-        activeSessionId = targetSessionId
-        return
+      if (turn === undefined || !Number.isSafeInteger(turn) || typeof document === 'undefined') return
+
+      const session = binding?.session
+      const outline = session?.projections?.faceOf('turnOutline')?.getSnapshot()
+      const anchor = Array.isArray(outline) ? outline.find((entry) => entry?.turn === turn)?.seq : undefined
+      if (Number.isSafeInteger(anchor)) void session?.loadThrough?.(anchor).catch(() => {})
+
+      const selector = `[data-conversation-session="${CSS.escape(targetSessionId)}"] [data-chat-turn="${turn}"]`
+      const land = (): boolean => {
+        const node = Array.from(document.querySelectorAll<HTMLElement>(selector)).find((element) => element.getClientRects().length > 0)
+        if (!node) return false
+        node.scrollIntoView({ block: 'center' })
+        node.animate([{ outline: '2px solid #6683bf', outlineOffset: '4px' }, { outline: '2px solid transparent' }], { duration: 1400 })
+        return true
       }
-    } catch {
-      /* ignore */
+      if (land()) return
+      const observer = new MutationObserver(() => { if (land()) cancelTurnJump?.() })
+      const timeout = window.setTimeout(() => {
+        cancelTurnJump?.()
+        uiStore.showToast(`已请求打开对话，当前未能定位第 ${turn} 轮`)
+      }, 8000)
+      cancelTurnJump = () => {
+        observer.disconnect()
+        window.clearTimeout(timeout)
+        cancelTurnJump = undefined
+      }
+      observer.observe(document.body, { childList: true, subtree: true })
+    } catch (error) {
+      uiStore.showToast(error instanceof Error ? error.message : '无法定位原对话')
     }
-    uiStore.showToast(`已切回对话视图（目标会话：${targetSessionId.slice(0, 8)}）`)
   })
 
   uiStore.registerOpenVisualChartsSidebarHandler((opts) => {
@@ -1132,7 +1162,7 @@ export function apply(ctx: ClientCordisContext): void {
     } catch {
       /* fallback to workspace if right sidebar controller unavailable */
     }
-    uiStore.navigateToVisualCharts({ subTab: 'session', focusChartId: opts?.focusChartId })
+    uiStore.navigateToVisualCharts({ subTab: opts?.subTab ?? 'session', focusChartId: opts?.focusChartId })
     openNativeMainWorkspace()
   })
 
@@ -1248,18 +1278,18 @@ export function apply(ctx: ClientCordisContext): void {
           ),
         )
 
-        // Independent Right-Sidebar Tab: `可视化图表` (Covers Visual Replies & Saved Chart Library)
+        // Independent Right-Sidebar Tab: `可视画布` (Covers Visual Replies & Saved Chart Library)
         push(
           tabs.register({
             id: RS_VISUAL_TAB_ID,
             kind: RS_VISUAL_TAB_KIND,
-            title: () => '可视化图表',
+            title: () => '可视画布',
             keepMounted: true,
             guide: [
               {
                 id: RS_VISUAL_TAB_ID,
                 order: 25,
-                title: () => '可视化图表',
+                title: () => '可视画布',
                 description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
                 icon: VisualChartsGuideIcon,
               },
@@ -1301,7 +1331,7 @@ export function apply(ctx: ClientCordisContext): void {
               () => (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <VisualChartsGuideIcon size={14} />
-                  <span>可视化图表</span>
+                  <span>可视画布</span>
                 </span>
               ),
             ),
@@ -1529,7 +1559,7 @@ export function apply(ctx: ClientCordisContext): void {
       () =>
         betterSidebar.registerTab({
           id: RS_VISUAL_TAB_KIND,
-          title: () => '可视化图表',
+          title: () => '可视画布',
           description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
           icon: (size = 16) => <VisualChartsGuideIcon size={size} />,
           order: 46,
@@ -1632,7 +1662,7 @@ export function apply(ctx: ClientCordisContext): void {
             )
             rows.push({
               name: ch.title,
-              description: `可视化图表${ch.summary ? ` · ${ch.summary.slice(0, 28)}` : ''}`,
+              description: `可视画布${ch.summary ? ` · ${ch.summary.slice(0, 28)}` : ''}`,
               icon: 'file',
               section: 'ReadingSpace 知识空间',
               value: JSON.stringify({ refId, label: `图表 · ${ch.title.slice(0, 14)}` }),

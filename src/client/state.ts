@@ -7,6 +7,9 @@
  */
 import type {
   AiPromptsConfig,
+  ArchiveCardStyle,
+  ArchiveSortBy,
+  ArchiveViewMode,
   BuiltinHighlightColor,
   ButtonDisplayMode,
   SelectionToolbarRows,
@@ -17,6 +20,7 @@ import type {
   HeatmapPaletteId,
   HighlightAnchorMeta,
   HighlightPaletteItem,
+  HighlightSortBy,
   HomeWidgetLayoutItem,
   IconStyle,
   MindCardStyle,
@@ -35,11 +39,14 @@ import type {
   RsSkinId,
   RsThemeId,
   SettingsTabId,
+  SortDirection,
   SpaceId,
   SynapseConvertBehavior,
   ToolbarId,
   TtsEngineConfig,
   TtsProviderKind,
+  VisualChartDoc,
+  VisualChartSubTab,
 } from '../core/types.ts'
 import { moveListItem } from '../core/list-order.ts'
 import { normalizeChatIntegration, type ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
@@ -79,6 +86,13 @@ const NAV_ORDER_STORAGE_KEY = 'dsh-readingspace:nav-order:v1'
 const NAV_HIDDEN_STORAGE_KEY = 'dsh-readingspace:nav-hidden:v1'
 const TOOLBAR_HIDDEN_STORAGE_KEY = 'dsh-readingspace:toolbar-hidden:v1'
 const MIND_CARD_STYLE_STORAGE_KEY = 'dsh-readingspace:mind-card-style:v1'
+const ARCHIVE_VIEW_MODE_STORAGE_KEY = 'dsh-readingspace:archive-view-mode:v1'
+const ARCHIVE_CARD_STYLE_STORAGE_KEY = 'dsh-readingspace:archive-card-style:v1'
+const ARCHIVE_SORT_BY_STORAGE_KEY = 'dsh-readingspace:archive-sort-by:v1'
+const ARCHIVE_SORT_ORDER_STORAGE_KEY = 'dsh-readingspace:archive-sort-order:v1'
+const HIGHLIGHT_SORT_BY_STORAGE_KEY = 'dsh-readingspace:highlight-sort-by:v1'
+const HIGHLIGHT_SORT_ORDER_STORAGE_KEY = 'dsh-readingspace:highlight-sort-order:v1'
+const SHOW_CARD_TS_STORAGE_KEY = 'dsh-readingspace:show-card-ts:v1'
 const HOME_WIDGETS_STORAGE_KEY = 'dsh-readingspace:home-widgets:v1'
 const SYNAPSE_CONVERT_STORAGE_KEY = 'dsh-readingspace:synapse-convert:v1'
 const MINIDOCK_CORNER_STORAGE_KEY = 'dsh-readingspace:minidock-corner:v1'
@@ -575,7 +589,17 @@ export function splitTextIntoReadableSentences(rawText: string): string[] {
 export interface SettingsDeepLinkTarget {
   tab: SettingsTabId
   ttsSubTab?: TtsProviderKind
-  focusSection?: 'dida' | 'obsidian' | 'tts-https' | 'web-mn' | 'chat-integration' | 'chat-prompts' | 'ai-models' | 'selection-toolbar' | 'highlight-palette'
+  focusSection?:
+    | 'weread'
+    | 'dida'
+    | 'obsidian'
+    | 'tts-https'
+    | 'web-mn'
+    | 'chat-integration'
+    | 'chat-prompts'
+    | 'ai-models'
+    | 'selection-toolbar'
+    | 'highlight-palette'
   seq: number
 }
 
@@ -594,7 +618,8 @@ export interface SynapseDeepLinkTarget {
 }
 
 export interface ChartsDeepLinkTarget {
-  subTab?: 'session' | 'saved'
+  subTab?: VisualChartSubTab
+  openImporter?: boolean
   focusChartId?: string
   tagFilter?: string
   seq: number
@@ -619,6 +644,14 @@ export interface ReadingSpaceUiState {
   hiddenNavTabs: SpaceId[]
   toolbarHiddenItems: Partial<Record<ToolbarId, string[]>>
   defaultMindCardStyle: MindCardStyle
+  archiveViewMode: ArchiveViewMode
+  archiveCardStyle: ArchiveCardStyle
+  archiveSortBy: ArchiveSortBy
+  archiveSortOrder: SortDirection
+  highlightSortBy: HighlightSortBy
+  highlightViewMode: ArchiveViewMode
+  highlightSortOrder: SortDirection
+  showCardTimestamp: boolean
   homeWidgets: HomeWidgetLayoutItem[]
   synapseConvertBehavior: SynapseConvertBehavior
   miniDockChatCorner: MiniDockChatCorner
@@ -652,6 +685,8 @@ export interface ReadingSpaceUiState {
 
   activeChatSessionId: string | null
   sessionVisualWidgets: Record<string, SessionVisualWidgetItem[]>
+  dismissedVisualWidgetIds: string[]
+  starredVisualWidgetIds: string[]
   quickHubOpen: boolean
   quickHubPinned: boolean
   quickHubTab: 'tools' | 'charts'
@@ -679,6 +714,7 @@ export interface ReadingSpaceUiState {
   didaSyncUpdates: boolean
   didaSyncDelete: boolean
   dueReminderTodo: QuickNoteRecord | null
+  statusNotice: import('../core/types.ts').ReadingSpaceStatusNotice | null
 
   multiTurnClipSessionId: string | null
 
@@ -727,6 +763,68 @@ export class ReadingSpaceUiStore {
     hiddenNavTabs: readCachedHiddenNavTabs(),
     toolbarHiddenItems: readCachedToolbarHidden(),
     defaultMindCardStyle: readCachedMindCardStyle(),
+    archiveViewMode: ((): ArchiveViewMode => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(ARCHIVE_VIEW_MODE_STORAGE_KEY) === 'list'
+          ? 'list'
+          : 'card'
+      } catch {
+        return 'card'
+      }
+    })(),
+    archiveCardStyle: ((): ArchiveCardStyle => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(ARCHIVE_CARD_STYLE_STORAGE_KEY) === 'classic'
+          ? 'classic'
+          : 'gallery'
+      } catch {
+        return 'gallery'
+      }
+    })(),
+    archiveSortBy: ((): ArchiveSortBy => {
+      try {
+        const v = typeof localStorage !== 'undefined' ? localStorage.getItem(ARCHIVE_SORT_BY_STORAGE_KEY) : null
+        return v === 'createdAt' || v === 'progress' || v === 'noteCount' || v === 'readingTime' || v === 'title'
+          ? v
+          : 'lastRead'
+      } catch {
+        return 'lastRead'
+      }
+    })(),
+    archiveSortOrder: ((): SortDirection => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(ARCHIVE_SORT_ORDER_STORAGE_KEY) === 'asc'
+          ? 'asc'
+          : 'desc'
+      } catch {
+        return 'desc'
+      }
+    })(),
+    highlightViewMode: 'card',
+    highlightSortBy: ((): HighlightSortBy => {
+      try {
+        const v = typeof localStorage !== 'undefined' ? localStorage.getItem(HIGHLIGHT_SORT_BY_STORAGE_KEY) : null
+        return v === 'bookOrder' || v === 'created' || v === 'commentCount' ? v : 'updated'
+      } catch {
+        return 'updated'
+      }
+    })(),
+    highlightSortOrder: ((): SortDirection => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(HIGHLIGHT_SORT_ORDER_STORAGE_KEY) === 'asc'
+          ? 'asc'
+          : 'desc'
+      } catch {
+        return 'desc'
+      }
+    })(),
+    showCardTimestamp: ((): boolean => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(SHOW_CARD_TS_STORAGE_KEY) === 'true'
+      } catch {
+        return false
+      }
+    })(),
     homeWidgets: readCachedHomeWidgets(),
     synapseConvertBehavior: readCachedSynapseConvert(),
     miniDockChatCorner: readCachedMiniDockCorner(),
@@ -765,6 +863,8 @@ export class ReadingSpaceUiStore {
     chartsTarget: null,
     activeChatSessionId: null,
     sessionVisualWidgets: {},
+    dismissedVisualWidgetIds: [],
+    starredVisualWidgetIds: [],
     quickHubOpen: false,
     quickHubPinned: false,
     quickHubTab: 'tools',
@@ -786,6 +886,7 @@ export class ReadingSpaceUiStore {
     didaSyncUpdates: true,
     didaSyncDelete: false,
     dueReminderTodo: null,
+    statusNotice: null,
     multiTurnClipSessionId: null,
     totalHighlightsBadge: 0,
     synapseStagingBadge: 0,
@@ -817,8 +918,9 @@ export class ReadingSpaceUiStore {
   private hadActiveEdgeCompanion = false
   private readonly prefetchedBlobs = new Map<string, Promise<string>>()
   private onJumpToDshSessionHandler: ((sessionId: string, turn?: number) => void) | null = null
-  private onOpenVisualChartsSidebarHandler: ((opts?: { focusChartId?: string }) => void) | null = null
+  private onOpenVisualChartsSidebarHandler: ((opts?: { focusChartId?: string; subTab?: VisualChartSubTab }) => void) | null = null
   private readonly seenVisualWidgetIds = new Map<string, Set<string>>()
+  private readonly syncedHistoryWidgetKeys = new Set<string>()
 
   getSnapshot = (): ReadingSpaceUiState => this.state
 
@@ -852,11 +954,11 @@ export class ReadingSpaceUiStore {
     }
   }
 
-  registerOpenVisualChartsSidebarHandler(fn: (opts?: { focusChartId?: string }) => void): void {
+  registerOpenVisualChartsSidebarHandler(fn: (opts?: { focusChartId?: string; subTab?: VisualChartSubTab }) => void): void {
     this.onOpenVisualChartsSidebarHandler = fn
   }
 
-  openVisualChartsSidebar = (opts?: { focusChartId?: string; subTab?: 'session' | 'saved' }): void => {
+  openVisualChartsSidebar = (opts?: { focusChartId?: string; subTab?: VisualChartSubTab }): void => {
     const seq = (this.state.chartsTarget?.seq ?? 0) + 1
     this.emit({
       chartsTarget: {
@@ -866,7 +968,93 @@ export class ReadingSpaceUiStore {
       },
     })
     if (this.onOpenVisualChartsSidebarHandler) {
-      this.onOpenVisualChartsSidebarHandler({ focusChartId: opts?.focusChartId })
+      this.onOpenVisualChartsSidebarHandler(opts)
+    }
+  }
+
+  isVisualWidgetDismissed = (rawId: string): boolean => {
+    const clean = rawId.trim()
+    if (!clean) return false
+    const stripped = clean.startsWith('vchart-') ? clean.slice('vchart-'.length) : clean
+    const list = this.state.dismissedVisualWidgetIds
+    return list.includes(clean) || list.includes(stripped) || list.includes(`vchart-${stripped}`)
+  }
+
+  isVisualWidgetStarred = (rawId: string): boolean => {
+    const clean = rawId.trim()
+    if (!clean) return false
+    const stripped = clean.startsWith('vchart-') ? clean.slice('vchart-'.length) : clean
+    const list = this.state.starredVisualWidgetIds
+    return list.includes(clean) || list.includes(stripped) || list.includes(`vchart-${stripped}`)
+  }
+
+  syncVisualChartCatalogMeta = (
+    charts: readonly VisualChartDoc[],
+    dismissedIds?: readonly string[],
+  ): void => {
+    const starredSet = new Set<string>()
+    for (const c of charts) {
+      if (c.starred !== false) {
+        starredSet.add(c.id)
+        if (c.id.startsWith('vchart-')) starredSet.add(c.id.slice('vchart-'.length))
+      }
+    }
+    const nextStarred = Array.from(starredSet)
+    const patch: Partial<ReadingSpaceUiState> = { starredVisualWidgetIds: nextStarred }
+    if (dismissedIds) {
+      this.applyDismissedIdsIntoPatch(dismissedIds, patch)
+    }
+    this.emit(patch)
+  }
+
+  private applyDismissedIdsIntoPatch(
+    ids: readonly string[],
+    patch: Partial<ReadingSpaceUiState>,
+  ): void {
+    const set = new Set(this.state.dismissedVisualWidgetIds)
+    for (const raw of ids) {
+      const clean = String(raw ?? '').trim()
+      if (!clean) continue
+      const stripped = clean.startsWith('vchart-') ? clean.slice('vchart-'.length) : clean
+      set.add(clean)
+      set.add(stripped)
+      set.add(`vchart-${stripped}`)
+    }
+    const nextDismissed = Array.from(set)
+    patch.dismissedVisualWidgetIds = nextDismissed
+    const nextMap: Record<string, SessionVisualWidgetItem[]> = {}
+    let pruned = false
+    for (const [sid, list] of Object.entries(this.state.sessionVisualWidgets)) {
+      const kept = list.filter((w) => !set.has(w.id) && !set.has(`vchart-${w.id}`))
+      if (kept.length !== list.length) pruned = true
+      nextMap[sid] = kept
+    }
+    if (pruned) patch.sessionVisualWidgets = nextMap
+  }
+
+  setDismissedVisualWidgetIds = (ids: readonly string[]): void => {
+    const patch: Partial<ReadingSpaceUiState> = {}
+    this.applyDismissedIdsIntoPatch(ids, patch)
+    this.emit(patch)
+  }
+
+  dismissVisualWidgets = async (idOrIds: string | readonly string[]): Promise<boolean> => {
+    const targets = (Array.isArray(idOrIds) ? idOrIds : [idOrIds])
+      .map((x) => String(x ?? '').trim())
+      .filter(Boolean)
+    if (targets.length === 0) return false
+    try {
+      const res =
+        targets.length === 1
+          ? await rsApi.deleteVisualChart(targets[0])
+          : await rsApi.batchDeleteVisualCharts(targets)
+      this.syncVisualChartCatalogMeta(res.visualCharts, res.dismissedVisualWidgetIds ?? targets)
+      this.bumpRefresh()
+      this.showToast('已删除图表')
+      return true
+    } catch (error) {
+      this.showToast(error instanceof Error ? error.message : '删除图表失败')
+      return false
     }
   }
 
@@ -912,13 +1100,51 @@ export class ReadingSpaceUiStore {
   ): void => {
     if (!sessionId) return
     const prevList = this.state.sessionVisualWidgets[sessionId] ?? []
-    const otherTurns = prevList.filter((item) => item.turn !== turn)
-    const nextForTurn: SessionVisualWidgetItem[] = widgets.map((w) => ({
-      ...w,
-      sessionId,
-      turn,
-    }))
+    const otherTurns = prevList.filter((item) => item.turn !== turn && !this.isVisualWidgetDismissed(item.id))
+    const nextForTurn: SessionVisualWidgetItem[] = widgets
+      .filter((w) => !this.isVisualWidgetDismissed(w.id))
+      .map((w) => ({
+        ...w,
+        sessionId,
+        turn,
+      }))
     const merged = [...otherTurns, ...nextForTurn].sort((a, b) => a.turn - b.turn || a.seq - b.seq)
+
+    // Module H1: Idempotent background backfill of session widgets into standalone history (`starred: false`)
+    if (
+      typeof window !== 'undefined' &&
+      nextForTurn.length > 0 &&
+      normalizeChatIntegration(this.state.chatIntegration).visualAutoSaveHistory !== false
+    ) {
+      const unsynced = nextForTurn.filter((item) => {
+        const key = `${sessionId}:${item.turn}:${item.id}`
+        if (this.syncedHistoryWidgetKeys.has(key)) return false
+        this.syncedHistoryWidgetKeys.add(key)
+        return true
+      })
+      if (unsynced.length > 0) {
+        void rsApi
+          .syncVisualChartHistoryBatch(
+            unsynced.map((u) => ({
+              id: u.id,
+              title: u.title,
+              summary: u.summary,
+              kind: u.kind,
+              widgetCode: u.widgetCode,
+              sessionId: u.sessionId,
+              turn: u.turn,
+              createdAt: u.createdAt,
+            })),
+          )
+          .then((res) => {
+            this.syncVisualChartCatalogMeta(res.visualCharts, res.dismissedVisualWidgetIds)
+            if (res.syncedCount > 0) this.bumpRefresh()
+          })
+          .catch(() => {
+            for (const item of unsynced) this.syncedHistoryWidgetKeys.delete(`${sessionId}:${item.turn}:${item.id}`)
+          })
+      }
+    }
 
     const sameLength = merged.length === prevList.length
     const unchanged =
@@ -1390,6 +1616,9 @@ export class ReadingSpaceUiStore {
   setDueReminderTodo = (todo: QuickNoteRecord | null): void => {
     this.emit({ dueReminderTodo: todo })
   }
+  setStatusNotice = (notice: ReadingSpaceUiState['statusNotice']): void => {
+    this.emit({ statusNotice: notice })
+  }
 
   syncRuntimeConfig = (
     tts?: Partial<TtsEngineConfig> | null,
@@ -1414,6 +1643,14 @@ export class ReadingSpaceUiStore {
       hiddenNavTabs?: SpaceId[]
       toolbarHiddenItems?: Partial<Record<ToolbarId, string[]>>
       defaultMindCardStyle?: MindCardStyle
+      archiveViewMode?: ArchiveViewMode
+      archiveCardStyle?: ArchiveCardStyle
+      archiveSortBy?: ArchiveSortBy
+      archiveSortOrder?: SortDirection
+      highlightSortBy?: HighlightSortBy
+      highlightViewMode?: ArchiveViewMode
+      highlightSortOrder?: SortDirection
+      showCardTimestamp?: boolean
       homeWidgets?: HomeWidgetLayoutItem[]
       synapseConvertBehavior?: SynapseConvertBehavior
       miniDockChatCorner?: MiniDockChatCorner
@@ -1471,6 +1708,14 @@ export class ReadingSpaceUiStore {
       ...(extras?.hiddenNavTabs ? { hiddenNavTabs: normalizeClientHiddenNavTabs(extras.hiddenNavTabs) } : {}),
       ...(extras?.toolbarHiddenItems ? { toolbarHiddenItems: extras.toolbarHiddenItems } : {}),
       ...(extras?.defaultMindCardStyle ? { defaultMindCardStyle: extras.defaultMindCardStyle } : {}),
+      ...(extras?.archiveViewMode ? { archiveViewMode: extras.archiveViewMode } : {}),
+      ...(extras?.archiveCardStyle ? { archiveCardStyle: extras.archiveCardStyle } : {}),
+      ...(extras?.archiveSortBy ? { archiveSortBy: extras.archiveSortBy } : {}),
+      ...(extras?.archiveSortOrder ? { archiveSortOrder: extras.archiveSortOrder } : {}),
+      ...(extras?.highlightSortBy ? { highlightSortBy: extras.highlightSortBy } : {}),
+      ...(extras?.highlightViewMode ? { highlightViewMode: extras.highlightViewMode } : {}),
+      ...(extras?.highlightSortOrder ? { highlightSortOrder: extras.highlightSortOrder } : {}),
+      ...(extras?.showCardTimestamp !== undefined ? { showCardTimestamp: Boolean(extras.showCardTimestamp) } : {}),
       ...(extras?.homeWidgets ? { homeWidgets: normalizeClientHomeWidgets(extras.homeWidgets) } : {}),
       ...(extras?.synapseConvertBehavior ? { synapseConvertBehavior: extras.synapseConvertBehavior } : {}),
       ...(extras?.miniDockChatCorner ? { miniDockChatCorner: extras.miniDockChatCorner } : {}),
@@ -1480,6 +1725,80 @@ export class ReadingSpaceUiStore {
       ...(extras?.uiSkin ? { uiSkin: extras.uiSkin } : {}),
       ...(extras?.heatmapPalette ? { heatmapPalette: extras.heatmapPalette } : {}),
     })
+  }
+
+  setArchiveViewMode = (mode: ArchiveViewMode, persist = true): void => {
+    const valid: ArchiveViewMode = mode === 'list' ? 'list' : 'card'
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(ARCHIVE_VIEW_MODE_STORAGE_KEY, valid)
+    } catch {
+      /* ignore */
+    }
+    if (this.state.archiveViewMode !== valid) this.emit({ archiveViewMode: valid })
+    if (persist) void rsApi.updateConfig({ archiveViewMode: valid }).catch(() => {})
+  }
+
+  setHighlightViewMode = (mode: ArchiveViewMode, persist = true): void => {
+    if (this.state.highlightViewMode !== mode) this.emit({ highlightViewMode: mode })
+    if (persist) void rsApi.updateConfig({ highlightViewMode: mode }).catch(() => this.showToast('未能保存摘录视图设置'))
+  }
+
+  setArchiveCardStyle = (style: ArchiveCardStyle, persist = true): void => {
+    const valid: ArchiveCardStyle = style === 'classic' ? 'classic' : 'gallery'
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(ARCHIVE_CARD_STYLE_STORAGE_KEY, valid)
+    } catch {
+      /* ignore */
+    }
+    if (this.state.archiveCardStyle !== valid) this.emit({ archiveCardStyle: valid })
+    if (persist) void rsApi.updateConfig({ archiveCardStyle: valid }).catch(() => {})
+  }
+
+  setArchiveSortPrefs = (sortBy: ArchiveSortBy, sortOrder: SortDirection, persist = true): void => {
+    const validOrder: SortDirection = sortOrder === 'asc' ? 'asc' : 'desc'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ARCHIVE_SORT_BY_STORAGE_KEY, sortBy)
+        localStorage.setItem(ARCHIVE_SORT_ORDER_STORAGE_KEY, validOrder)
+      }
+    } catch {
+      /* ignore */
+    }
+    if (this.state.archiveSortBy !== sortBy || this.state.archiveSortOrder !== validOrder) {
+      this.emit({ archiveSortBy: sortBy, archiveSortOrder: validOrder })
+    }
+    if (persist) {
+      void rsApi.updateConfig({ archiveSortBy: sortBy, archiveSortOrder: validOrder }).catch(() => {})
+    }
+  }
+
+  setHighlightSortPrefs = (sortBy: HighlightSortBy, sortOrder: SortDirection, persist = true): void => {
+    const validOrder: SortDirection = sortOrder === 'asc' ? 'asc' : 'desc'
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(HIGHLIGHT_SORT_BY_STORAGE_KEY, sortBy)
+        localStorage.setItem(HIGHLIGHT_SORT_ORDER_STORAGE_KEY, validOrder)
+      }
+    } catch {
+      /* ignore */
+    }
+    if (this.state.highlightSortBy !== sortBy || this.state.highlightSortOrder !== validOrder) {
+      this.emit({ highlightSortBy: sortBy, highlightSortOrder: validOrder })
+    }
+    if (persist) {
+      void rsApi.updateConfig({ highlightSortBy: sortBy, highlightSortOrder: validOrder }).catch(() => {})
+    }
+  }
+
+  setShowCardTimestamp = (show: boolean, persist = true): void => {
+    const valid = Boolean(show)
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(SHOW_CARD_TS_STORAGE_KEY, String(valid))
+    } catch {
+      /* ignore */
+    }
+    if (this.state.showCardTimestamp !== valid) this.emit({ showCardTimestamp: valid })
+    if (persist) void rsApi.updateConfig({ showCardTimestamp: valid }).catch(() => {})
   }
 
   setQuickQueryUnifiedModelLocal = (enabled: boolean): void => {
@@ -1640,7 +1959,8 @@ export class ReadingSpaceUiStore {
   }
 
   navigateToVisualCharts = (opts?: {
-    subTab?: 'session' | 'saved'
+    subTab?: VisualChartSubTab
+    openImporter?: boolean
     focusChartId?: string
     tagFilter?: string
   }): void => {
@@ -1649,6 +1969,7 @@ export class ReadingSpaceUiStore {
       activeSpace: 'charts',
       chartsTarget: {
         subTab: opts?.subTab,
+        openImporter: opts?.openImporter,
         focusChartId: opts?.focusChartId,
         tagFilter: opts?.tagFilter,
         seq,

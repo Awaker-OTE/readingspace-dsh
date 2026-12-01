@@ -8,7 +8,10 @@ import { normalizeChatIntegration } from '../../core/chat-shortcuts.ts'
 import { ChatAliasSettings, ChatIntegrationSettingsView, ChatPromptDirectorySettings } from './ChatShortcutSettings.tsx'
 import type {
   AiPromptsConfig,
+  ArchiveCardStyle,
   ArchiveItem,
+  ArchiveSortBy,
+  ArchiveViewMode,
   BackupRestoreMode,
   ButtonDisplayMode,
   DidaServerRegion,
@@ -17,6 +20,7 @@ import type {
   EpubBookSummary,
   HighlightColor,
   HighlightPaletteItem,
+  HighlightSortBy,
   IconStyle,
   MindCardStyle,
   MindMapDoc,
@@ -29,8 +33,14 @@ import type {
   RsSkinId,
   RsThemeId,
   SettingsTabId,
+  SortDirection,
   TtsCloudPresetId,
   TtsProviderKind,
+  WeReadAuthSessionInfo,
+  WeReadQrLoginState,
+  WeReadRemoteDeletePolicy,
+  WeReadSyncOptions,
+  WeReadSyncStatus,
 } from '../../core/types.ts'
 import {
   CLIENT_DEFAULT_AI_PROMPTS,
@@ -57,6 +67,7 @@ import {
   DEFAULT_HIGHLIGHT_PALETTE,
   PRESET_CUSTOM_PALETTE_SWATCHES,
   resolveSwatchDisplayColor,
+  useWeReadRetryTime,
 } from './shared-styles.ts'
 
 function serializeRouteKey(r: DshModelRoute | null | undefined): string {
@@ -1749,6 +1760,80 @@ export function SettingsSpaceView({
             }}
           >
             <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>藏书文献默认视图与卡片版式</div>
+              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                与「藏书文献」工具栏实时双向同步，支持高密度列表视图及致敬原版 Obsidian 的纵向进度柱经典卡片
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div className="rs-segmented">
+                {(
+                  [
+                    ['card', 'layoutGrid', '卡片视图'],
+                    ['list', 'toc', '列表视图'],
+                  ] as Array<[ArchiveViewMode, RsIconName, string]>
+                ).map(([vMode, ic, lb]) => {
+                  const active = (config?.archiveViewMode ?? ui.archiveViewMode) === vMode
+                  return (
+                    <button
+                      key={vMode}
+                      type="button"
+                      className="rs-segmented-item"
+                      data-active={active ? 'true' : 'false'}
+                      aria-label={lb}
+                      title={`切换藏书文献默认视图为：${lb}`}
+                      onClick={() => {
+                        uiStore.setArchiveViewMode(vMode, false)
+                        void patchConfig({ archiveViewMode: vMode }, `藏书文献视图已切换为：${lb}`)
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={12} />
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="rs-segmented">
+                {(
+                  [
+                    ['gallery', 'layout', '现代画廊卡'],
+                    ['classic', 'gauge', '经典进度柱卡'],
+                  ] as Array<[ArchiveCardStyle, RsIconName, string]>
+                ).map(([cStyle, ic, lb]) => {
+                  const active = (config?.archiveCardStyle ?? ui.archiveCardStyle) === cStyle
+                  return (
+                    <button
+                      key={cStyle}
+                      type="button"
+                      className="rs-segmented-item"
+                      data-active={active ? 'true' : 'false'}
+                      aria-label={lb}
+                      title={`切换卡片视图版式为：${lb}`}
+                      onClick={() => {
+                        uiStore.setArchiveCardStyle(cStyle, false)
+                        void patchConfig({ archiveCardStyle: cStyle }, `藏书卡片版式已切换为：${lb}`)
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={12} />
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              paddingTop: 12,
+              borderTop: '1px solid var(--rs-border)',
+            }}
+          >
+            <div>
               <div style={{ fontSize: 13, fontWeight: 600 }}>导航栏与各处工具栏显隐恢复</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
                 各处工具栏末端均带有独立「显示/隐藏按钮」图标，顶部 Tab 支持直接拖动调序；也可在此一键恢复默认布局
@@ -2105,6 +2190,201 @@ export function SettingsSpaceView({
                   </button>
                 )
               })}
+            </div>
+          </div>
+
+          {/* Archive & Highlight Default Sort Preferences + Card Timestamp Switch (Batch 2 Module F) */}
+          <div
+            data-rs-settings-section="sort-and-timestamp"
+            style={{
+              paddingTop: 14,
+              borderTop: '1px solid var(--rs-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>藏书文献与摘录卡片默认排序及时间显示</div>
+              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
+                在各空间工具栏修改排序时会自动同步保存至此；在「摘录卡片」选中单本书籍时将智能切换为按「原书章节位置（升序）」排列，切回全库后恢复下方默认排序
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 10 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  background: 'var(--rs-surface-subtle)',
+                  border: '1px solid var(--rs-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600 }}>藏书文献默认排序</span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <select
+                    className="rs-input"
+                    aria-label="藏书文献默认排序维度"
+                    value={config?.archiveSortBy ?? ui.archiveSortBy}
+                    onChange={(e) => {
+                      const nextBy = e.target.value as ArchiveSortBy
+                      const curOrder: SortDirection = config?.archiveSortOrder ?? ui.archiveSortOrder
+                      uiStore.setArchiveSortPrefs(nextBy, curOrder, false)
+                      void patchConfig({ archiveSortBy: nextBy }, '已更新藏书文献默认排序')
+                    }}
+                    style={{ flex: 1, minWidth: 0, fontSize: 12 }}
+                  >
+                    <option value="lastRead">最近阅读（保鲜度）</option>
+                    <option value="createdAt">新入库时间</option>
+                    <option value="progress">阅读进度</option>
+                    <option value="noteCount">笔记与卡片数</option>
+                    <option value="readingTime">累计阅读时长</option>
+                    <option value="title">书名排序</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    aria-label="切换藏书文献默认升序或降序"
+                    title="切换默认正逆序"
+                    onClick={() => {
+                      const curBy: ArchiveSortBy = config?.archiveSortBy ?? ui.archiveSortBy
+                      const curOrder: SortDirection = config?.archiveSortOrder ?? ui.archiveSortOrder
+                      const nextOrder: SortDirection = curOrder === 'asc' ? 'desc' : 'asc'
+                      uiStore.setArchiveSortPrefs(curBy, nextOrder, false)
+                      void patchConfig(
+                        { archiveSortOrder: nextOrder },
+                        `藏书默认排序方向已设为：${nextOrder === 'asc' ? '升序' : '降序'}`,
+                      )
+                    }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon={(config?.archiveSortOrder ?? ui.archiveSortOrder) === 'asc' ? 'arrowUp' : 'arrowDown'}
+                      label={(config?.archiveSortOrder ?? ui.archiveSortOrder) === 'asc' ? '升序' : '降序'}
+                      size={11.5}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 'var(--rs-radius-ctrl)',
+                  background: 'var(--rs-surface-subtle)',
+                  border: '1px solid var(--rs-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <label>摘录视图{' '}
+                  <select className="rs-input" aria-label="摘录视图" value={ui.highlightViewMode}
+                    onChange={(event) => uiStore.setHighlightViewMode(event.target.value === 'list' ? 'list' : 'card')}>
+                    <option value="card">卡片</option>
+                    <option value="list">列表</option>
+                  </select>
+                </label>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>摘录卡片全库默认排序</span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <select
+                    className="rs-input"
+                    aria-label="摘录卡片全库默认排序维度"
+                    value={config?.highlightSortBy ?? ui.highlightSortBy}
+                    onChange={(e) => {
+                      const nextBy = e.target.value as HighlightSortBy
+                      const curOrder: SortDirection = config?.highlightSortOrder ?? ui.highlightSortOrder
+                      uiStore.setHighlightSortPrefs(nextBy, curOrder, false)
+                      void patchConfig({ highlightSortBy: nextBy }, '已更新摘录卡片全库默认排序')
+                    }}
+                    style={{ flex: 1, minWidth: 0, fontSize: 12 }}
+                  >
+                    <option value="updated">最近更新</option>
+                    <option value="created">划线与涂鸦时间</option>
+                    <option value="bookOrder">原书章节位置</option>
+                    <option value="commentCount">批注数量</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    aria-label="切换摘录卡片默认升序或降序"
+                    title="切换默认正逆序"
+                    onClick={() => {
+                      const curBy: HighlightSortBy = config?.highlightSortBy ?? ui.highlightSortBy
+                      const curOrder: SortDirection = config?.highlightSortOrder ?? ui.highlightSortOrder
+                      const nextOrder: SortDirection = curOrder === 'asc' ? 'desc' : 'asc'
+                      uiStore.setHighlightSortPrefs(curBy, nextOrder, false)
+                      void patchConfig(
+                        { highlightSortOrder: nextOrder },
+                        `摘录默认排序方向已设为：${nextOrder === 'asc' ? '升序' : '降序'}`,
+                      )
+                    }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon={(config?.highlightSortOrder ?? ui.highlightSortOrder) === 'asc' ? 'arrowUp' : 'arrowDown'}
+                      label={(config?.highlightSortOrder ?? ui.highlightSortOrder) === 'asc' ? '升序' : '降序'}
+                      size={11.5}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
+                padding: '9px 12px',
+                borderRadius: 'var(--rs-radius-ctrl)',
+                background: 'var(--rs-surface-subtle)',
+                border: '1px solid var(--rs-border)',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>显示卡片时间戳（默认关闭）</div>
+                <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                  开启后在藏书卡与摘录卡片角落展示柔和时间戳（微信读书卡片优先展示远端划线/涂鸦时间）
+                </div>
+              </div>
+              <div className="rs-segmented">
+                {(
+                  [
+                    [false, 'eyeOff', '隐藏时间（清爽）'],
+                    [true, 'clock', '显示时间'],
+                  ] as const
+                ).map(([showTs, ic, lb]) => {
+                  const curShow = Boolean(config?.showCardTimestamp ?? ui.showCardTimestamp)
+                  const active = curShow === showTs
+                  return (
+                    <button
+                      key={String(showTs)}
+                      type="button"
+                      className="rs-segmented-item"
+                      data-active={active ? 'true' : 'false'}
+                      aria-label={lb}
+                      title={lb}
+                      onClick={() => {
+                        uiStore.setShowCardTimestamp(showTs, false)
+                        void patchConfig(
+                          { showCardTimestamp: showTs },
+                          showTs ? '已开启卡片时间戳显示' : '已隐藏卡片时间戳',
+                        )
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={12} />
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           </div>
         </section>
@@ -3287,11 +3567,19 @@ export function SettingsSpaceView({
       {activeTab === 'connectors' && (
         <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 15 }}>可选外部生态连接器（默认全部关闭）</div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>可选外部生态连接器与账号会话管理</div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-              按需连接你的滴答清单 / TickTick、Obsidian 知识库或浏览器剪藏插件；未开启时保持 100% 独立零外部依赖
+              按需管理微信读书在线同步、滴答清单 / TickTick、Obsidian 知识库或浏览器剪藏插件；未开启时保持 100% 本地独立零外部依赖
             </div>
           </div>
+
+          {/* Connector 0: WeRead Online Account, Cookie Lifecycle & Sync Policy */}
+          <WeReadConnectorSettingsCard
+            uiStore={uiStore}
+            isStandalone={isStandalone}
+            focused={focusedSection === 'weread'}
+            onReloadOverview={onReloadOverview}
+          />
 
           {/* Connector A: Dida365 / TickTick Full-Lifecycle Two-Way Sync */}
           <div
@@ -3858,6 +4146,599 @@ export function SettingsSpaceView({
 
       {/* ── Tab 7: 关于与联系 (`about`) ── */}
       {activeTab === 'about' && <AboutAndContactSection uiStore={uiStore} />}
+    </div>
+  )
+}
+
+function WeReadConnectorSettingsCard({
+  uiStore,
+  isStandalone,
+  focused,
+  onReloadOverview,
+}: {
+  uiStore: SpaceCommonProps['uiStore']
+  isStandalone: boolean
+  focused: boolean
+  onReloadOverview: () => Promise<void>
+}) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [session, setSession] = useState<WeReadAuthSessionInfo | null>(null)
+  const [syncStatus, setSyncStatus] = useState<WeReadSyncStatus | null>(null)
+  const retryTime = useWeReadRetryTime(syncStatus?.retryAfterAt)
+  const [loadingStatus, setLoadingStatus] = useState(true)
+  const [checkingConn, setCheckingConn] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
+  const [qrState, setQrState] = useState<WeReadQrLoginState | null>(null)
+  const [loadingQr, setLoadingQr] = useState(false)
+  const [cookieOpen, setCookieOpen] = useState(false)
+  const [cookieDraft, setCookieDraft] = useState('')
+  const [savingCookie, setSavingCookie] = useState(false)
+  const [confirmLogout, setConfirmLogout] = useState(false)
+  const [resolvingDeletes, setResolvingDeletes] = useState(false)
+
+  const refreshState = useCallback(async () => {
+    try {
+      const res = await rsApi.wereadSessionStatus()
+      setSession(res.session)
+      setSyncStatus(res.sync)
+    } catch {
+      // Ignore transient load error
+    } finally {
+      setLoadingStatus(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshState()
+  }, [refreshState, ui.refreshTick])
+
+  useEffect(() => {
+    if (!qrOpen || !qrState?.uid) return
+    if (qrState.status !== 'waiting' && qrState.status !== 'scanned') return
+    let cancelled = false
+    let inFlight = false
+    const timer = setInterval(async () => {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        const res = await rsApi.wereadPollQrLogin(qrState.uid)
+        if (cancelled) return
+        setQrState(res.qrState)
+        if (res.qrState.status === 'confirmed' && res.qrState.session?.loggedIn) {
+          setSession(res.qrState.session)
+          setQrOpen(false)
+          setQrState(null)
+          uiStore.showToast('微信读书扫码绑定成功')
+          await refreshState()
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setQrState(null)
+          uiStore.showToast(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        inFlight = false
+      }
+    }, 2400)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [qrOpen, qrState?.uid, qrState?.status, refreshState, uiStore])
+
+  const handleStartQr = async () => {
+    setQrOpen(true)
+    setCookieOpen(false)
+    setLoadingQr(true)
+    try {
+      const res = await rsApi.wereadStartQrLogin()
+      setQrState(res.qrState)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+      setCookieOpen(true)
+    } finally {
+      setLoadingQr(false)
+    }
+  }
+
+  const handleSaveCookie = async () => {
+    if (!cookieDraft.trim()) return
+    setSavingCookie(true)
+    try {
+      const res = await rsApi.wereadSaveCookie(cookieDraft.trim())
+      setSession(res.session)
+      setCookieDraft('')
+      setCookieOpen(false)
+      setQrOpen(false)
+      setQrState(null)
+      await refreshState()
+      uiStore.showToast('微信读书登录 Cookie 已保存并生效')
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCookie(false)
+    }
+  }
+
+  const handleVerifySession = async () => {
+    if (retryTime) return
+    setCheckingConn(true)
+    try {
+      const res = await rsApi.wereadVerifySession(Boolean(syncStatus?.pauseReason))
+      setSession(res.session)
+      setSyncStatus(res.sync)
+      uiStore.showToast('微信读书连接验证通过，会话已单飞续期就绪')
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+      await refreshState()
+    } finally {
+      setCheckingConn(false)
+    }
+  }
+
+  const handleConfirmLogout = async () => {
+    try {
+      const res = await rsApi.wereadLogout()
+      setSession(res.session)
+      setSyncStatus(res.sync)
+      setConfirmLogout(false)
+      setQrOpen(false)
+      setQrState(null)
+      uiStore.showToast('已退出微信读书账号并彻底清除本地 Cookie（本地已入库书籍与卡片完整保留）')
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handlePatchSyncOptions = async (patch: Partial<WeReadSyncOptions>, toast?: string) => {
+    try {
+      const res = await rsApi.wereadUpdateSettings(patch)
+      setSyncStatus(res.sync)
+      if (patch.includeDailyReading !== undefined) uiStore.bumpRefresh()
+      if (toast) uiStore.showToast(toast)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleResolveDeletes = async (action: 'delete' | 'tag') => {
+    setResolvingDeletes(true)
+    try {
+      const res = await rsApi.wereadResolveRemoteDeletes(action)
+      setSyncStatus(res.sync)
+      await onReloadOverview()
+      uiStore.showToast(
+        action === 'delete'
+          ? `已同步清理 ${res.removedCount} 条远端已删卡片${res.taggedCount ? `（另保护保留 ${res.taggedCount} 条标 #远端已删）` : ''}`
+          : `已保留 ${res.taggedCount} 条卡片并打上 #远端已删 标签`,
+      )
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setResolvingDeletes(false)
+    }
+  }
+
+  const pendingDeletes = syncStatus?.pendingRemoteDeletes ?? []
+  const pendingCount = pendingDeletes.reduce((s, g) => s + g.highlightIds.length, 0)
+  const loggedIn = Boolean(session?.loggedIn)
+  const dotTone = !loggedIn ? 'muted' : syncStatus?.pauseReason ? 'warn' : 'online'
+
+  return (
+    <div
+      data-rs-settings-section="weread"
+      className="rs-connector-card"
+      style={{
+        padding: 13,
+        borderRadius: 'var(--rs-radius-ctrl)',
+        border: focused ? '2px solid var(--rs-accent)' : '1px solid var(--rs-border)',
+        boxShadow: focused ? '0 0 0 4px var(--rs-accent-soft)' : undefined,
+        background: 'var(--rs-surface-subtle)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 11,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
+            <SpaceIcon uiStore={uiStore} name="weread" size={15} />
+            <span>连接微信读书（账号免扫码续期 · 同步策略 · 防风控软护栏）</span>
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 3, lineHeight: 1.5 }}>
+            同步划线、想法与涂鸦书页。账号登录凭据保存在本机 DSH 独立库。
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          <span className="rs-status-dot" data-tone={dotTone} />
+          <span style={{ fontSize: 12, fontWeight: 600, color: loggedIn ? 'var(--rs-ink-1)' : 'var(--rs-ink-3)' }}>
+            {loadingStatus
+              ? '读取状态…'
+              : !loggedIn
+                ? '未绑定账号'
+                : syncStatus?.pauseReason
+                  ? `${session?.userName || '已绑定'}（已暂停）`
+                  : `${session?.userName || '已绑定'}${session?.vid ? ` · VID ${session.vid}` : ''}`}
+          </span>
+        </div>
+      </div>
+
+      {!isStandalone ? (
+        <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>
+          当前处于外部 Obsidian 库只读挂载模式；请先切回 DSH 独立空间后再管理微信读书账号与同步。
+        </div>
+      ) : (
+        <>
+          {/* Account Action Bar */}
+          <div
+            style={{
+              padding: '9px 11px',
+              borderRadius: 'var(--rs-radius-ctrl)',
+              background: 'var(--rs-surface)',
+              border: '1px solid var(--rs-border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
+              {loggedIn ? (
+                <>
+                  <span>
+                    会话更新时间：{session?.updatedAt ? new Date(session.updatedAt).toLocaleString('zh-CN') : '刚刚'}
+                    {syncStatus?.lastSyncedAt ? ` · 最近入库 ${new Date(syncStatus.lastSyncedAt).toLocaleString('zh-CN')}` : ''}
+                  </span>
+                  <span style={{ color: 'var(--rs-ink-3)' }}>
+                    近 10 分钟手动同步 {syncStatus?.recentManualCount10m ?? 0} 次。批量同步按书目间隔请求。
+                  </span>
+                </>
+              ) : (
+                <span>尚未保存微信读书登录会话，可直接在下方扫码绑定或粘贴浏览器 Cookie 登录</span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {loggedIn && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-secondary"
+                  disabled={checkingConn || Boolean(retryTime)}
+                  aria-label="检测并续期微信读书连接"
+                  title="主动校验微信读书连接并刷新会话 Cookie"
+                  onClick={() => void handleVerifySession()}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="check"
+                    label={checkingConn ? '检测中…' : syncStatus?.pauseReason ? '立即尝试恢复同步' : '检测并续期连接'}
+                    size={11.5}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                className={loggedIn ? 'rs-btn rs-btn-pill' : 'rs-btn rs-btn-primary'}
+                disabled={loadingQr}
+                aria-label={loggedIn ? '扫码换绑账号' : '扫码绑定账号'}
+                title={loggedIn ? '使用手机微信重新扫码或更换微信读书账号' : '获取微信读书扫码登录二维码'}
+                onClick={() => {
+                  if (qrOpen) {
+                    setQrOpen(false)
+                  } else {
+                    void handleStartQr()
+                  }
+                }}
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="qrcode"
+                  label={qrOpen ? '收起二维码' : loggedIn ? '扫码换绑' : '扫码绑定账号'}
+                  size={11.5}
+                />
+              </button>
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                aria-label="Cookie 粘贴授权"
+                title="手动粘贴浏览器 weread.qq.com 登录 Cookie"
+                onClick={() => {
+                  setCookieOpen((v) => !v)
+                  setQrOpen(false)
+                }}
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="link"
+                  label={cookieOpen ? '收起 Cookie' : 'Cookie 粘贴'}
+                  size={11.5}
+                />
+              </button>
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                aria-label="打开微信读书书架同步面板"
+                title="跳转至藏书文献打开微信读书书架同步面板"
+                onClick={() => uiStore.openArchiveImportModal('weread', { tab: 'qr' })}
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="arrowUpRight"
+                  label="打开书架同步面板"
+                  size={11.5}
+                />
+              </button>
+              {loggedIn && !confirmLogout && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-danger-outline"
+                  aria-label="退出账号并清除本地 Cookie"
+                  title="退出当前账号并彻底删除本地保存的微信读书 Cookie"
+                  onClick={() => setConfirmLogout(true)}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="logOut"
+                    label="退出并清除 Cookie"
+                    size={11.5}
+                  />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {syncStatus?.pauseReason && (
+            <div role="status" style={{ fontSize: 12, color: 'var(--rs-danger)', lineHeight: 1.5 }}>
+              {syncStatus.pauseReason}{retryTime && ` 可在本地时间 ${retryTime} 后重新检测。`}
+            </div>
+          )}
+
+          {confirmLogout && (
+            <div
+              style={{
+                padding: '9px 11px',
+                borderRadius: 'var(--rs-radius-ctrl)',
+                background: 'var(--rs-danger-soft)',
+                border: '1px solid var(--rs-danger-border)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <span>确认退出并彻底删除本地微信读书 Cookie？已同步入库的书籍、摘录卡片与涂鸦图片将完整保留。</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-danger-solid"
+                  aria-label="确认退出并清除 Cookie"
+                  title="确认清除本地微信读书 Cookie"
+                  onClick={() => void handleConfirmLogout()}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认退出并清除" size={11.5} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-secondary"
+                  aria-label="取消退出"
+                  title="取消"
+                  onClick={() => setConfirmLogout(false)}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {qrOpen && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 14,
+                flexWrap: 'wrap',
+                padding: '10px 12px',
+                borderRadius: 'var(--rs-radius-ctrl)',
+                background: 'var(--rs-surface)',
+                border: '1px solid var(--rs-border)',
+              }}
+            >
+              {qrState?.qrSvgDataUrl ? (
+                <img
+                  src={qrState.qrSvgDataUrl}
+                  alt="微信读书登录二维码"
+                  style={{ width: 124, height: 124, borderRadius: 8, border: '1px solid var(--rs-border)', background: '#fff' }}
+                />
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>正在生成登录二维码…</div>
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 200 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>使用手机微信扫码授权登录微信读书</div>
+                <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
+                  {qrState?.message || '扫码并在手机点击确认后，将自动保存长效续期凭据。'}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-secondary"
+                    disabled={loadingQr}
+                    aria-label="刷新二维码"
+                    title="刷新二维码"
+                    onClick={() => void handleStartQr()}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="刷新二维码" size={11.5} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label="取消扫码"
+                    title="收起二维码"
+                    onClick={() => setQrOpen(false)}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {cookieOpen && (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="password"
+                className="rs-input"
+                value={cookieDraft}
+                onChange={(e) => setCookieDraft(e.target.value)}
+                placeholder="粘贴浏览器已登录 weread.qq.com 的 Cookie（含 wr_vid=...; wr_skey=...）"
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              <button
+                type="button"
+                className="rs-btn rs-btn-primary"
+                disabled={!cookieDraft.trim() || savingCookie}
+                aria-label="验证并保存微信读书 Cookie"
+                title="验证并保存微信读书登录 Cookie"
+                onClick={() => void handleSaveCookie()}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="验证并保存" size={12} />
+              </button>
+            </div>
+          )}
+
+          {pendingCount > 0 && (
+            <div
+              style={{
+                padding: '9px 11px',
+                borderRadius: 'var(--rs-radius-ctrl)',
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.36)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <span>当前有 {pendingCount} 条微信读书远端已删除笔记等待确认处理：</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-danger-outline"
+                  disabled={resolvingDeletes}
+                  aria-label={`同步从本地删除 (${pendingCount})`}
+                  title="同步从本地删除（自动保护含本地加工卡片）"
+                  onClick={() => void handleResolveDeletes('delete')}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={`同步删除 (${pendingCount})`} size={11.5} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-primary"
+                  disabled={resolvingDeletes}
+                  aria-label="保留并标 #远端已删"
+                  title="保留本地卡片并打 #远端已删 标签"
+                  onClick={() => void handleResolveDeletes('tag')}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="保留并标 #远端已删" size={11.5} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Unified Sync Policy & Schedule Controls */}
+          <div
+            style={{
+              padding: '9px 11px',
+              borderRadius: 'var(--rs-radius-ctrl)',
+              background: 'var(--rs-surface)',
+              border: '1px solid var(--rs-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)' }}>同步策略与远端删除默认规则（与书架导入面板实时互通）</div>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>定时自动同步：</span>
+                <select
+                  className="rs-input"
+                  value={syncStatus?.schedule ?? 'off'}
+                  disabled={!syncStatus}
+                  onChange={(e) =>
+                    void handlePatchSyncOptions(
+                      { schedule: e.target.value as WeReadSyncOptions['schedule'] },
+                      '已更新微信读书定时同步周期',
+                    )
+                  }
+                >
+                  <option value="off">关闭</option>
+                  <option value="startup">启动时同步一次</option>
+                  <option value="6h">每 6 小时</option>
+                  <option value="12h">每 12 小时</option>
+                  <option value="daily">每天一次</option>
+                </select>
+              </label>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>远端删除默认策略：</span>
+                <select
+                  className="rs-input"
+                  value={syncStatus?.remoteDeletePolicy ?? 'ask'}
+                  disabled={!syncStatus}
+                  onChange={(e) =>
+                    void handlePatchSyncOptions(
+                      { remoteDeletePolicy: e.target.value as WeReadRemoteDeletePolicy },
+                      '已更新微信读书远端删除默认策略',
+                    )
+                  }
+                >
+                  <option value="ask">每次询问确认（默认）</option>
+                  <option value="tag">保留卡片并标 #远端已删</option>
+                  <option value="delete">自动同步删除（保护含本地加工卡片）</option>
+                </select>
+              </label>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={Boolean(syncStatus?.includeShelf)}
+                disabled={!syncStatus}
+                onChange={(e) =>
+                  void handlePatchSyncOptions({ includeShelf: e.target.checked }, '已更新微信读书书架包含范围')
+                }
+                style={{ accentColor: 'var(--rs-accent)' }}
+              />
+              <span>包含微信读书书架中暂无划线的在读/待读书籍</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={Boolean(syncStatus?.includeDailyReading)}
+                disabled={!syncStatus}
+                onChange={(e) =>
+                  void handlePatchSyncOptions({ includeDailyReading: e.target.checked }, '已更新按日阅读时长计入设置')
+                }
+                style={{ accentColor: 'var(--rs-accent)' }}
+              />
+              <span>将微信读书按日阅读时长计入概览热力图与每日阅读目标</span>
+            </label>
+          </div>
+        </>
+      )}
     </div>
   )
 }

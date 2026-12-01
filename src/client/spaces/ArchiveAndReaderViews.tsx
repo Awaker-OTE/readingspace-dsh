@@ -1,28 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type {
   AnnotationStyle,
+  ArchiveCardStyle,
   ArchiveItem,
   ArchiveItemType,
+  ArchiveNoteMetrics,
+  ArchiveSortBy,
+  ArchiveViewMode,
   EpubBookSummary,
   HighlightColor,
   LookupMarkRecord,
   MindMapDoc,
   OptimizedHighlight,
   ReadingStatus,
+  SortDirection,
   VocabMasteryLevel,
   WeReadAuthSessionInfo,
   WeReadImportPreview,
   WeReadQrLoginState,
+  WeReadRateGuardWarning,
   WeReadRemoteBookItem,
   WeReadRemoteBookPreview,
+  WeReadRemoteDeletePolicy,
   WeReadSyncJobStatus,
   WeReadSyncMode,
   WeReadSyncOptions,
   WeReadSyncStatus,
 } from '../../core/types.ts'
+import { compareHighlightBookOrder } from '../../core/book-order.ts'
 import { rsApi, streamReadingSpaceQuery } from '../api.ts'
 import { downloadBookNotes, importLocalArchive, parseArchiveTags } from '../document-transfer.ts'
-import { RsBtnLabel, RsIcon, SpaceIcon } from '../icons.tsx'
+import { RsBtnLabel, RsIcon, SpaceIcon, type RsIconName } from '../icons.tsx'
 import { MindMapGalleryGrid } from '../mind/MindMapGalleryGrid.tsx'
 import { EpubReaderEngine } from '../reader/EpubReaderEngine.tsx'
 import { MarkdownReaderEngine } from '../reader/MarkdownReaderEngine.tsx'
@@ -40,12 +48,19 @@ import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.ts
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import { TagDisclosure, TagFilterSection } from './TagSections.tsx'
 import {
+  HighlightImageLightbox,
+  isWeReadDoodleHighlight,
+  resolveHighlightImageSrc,
+  type HighlightImagePreviewData,
+} from './HighlightImageLightbox.tsx'
+import {
   annotationQuoteStyle,
   DEFAULT_HIGHLIGHT_PALETTE,
   primaryModifierLabel,
   resolveColorToken,
   resolveStyleLabel,
   resolveSwatchDisplayColor,
+  useWeReadRetryTime,
 } from './shared-styles.ts'
 
 function formatItemBadge(itemType: ArchiveItemType, sourceUrl?: string): string {
@@ -100,12 +115,20 @@ function WeReadOnlineSyncPanel({
   const [previewingBookId, setPreviewingBookId] = useState<string | null>(null)
   const [bookPreview, setBookPreview] = useState<WeReadRemoteBookPreview | null>(null)
   const [syncStatus, setSyncStatus] = useState<WeReadSyncStatus | null>(null)
+  const retryTime = useWeReadRetryTime(syncStatus?.retryAfterAt)
   const [onlyUpdates, setOnlyUpdates] = useState(false)
   const [bookKind, setBookKind] = useState<'all' | 'book' | 'article'>('all')
   const [launching, setLaunching] = useState(false)
   const [jobStatus, setJobStatus] = useState<WeReadSyncJobStatus | null>(null)
   const [syncConnectionMessage, setSyncConnectionMessage] = useState('')
-  const [confirmFullSync, setConfirmFullSync] = useState(false)
+  const [restoreDismissed, setRestoreDismissed] = useState(false)
+  const [pendingGuardConfirm, setPendingGuardConfirm] = useState<{
+    mode: WeReadSyncMode
+    bookIds?: string[]
+    warning: WeReadRateGuardWarning
+  } | null>(null)
+  const [resolvingDeletes, setResolvingDeletes] = useState(false)
+  const [rebindQrOpen, setRebindQrOpen] = useState(false)
   const activeJobId = useRef<string | null>(null)
   const bookshelfLoaded = useRef(false)
   const onImportedRef = useRef(onImported)
@@ -113,7 +136,7 @@ function WeReadOnlineSyncPanel({
 
   const job = jobStatus?.job
   const syncing = launching || Boolean(jobStatus?.busy)
-  const canStartSync = Boolean(jobStatus) && !syncConnectionMessage && !loadingBooks && !syncing
+  const canStartSync = Boolean(jobStatus) && !syncConnectionMessage && !loadingBooks && !syncing && !syncStatus?.pauseReason
   const reportSyncConnectionError = useCallback((error: unknown) => {
     const outdated = error instanceof Error && /Unknown ReadingSpace API method: "weread\.(syncJob|startSync)"/.test(error.message)
     setSyncConnectionMessage(outdated
@@ -125,23 +148,23 @@ function WeReadOnlineSyncPanel({
   const [cookieInput, setCookieInput] = useState('')
 
   const updateLocalSyncStatus = useCallback(async () => {
-    const { session, sync } = await rsApi.wereadSessionStatus()
+    const { session: nextSession, sync } = await rsApi.wereadSessionStatus()
     setSyncStatus(sync)
-    return { session, sync }
+    setSession(nextSession)
+    return { session: nextSession, sync }
   }, [])
 
-  const loadBookshelf = useCallback(async () => {
+  const loadBookshelf = useCallback(async (forceRefresh = false) => {
     setLoadingBooks(true)
     try {
-      const res = await rsApi.wereadListNotebooks()
+      const res = await rsApi.wereadListNotebooks({ forceRefresh })
       setBooks(res.books)
       bookshelfLoaded.current = true
       setSelectedBookIds((selected) => selected.filter((id) => res.books.some((book) => book.bookId === id)))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       uiStore.showToast(msg)
-      const state = await updateLocalSyncStatus().catch(() => null)
-      if (state?.sync.pauseReason || /过期|失效|尚未登录/.test(msg)) setSession({ loggedIn: false })
+      await updateLocalSyncStatus().catch(() => null)
     } finally {
       setLoadingBooks(false)
     }
@@ -152,18 +175,23 @@ function WeReadOnlineSyncPanel({
     const watch = new AbortController()
     let checkingJob = false
     let wasBusy = false
+    let observedIdle = false
+    let lastTerminalId: string | undefined
 
     const commitJob = async (status: WeReadSyncJobStatus) => {
       if (watch.signal.aborted) return
       setJobStatus(status)
       setSyncConnectionMessage('')
       const current = status.job
-      if (current?.state === 'running') activeJobId.current = current.id
+      if (current?.state === 'running' || current?.state === 'stopping') activeJobId.current = current.id
       if (status.busy) {
         wasBusy = true
         return
       }
-      const reachedTerminal = current && current.state !== 'running' && activeJobId.current === current.id
+      const terminal = current && current.state !== 'running' && current.state !== 'stopping'
+      const reachedTerminal = terminal && (activeJobId.current === current.id || (observedIdle && lastTerminalId !== current.id))
+      observedIdle = true
+      lastTerminalId = terminal ? current.id : undefined
       if (reachedTerminal) {
         activeJobId.current = null
         const updated = new Map(current.updatedBooks.map((book) => [book.bookId, book]))
@@ -178,10 +206,9 @@ function WeReadOnlineSyncPanel({
       }
       if (wasBusy || reachedTerminal) {
         wasBusy = false
-        const { session, sync } = await updateLocalSyncStatus()
+        const { session: nextSession, sync } = await updateLocalSyncStatus()
         if (watch.signal.aborted) return
-        if (sync.pauseReason) setSession({ loggedIn: false })
-        else if (session.loggedIn && !bookshelfLoaded.current) await loadBookshelf()
+        if (nextSession.loggedIn && !sync.pauseReason && !bookshelfLoaded.current) await loadBookshelf(false)
       }
     }
 
@@ -191,9 +218,8 @@ function WeReadOnlineSyncPanel({
       return null
     })]).then(async ([account, status]) => {
       if (watch.signal.aborted) return
-      setSession(account.sync.pauseReason ? { loggedIn: false } : account.session)
       if (status) await commitJob(status)
-      if (account.session.loggedIn && !account.sync.pauseReason && !status?.busy) await loadBookshelf()
+      if (account.session.loggedIn && !account.sync.pauseReason && !status?.busy) await loadBookshelf(false)
     }).catch((error: Error) => {
       if (!watch.signal.aborted) uiStore.showToast(error.message)
     })
@@ -238,9 +264,10 @@ function WeReadOnlineSyncPanel({
         if (res.qrState.status === 'confirmed' && res.qrState.session?.loggedIn) {
           setSession(res.qrState.session)
           setQrState(null)
+          setRebindQrOpen(false)
           uiStore.showToast('微信读书扫码登录成功！正在加载您的云端书架')
           void updateLocalSyncStatus().catch(() => {})
-          void loadBookshelf()
+          void loadBookshelf(true)
         }
       } catch (error) {
         if (!cancelled) {
@@ -278,23 +305,26 @@ function WeReadOnlineSyncPanel({
       setCookieInput('')
       setCookieFallbackOpen(false)
       setQrState(null)
+      setRebindQrOpen(false)
       await updateLocalSyncStatus()
       uiStore.showToast('微信读书授权已保存')
-      void loadBookshelf()
+      void loadBookshelf(true)
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     }
   }
 
-  const handleRecheckAuthorization = async () => {
+  const handleRecheckAuthorization = async (forceResume = false) => {
+    if (retryTime) return
     setCheckingAuthorization(true)
     try {
-      const { session, sync } = await rsApi.wereadRecheckAuthorization()
+      const { session: nextSession, sync } = await rsApi.wereadVerifySession(forceResume)
       setSyncStatus(sync)
-      setSession(session)
-      await loadBookshelf()
+      setSession(nextSession)
+      uiStore.showToast('微信读书连接已验证并续期就绪')
+      await loadBookshelf(true)
     } catch (error) {
-      uiStore.showToast(error instanceof Error ? error.message : '检查现有登录失败')
+      uiStore.showToast(error instanceof Error ? error.message : '检测现有登录失败')
       await updateLocalSyncStatus().catch(() => {})
     } finally {
       setCheckingAuthorization(false)
@@ -302,29 +332,77 @@ function WeReadOnlineSyncPanel({
   }
 
   const handleLogout = async () => {
-    await rsApi.wereadLogout()
-    setSession({ loggedIn: false })
+    const res = await rsApi.wereadLogout()
+    setSession(res.session)
+    setSyncStatus(res.sync)
     setBooks([])
     setSelectedBookIds([])
     setBookPreview(null)
+    setPendingGuardConfirm(null)
     bookshelfLoaded.current = false
-    uiStore.showToast('已退出微信读书登录并清除本地会话凭据')
+    uiStore.showToast('已退出微信读书登录并清除本地会话凭据（已同步书籍与卡片完整保留）')
   }
 
-  const startSync = async (mode: WeReadSyncMode, bookIds?: string[]) => {
-    if (!canStartSync || syncStatus?.pauseReason) return
-    setConfirmFullSync(false)
+  const handleResolvePendingDeletes = async (action: 'delete' | 'tag' | 'dismiss') => {
+    setResolvingDeletes(true)
+    try {
+      const res = await rsApi.wereadResolveRemoteDeletes(action)
+      setSyncStatus(res.sync)
+      if (action === 'delete') {
+        uiStore.showToast(
+          res.taggedCount > 0
+            ? `已同步删除 ${res.removedCount} 条卡片，另 ${res.taggedCount} 条含本地加工的卡片已保留并标 #远端已删`
+            : `已从本地同步删除 ${res.removedCount} 条远端已删卡片`,
+        )
+        await onImportedRef.current()
+      } else if (action === 'tag') {
+        uiStore.showToast(`已保留 ${res.taggedCount} 条卡片并打上 #远端已删 标签`)
+        await onImportedRef.current()
+      }
+    } catch (error) {
+      uiStore.showToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setResolvingDeletes(false)
+    }
+  }
+
+  const startSync = async (
+    mode: WeReadSyncMode,
+    bookIds?: string[],
+    opts?: { forceBypassGuard?: boolean; restoreDismissed?: boolean; preview?: boolean; resumeJobId?: string },
+  ) => {
+    if (!canStartSync) return
+    const effectiveRestore = opts?.restoreDismissed ?? (mode === 'full' ? restoreDismissed : false)
+    const targetBookCount = bookIds?.length ?? (books.length || undefined)
     setLaunching(true)
     try {
-      const { job: started } = await rsApi.wereadStartSync(mode, tags, bookIds)
-      activeJobId.current = started.id
-      setJobStatus({ busy: true, job: started })
-      setSyncConnectionMessage('')
+      const res = await rsApi.wereadStartSync(mode, tags, bookIds, {
+        restoreDismissed: effectiveRestore,
+        checkRateGuard: true,
+        forceBypassGuard: Boolean(opts?.forceBypassGuard),
+        targetBookCount, preview: opts?.preview, resumeJobId: opts?.resumeJobId,
+      })
+      if (res.guardWarning && (opts?.preview || res.guardWarning.triggered)) {
+        setPendingGuardConfirm({
+          mode,
+          bookIds,
+          warning: res.guardWarning,
+        })
+        return
+      }
+      setPendingGuardConfirm(null)
+      if (res.busy !== undefined) {
+        if (res.job?.state === 'running' || res.job?.state === 'stopping') activeJobId.current = res.job.id
+        setJobStatus({ busy: res.busy, job: res.job })
+        setSyncConnectionMessage('')
+        setRestoreDismissed(false)
+        void updateLocalSyncStatus().catch(() => {})
+      }
     } catch (error) {
       const latest = await rsApi.wereadGetSyncJob(AbortSignal.timeout(5_000)).catch(() => null)
       if (latest) {
         setJobStatus(latest)
-        if (latest.job?.state === 'running') activeJobId.current = latest.job.id
+        if (latest.job?.state === 'running' || latest.job?.state === 'stopping') activeJobId.current = latest.job.id
       }
       if (error instanceof Error && error.message.includes('Unknown ReadingSpace API method')) {
         reportSyncConnectionError(error)
@@ -342,43 +420,73 @@ function WeReadOnlineSyncPanel({
       (!onlyUpdates || book.syncStatus !== 'current') &&
       (!q || `${book.title} ${book.author ?? ''} ${book.category ?? ''}`.toLowerCase().includes(q)))
   }, [books, bookFilter, bookKind, onlyUpdates])
-  const pauseNote = syncStatus?.pauseReason && <p role="status" style={{ color: 'var(--rs-danger)', margin: 0 }}>{syncStatus.pauseReason}</p>
+  const pauseNote = syncStatus?.pauseReason && (
+    <p role="status" style={{ color: 'var(--rs-danger)', margin: 0 }}>
+      {syncStatus.pauseReason}{retryTime && ` 可在本地时间 ${retryTime} 后重新检测。`}
+    </p>
+  )
 
-  const syncProgress = job || syncing || syncConnectionMessage ? (
-    <div className="rs-we-read-result" role="status" aria-live="polite">
-      {syncing && job?.state === 'running' ? (
-        <>
-          <strong>{job.mode === 'full' ? '全量覆盖' : '增量同步'}</strong>
-          <div>{job.total === undefined ? '正在核对微信读书书架…' : `已处理 ${job.processed} / ${job.total} 本`}</div>
-          {job.total !== undefined && job.total > 0 && (
-            <progress aria-label="微信读书同步进度" value={job.processed} max={job.total}
-              style={{ display: 'block', width: '100%', marginTop: 4 }} />
-          )}
-          {job.currentTitle && <div>正在处理《{job.currentTitle}》</div>}
-        </>
-      ) : syncing ? (
-        <div>{launching ? '正在启动微信读书同步…' : '微信读书正在后台同步…'}</div>
-      ) : job ? (
-        <strong>{job.state === 'completed' ? job.failures.length ? '部分同步完成' : '同步完成'
-          : job.state === 'paused' ? '同步已暂停' : job.state === 'interrupted' ? '同步已中断' : '同步未完成'}</strong>
-      ) : null}
-      {job && (job.state === 'running' || !syncing) && job.total !== undefined && (
-        <div>已更新 {job.updated} 本 · 摘录 {job.highlights} 条{job.skipped > 0 ? ` · 跳过 ${job.skipped} 本` : ''}</div>
+  const jobRunning = job?.state === 'running' || job?.state === 'stopping'
+  const syncProgress = (
+    <div className="rs-we-read-result" aria-label="微信读书同步状态">
+      <div role="status">
+        {jobRunning && job ? (
+          <>
+            <strong>{job.state === 'stopping' ? '正在停止' : job.mode === 'full' ? '覆盖重拉中' : '增量同步中'}</strong>
+            {job.total === undefined ? <div>正在核对微信读书书架</div> : (
+              <div>
+                已处理 {job.processed} / {job.total} 本
+                {job.total > 0 && <progress aria-label="微信读书同步进度" value={job.processed} max={job.total} style={{ width: '100%', display: 'block' }} />}
+              </div>
+            )}
+            {job.currentTitle && <div>正在处理《{job.currentTitle}》</div>}
+          </>
+        ) : syncing ? <div>{launching ? '正在启动微信读书同步' : '微信读书后台操作进行中'}</div> : job ? (
+          <>
+            <strong>{job.state === 'completed' ? job.failures.length ? '部分同步完成' : '同步完成'
+              : job.state === 'stopped' ? '已停止同步' : job.state === 'paused' ? '同步已暂停'
+                : job.state === 'interrupted' ? '同步已中断' : '同步未完成'}</strong>
+            <div>
+              {job.state === 'interrupted' && !job.finishedAt ? '最后进度' : '最近一次同步'} {new Date(job.finishedAt ?? job.updatedAt).toLocaleString('zh-CN')}
+              {' · '}{job.mode === 'full' ? '覆盖重拉' : '增量同步'}
+            </div>
+          </>
+        ) : <strong>尚未同步</strong>}
+        {job && job.total !== undefined && (
+          <div>已完成 {job.updated} / {job.total} 本 · 新增摘录 {job.highlights} 条{job.skipped > 0 && ' · 跳过 ' + job.skipped + ' 本'}</div>
+        )}
+        {job && job.failures.length > 0 && (
+          <details>
+            <summary>{job.failures.length} 本失败</summary>
+            <ul style={{ paddingInlineStart: 18 }}>
+              {job.failures.map((failure) => <li key={failure.bookId}>《{failure.title}》 · {failure.message}</li>)}
+            </ul>
+          </details>
+        )}
+        {!syncing && job?.message && <div>{job.message}</div>}
+        {syncConnectionMessage && <div>{syncConnectionMessage}</div>}
+      </div>
+      {job && jobRunning && (
+        <button type="button" className="rs-btn rs-btn-secondary" aria-label="停止同步" title="停止当前同步批次"
+          disabled={job.state === 'stopping'} onClick={async () => {
+            setJobStatus({ busy: true, job: { ...job, state: 'stopping' } })
+            try {
+              setJobStatus(await rsApi.wereadCancelSync(job.id))
+            } catch (error) {
+              uiStore.showToast(error instanceof Error ? error.message : String(error))
+            }
+          }}>
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="stop" label="停止同步" />
+        </button>
       )}
-      {job && (job.state === 'running' || !syncing) && job.failures.length > 0 && (
-        <details>
-          <summary>{job.failures.length} 本失败</summary>
-          <ul style={{ margin: '4px 0', paddingInlineStart: 18 }}>
-            {job.failures.map((failure) => (
-              <li key={failure.bookId}>《{failure.title}》 · {failure.message}</li>
-            ))}
-          </ul>
-        </details>
+      {!syncing && job?.canResume && (
+        <button type="button" className="rs-btn rs-btn-secondary" aria-label="继续同步剩余书目" title="继续同步剩余书目"
+          disabled={!canStartSync} onClick={() => void startSync(job.mode, undefined, { resumeJobId: job.id })}>
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="play" label="继续同步剩余书目" />
+        </button>
       )}
-      {!syncing && job?.message && <div>{job.message}</div>}
-      {syncConnectionMessage && <div>{syncConnectionMessage}</div>}
     </div>
-  ) : null
+  )
 
   if (!canWriteInDsh) {
     return (
@@ -396,7 +504,7 @@ function WeReadOnlineSyncPanel({
         {syncStatus?.canRecheckAuthorization && (
           <button type="button" className="rs-btn rs-btn-secondary" style={{ alignSelf: 'flex-start' }}
             aria-label="检查现有微信读书登录" title="检查现有微信读书登录"
-            disabled={checkingAuthorization || loadingQr} onClick={() => void handleRecheckAuthorization()}>
+            disabled={checkingAuthorization || loadingQr || Boolean(retryTime)} onClick={() => void handleRecheckAuthorization()}>
             <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh"
               label={checkingAuthorization ? '正在检查…' : '检查现有登录'} />
           </button>
@@ -470,7 +578,7 @@ function WeReadOnlineSyncPanel({
             <div style={{ fontWeight: 600, fontSize: 14 }}>使用手机微信扫码同步个人书架笔记</div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.55 }}>
               {qrState?.message ||
-                '支持 Windows / macOS 桌面端与 Web 端统一扫码登录。仅读取您本人的微信读书划线与个人想法并增量同步至 DSH 独立库，可随时一键退出清除会话。'}
+                '支持 Windows / macOS 桌面端与 Web 端统一扫码登录。仅读取您本人的微信读书划线、涂鸦模式手写图与个人想法并增量同步至 DSH 独立库，可随时一键退出清除会话。'}
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
@@ -534,9 +642,12 @@ function WeReadOnlineSyncPanel({
     )
   }
 
+  const pendingDeleteGroups = syncStatus?.pendingRemoteDeletes ?? []
+  const totalPendingDeletes = pendingDeleteGroups.reduce((sum, g) => sum + g.highlightIds.length, 0)
+  const totalProtectedPending = pendingDeleteGroups.reduce((sum, g) => sum + g.protectedHighlightIds.length, 0)
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {syncProgress}
       <div
         style={{
           display: 'flex',
@@ -550,10 +661,23 @@ function WeReadOnlineSyncPanel({
           border: '1px solid var(--rs-border)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background: syncStatus?.pauseReason ? '#f59e0b' : '#10b981',
+              flexShrink: 0,
+            }}
+          />
           <span>
-            已连接微信读书：<strong>{session.userName || '已授权账号'}</strong>（{books.length} 本书籍）
+            {syncStatus?.pauseReason ? '微信读书连接暂停：' : '已连接微信读书：'}
+            <strong>{session.userName || '已授权账号'}</strong>
+            {session.vid ? `（VID ${session.vid} · ${books.length} 本书籍）` : `（${books.length} 本书籍）`}
+          </span>
+          <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+            近 10 分钟手动请求 {syncStatus?.recentManualCount10m ?? 0} 次
           </span>
         </div>
 
@@ -561,10 +685,32 @@ function WeReadOnlineSyncPanel({
           <button
             type="button"
             className="rs-btn rs-btn-pill"
+            disabled={checkingAuthorization || syncing || Boolean(retryTime)}
+            aria-label="检测并续期微信读书连接"
+            title="验证当前登录态并按需单飞刷新会话 Cookie"
+            onClick={() => void handleRecheckAuthorization(Boolean(syncStatus?.pauseReason))}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="check"
+              label={
+                checkingAuthorization
+                  ? '检测中…'
+                  : syncStatus?.pauseReason
+                    ? '立即尝试恢复同步'
+                    : '检测续期'
+              }
+              size={11.5}
+            />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
             disabled={loadingBooks || syncing}
             aria-label="刷新云端书架"
-            title="重新拉取微信读书笔记书架列表"
-            onClick={() => void loadBookshelf()}
+            title="实时拉取最新微信读书笔记书架列表"
+            onClick={() => void loadBookshelf(true)}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
@@ -576,10 +722,45 @@ function WeReadOnlineSyncPanel({
           </button>
           <button
             type="button"
+            className="rs-btn rs-btn-pill"
+            aria-label="跳转生态连接器设置"
+            title="前往设置与连接的生态连接器管理微信读书账号与策略"
+            onClick={() => uiStore.navigateToSettings('connectors', { focusSection: 'weread' })}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="settings"
+              label="连接器设置"
+              size={11.5}
+            />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-ghost"
+            disabled={syncing}
+            aria-label="扫码换绑微信读书账号"
+            title="展开二维码重新扫码或切换绑定其他微信读书账号"
+            onClick={() => {
+              const next = !rebindQrOpen
+              setRebindQrOpen(next)
+              if (next && !qrState) void handleStartQr()
+            }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="qrcode"
+              label={rebindQrOpen ? '收起换绑码' : '扫码换绑'}
+              size={11.5}
+            />
+          </button>
+          <button
+            type="button"
             className="rs-btn rs-btn-ghost"
             disabled={syncing}
             aria-label="退出微信读书登录"
-            title="退出登录并立即清除本地保存的微信读书会话凭据"
+            title="退出登录并清除本地保存的微信读书 Cookie（保留本地已同步书籍与卡片）"
             onClick={() => void handleLogout()}
             style={{ color: 'var(--rs-danger)' }}
           >
@@ -588,20 +769,167 @@ function WeReadOnlineSyncPanel({
         </div>
       </div>
 
-      {pauseNote}
+
+      {rebindQrOpen && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            flexWrap: 'wrap',
+            padding: '10px 12px',
+            borderRadius: 8,
+            background: 'var(--rs-surface-subtle)',
+            border: '1px solid var(--rs-border)',
+          }}
+        >
+          {qrState?.qrSvgDataUrl ? (
+            <img
+              src={qrState.qrSvgDataUrl}
+              alt="微信读书换绑二维码"
+              style={{ width: 112, height: 112, borderRadius: 8, border: '1px solid var(--rs-border)', background: '#fff' }}
+            />
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>正在生成扫码二维码…</div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 200 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600 }}>手机微信扫码续期或换绑账号</div>
+            <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
+              {qrState?.message || '扫描左侧二维码并在手机微信确认，即可无缝更新本地登录凭据。'}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="rs-btn rs-btn-secondary"
+                disabled={loadingQr}
+                aria-label="刷新二维码"
+                title="重新生成登录二维码"
+                onClick={() => void handleStartQr()}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="刷新二维码" size={11.5} />
+              </button>
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="收起扫码换绑面板"
+                title="收起面板"
+                onClick={() => setRebindQrOpen(false)}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {totalPendingDeletes > 0 && (
+        <div
+          role="region"
+          aria-label="微信读书远端删除处理确认"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 8,
+            background: 'rgba(245, 158, 11, 0.1)',
+            border: '1px solid rgba(245, 158, 11, 0.38)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)', lineHeight: 1.5 }}>
+            检测到微信读书远端已删除 {totalPendingDeletes} 条划线/涂鸦（涉及
+            {pendingDeleteGroups.slice(0, 2).map((g) => `《${g.bookTitle}》`).join('、')}
+            {pendingDeleteGroups.length > 2 ? ` 等 ${pendingDeleteGroups.length} 本` : ''}
+            ），请选择本地处理方式：
+          </div>
+          {totalProtectedPending > 0 && (
+            <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
+              注：其中 {totalProtectedPending} 条含有本地手写批注、自定义标签或导图关联，即使选择同步删除也会自动保护保留并标上 #远端已删。
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="rs-btn rs-btn-danger-outline"
+              disabled={resolvingDeletes}
+              aria-label={`同步从本地删除 (${totalPendingDeletes})`}
+              title="清理无本地二次加工的远端已删卡片"
+              onClick={() => void handleResolvePendingDeletes('delete')}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="trash"
+                label={`同步从本地删除 (${totalPendingDeletes})`}
+                size={11.5}
+              />
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              disabled={resolvingDeletes}
+              aria-label="保留并标 #远端已删"
+              title="保留本地卡片并自动添加 #远端已删 标签"
+              onClick={() => void handleResolvePendingDeletes('tag')}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="tag"
+                label="保留并标 #远端已删"
+                size={11.5}
+              />
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              disabled={resolvingDeletes}
+              aria-label="暂不处理"
+              title="暂时收起本次询问提示"
+              onClick={() => void handleResolvePendingDeletes('dismiss')}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label="稍后处理" size={11.5} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <details className="rs-we-read-result">
+        <summary aria-label="同步策略与标签">
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="settings" label="同步策略与标签" />
+        </summary>
       <div className="rs-controls-compact" style={{ display: 'grid', gap: 7, padding: 8, border: '1px solid var(--rs-border)', borderRadius: 8 }}>
-        <label style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          定时增量同步
-          <select className="rs-input" value={syncStatus?.schedule ?? 'off'} disabled={!syncStatus || syncing}
-            onChange={(event) => void saveSyncSettings({ schedule: event.target.value as WeReadSyncOptions['schedule'] })}>
-            <option value="off">关闭</option>
-            <option value="startup">启动时同步一次</option>
-            <option value="6h">每 6 小时</option>
-            <option value="12h">每 12 小时</option>
-            <option value="daily">每天一次</option>
-          </select>
-          {syncStatus?.nextRunAt && <small>下次 {new Date(syncStatus.nextRunAt).toLocaleString('zh-CN')}</small>}
-        </label>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            定时增量同步
+            <select className="rs-input" value={syncStatus?.schedule ?? 'off'} disabled={!syncStatus || syncing}
+              onChange={(event) => void saveSyncSettings({ schedule: event.target.value as WeReadSyncOptions['schedule'] })}>
+              <option value="off">关闭</option>
+              <option value="startup">启动时同步一次</option>
+              <option value="6h">每 6 小时</option>
+              <option value="12h">每 12 小时</option>
+              <option value="daily">每天一次</option>
+            </select>
+            {syncStatus?.nextRunAt && <small>下次 {new Date(syncStatus.nextRunAt).toLocaleString('zh-CN')}</small>}
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            远端删除策略
+            <select
+              className="rs-input"
+              aria-label="微信读书远端删除处理策略"
+              value={syncStatus?.remoteDeletePolicy ?? 'ask'}
+              disabled={!syncStatus || syncing}
+              onChange={(event) =>
+                void saveSyncSettings({ remoteDeletePolicy: event.target.value as WeReadRemoteDeletePolicy })
+              }
+            >
+              <option value="ask">每次询问确认（默认）</option>
+              <option value="tag">保留卡片并标 #远端已删</option>
+              <option value="delete">自动同步删除（保护含本地加工卡片）</option>
+            </select>
+          </label>
+        </div>
         <label>
           <input type="checkbox" checked={Boolean(syncStatus?.includeShelf)} disabled={!syncStatus || loadingBooks || syncing}
             onChange={(event) => void saveSyncSettings({ includeShelf: event.target.checked })} /> 包含书架中暂无划线的书籍
@@ -614,6 +942,7 @@ function WeReadOnlineSyncPanel({
           <small>当前尚未取得按日数据。总时长仍显示在对应书籍卡片上。</small>
         )}
       </div>
+      </details>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         <select className="rs-input" aria-label="微信读书书目类型" value={bookKind}
@@ -661,37 +990,64 @@ function WeReadOnlineSyncPanel({
 
         <div role="group" aria-label="微信读书同步操作" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginInlineStart: 'auto' }}>
           <button type="button" className="rs-btn rs-btn-primary" aria-label="增量同步"
-            title={selectedBookIds.length ? `同步勾选的 ${selectedBookIds.length} 本书中的新增与变更` : '同步整个微信读书书架的新增与变更'}
+            title={selectedBookIds.length ? `实时拉取并同步所选 ${selectedBookIds.length} 本书的新增与删改` : '同步整个微信读书书架的新增与变更'}
             disabled={!canStartSync} onClick={() => void startSync('incremental', selectedBookIds.length ? selectedBookIds : undefined)}>
             <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh"
-              label={selectedBookIds.length ? `增量同步（${selectedBookIds.length}）` : '增量同步'} />
+              label={selectedBookIds.length ? `增量同步所选 (${selectedBookIds.length})` : '增量同步全部'} />
           </button>
-          <button type="button" className="rs-btn rs-btn-secondary" aria-label="全量覆盖"
-            title="重新同步微信读书可访问的全部书籍" disabled={!canStartSync}
-            aria-expanded={confirmFullSync} onClick={() => setConfirmFullSync((open) => !open)}>
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="全量覆盖" />
+          <button type="button" className="rs-btn rs-btn-secondary" aria-label="覆盖重拉"
+            title={selectedBookIds.length ? `重新完整拉取所选 ${selectedBookIds.length} 本书` : '重新同步微信读书可访问的全部书籍'}
+            disabled={!canStartSync}
+            aria-expanded={pendingGuardConfirm?.mode === 'full'} onClick={() => {
+              setRestoreDismissed(false)
+              void startSync('full', selectedBookIds.length ? selectedBookIds : undefined, { preview: true })
+            }}>
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download"
+              label={selectedBookIds.length ? `覆盖重拉所选 (${selectedBookIds.length})` : '覆盖重拉全部'} />
           </button>
         </div>
 
       </div>
 
-      {confirmFullSync && (
-        <div className="rs-we-read-result" role="region" aria-label="确认全量覆盖">
-          <p style={{ margin: '0 0 7px' }}>
-            逐本覆盖微信读书当前书架和笔记记录，包括同步生成的文稿、划线和想法。保留本地手写批注。书目较多时可能需要数分钟，关闭面板后仍会继续。
-          </p>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <button type="button" className="rs-btn rs-btn-danger-outline" aria-label="确认全量覆盖"
-              title="确认全量覆盖" disabled={!canStartSync} onClick={() => void startSync('full')}>
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="确认全量覆盖" />
+      {pauseNote}
+      {pendingGuardConfirm && !jobStatus?.busy ? (
+        <div className="rs-we-read-result" role="region" aria-label={pendingGuardConfirm.mode === 'full' ? '确认覆盖重拉' : '确认增量同步'}>
+          {pendingGuardConfirm.mode === 'full' && (
+            <>
+              <p style={{ margin: '0 0 6px' }}>
+                {pendingGuardConfirm.bookIds?.length ? '覆盖重拉所选 ' + pendingGuardConfirm.bookIds.length + ' 本书目。' : '覆盖重拉整个微信读书书架。'}
+                本地手写正文与已修订批注会保留。
+              </p>
+              <label>
+                <input type="checkbox" checked={restoreDismissed} onChange={(event) => setRestoreDismissed(event.target.checked)} />
+                {' '}同时恢复本地曾手动删除的远端划线、涂鸦与想法
+              </label>
+            </>
+          )}
+          {pendingGuardConfirm.warning.triggered && <p role="status">{pendingGuardConfirm.warning.reason}</p>}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            <button type="button" className="rs-btn rs-btn-primary"
+              aria-label={pendingGuardConfirm.mode === 'full' ? '确认覆盖重拉' : '确认增量同步'}
+              title={pendingGuardConfirm.mode === 'full' ? '确认覆盖重拉' : '确认增量同步'} disabled={!canStartSync}
+              onClick={() => void startSync(pendingGuardConfirm.mode, pendingGuardConfirm.bookIds, {
+                forceBypassGuard: true, restoreDismissed: pendingGuardConfirm.mode === 'full' && restoreDismissed,
+              })}>
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check"
+                label={pendingGuardConfirm.mode === 'full' ? '确认重拉' : '继续增量同步'} />
             </button>
-            <button type="button" className="rs-btn rs-btn-secondary" aria-label="取消全量覆盖"
-              title="取消全量覆盖" onClick={() => setConfirmFullSync(false)}>
+            {pendingGuardConfirm.mode === 'full' && (
+              <button type="button" className="rs-btn rs-btn-secondary" aria-label="改用增量同步" title="改用增量同步"
+                onClick={() => { setPendingGuardConfirm(null); void startSync('incremental', pendingGuardConfirm.bookIds) }}>
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="改用增量同步" />
+              </button>
+            )}
+            <button type="button" className="rs-btn rs-btn-secondary" aria-label="取消同步确认" title="取消同步确认"
+              onClick={() => setPendingGuardConfirm(null)}>
               <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" />
             </button>
           </div>
         </div>
-      )}
+      ) : syncProgress}
 
       {loadingBooks ? (
         <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', padding: '14px 0' }}>正在加载微信读书笔记书架…</div>
@@ -733,9 +1089,13 @@ function WeReadOnlineSyncPanel({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
                   <input
                     type="checkbox"
+                    aria-label={`选择《${b.title}》`}
                     checked={checked}
                     disabled={syncing}
-                    onChange={() => {}}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={(event) => setSelectedBookIds((previous) => event.target.checked
+                      ? [...previous, b.bookId]
+                      : previous.filter((id) => id !== b.bookId))}
                     style={{ accentColor: 'var(--rs-accent)', flexShrink: 0 }}
                   />
                   <div style={{ minWidth: 0, flex: 1 }}>
@@ -801,7 +1161,8 @@ function WeReadOnlineSyncPanel({
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>
-              预览《<strong>{bookPreview.title}</strong>》：共 {bookPreview.chapterCount} 章 · {bookPreview.bookmarkCount} 条划线 · {bookPreview.reviewCount} 条想法
+              预览《<strong>{bookPreview.title}</strong>》：共 {bookPreview.chapterCount} 章 · {bookPreview.bookmarkCount} 条划线
+              {bookPreview.doodleCount ? ` · ${bookPreview.doodleCount} 幅涂鸦` : ''} · {bookPreview.reviewCount} 条想法
             </span>
             <button
               type="button"
@@ -816,6 +1177,7 @@ function WeReadOnlineSyncPanel({
           </div>
           {bookPreview.entries.slice(0, 3).map((e, idx) => (
             <div key={idx} style={{ color: 'var(--rs-ink-2)', paddingLeft: 8, borderLeft: '2px solid var(--rs-accent)', lineHeight: 1.5 }}>
+              {e.pencilImageUrl ? '[涂鸦笔记] ' : ''}
               {e.chapter ? `【${e.chapter}】` : ''}{e.quote.slice(0, 120)}{e.quote.length > 120 ? '…' : ''}
               {e.thought ? ` （想法：${e.thought.slice(0, 60)}）` : ''}
             </div>
@@ -871,12 +1233,73 @@ function renderInlineNoteTokens(raw: string): ReactNode {
   })
 }
 
+const EMPTY_ARCHIVE_METRICS: ArchiveNoteMetrics = {
+  totalCards: 0,
+  highlightCards: 0,
+  doodleCards: 0,
+  commentCount: 0,
+  latestCardAt: 0,
+}
+
+function getEffectiveArchiveStatus(arc: ArchiveItem): ReadingStatus {
+  if (arc.localStatusOverride) return arc.readingStatus
+  return arc.readingStatus || arc.wereadMeta?.readingStatus || 'unread'
+}
+
+function formatStatusLabel(status: ReadingStatus): string {
+  return status === 'finished' ? '已读完' : status === 'reading' ? '在读' : '待读'
+}
+
+function getArchiveProgress(arc: ArchiveItem): number {
+  return arc.localStatusOverride ? arc.progress : (arc.wereadMeta?.progress ?? arc.progress)
+}
+
+function getRecentReadTs(arc: ArchiveItem): number {
+  return Math.max(arc.lastReadAt ?? 0, arc.wereadMeta?.lastReadAt ?? 0)
+}
+
+function formatReadingDurationText(arc: ArchiveItem): string {
+  const sec = arc.wereadMeta?.readingSeconds
+  if (!sec || sec <= 0) return ''
+  const hours = Math.floor(sec / 3600)
+  const mins = Math.max(1, Math.floor((sec % 3600) / 60))
+  return hours > 0 ? `${hours}小时${sec % 3600 >= 60 ? `${mins}分` : ''}` : `${mins}分钟`
+}
+
+function formatFreshnessBadge(archive: ArchiveItem): { label: string; tone: 'hot' | 'warm' | 'cool' } {
+  const ts = getRecentReadTs(archive)
+  const readingEvidence = archive.lastLocation || (archive.wereadMeta?.progress ?? 0) > 0 ||
+    (archive.wereadMeta?.readingSeconds ?? 0) > 0 || archive.wereadMeta?.finishedAt
+  if (!ts || !Number.isFinite(ts)) return { label: readingEvidence ? '阅读时间未知' : '未读', tone: 'cool' }
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  if (ts >= day.getTime()) return { label: '今日阅读', tone: 'hot' }
+  day.setDate(day.getDate() - 2)
+  if (ts >= day.getTime()) return { label: '近3天', tone: 'hot' }
+  day.setDate(day.getDate() - 4)
+  if (ts >= day.getTime()) return { label: '近7天', tone: 'warm' }
+  return { label: new Date(ts).toLocaleDateString('zh-CN'), tone: 'cool' }
+}
+
+function isAutoGeneratedWeReadSummary(summary?: string): boolean {
+  if (!summary) return true
+  const s = summary.trim()
+  return (
+    s.startsWith('来源：微信读书') ||
+    s.startsWith('微信读书同步') ||
+    /^共\s*\d+\s*条划线/.test(s)
+  )
+}
+
 export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceCommonProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [shelf, setShelf] = useState<ArchiveItem[]>([])
   const [mindMaps, setMindMaps] = useState<MindMapDoc[]>([])
+  const [metricsByArchiveId, setMetricsByArchiveId] = useState<Record<string, ArchiveNoteMetrics>>({})
   const [sourceFilter, setSourceFilter] = useState<'all' | 'weread' | 'local' | 'clip' | 'mind'>('all')
   const [sourceDetail, setSourceDetail] = useState('all')
+  const [featureFilter, setFeatureFilter] = useState<'all' | 'doodle' | 'mind'>('all')
+  const [categoryFilter, setCategoryFilter] = useState('all')
   const [tagFilter, setTagFilter] = useState('')
   const [importTags, setImportTags] = useState('')
   const [tagEditor, setTagEditor] = useState<string | null>(null)
@@ -885,6 +1308,8 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
   const [query, setQuery] = useState('')
   const [modalMode, setModalMode] = useState<'none' | 'url' | 'create' | 'weread' | 'file'>('none')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [statusPopoverId, setStatusPopoverId] = useState<string | null>(null)
+  const [infoPopoverId, setInfoPopoverId] = useState<string | null>(null)
 
   // Batch Management State for Archive Space (#25)
   const [batchMode, setBatchMode] = useState(false)
@@ -939,12 +1364,30 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
     }
     return map
   }, [mindMaps])
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>()
+    for (const arc of shelf) {
+      const cat = arc.wereadMeta?.category?.trim()
+      if (cat) set.add(cat)
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }, [shelf])
+
   const search = query.trim().toLocaleLowerCase().replace(/^#/, '')
   const candidates = shelf.filter((archive) => {
     if (activeSource === 'mind') return false
     const source = getArchiveSource(archive)
     if (activeSource !== 'all' && source !== activeSource) return false
-    if (statusFilter !== 'all' && statusFilter !== (archive.wereadMeta?.readingStatus ?? archive.readingStatus)) return false
+    const effStatus = getEffectiveArchiveStatus(archive)
+    if (statusFilter !== 'all' && statusFilter !== effStatus) return false
+    if (categoryFilter !== 'all' && archive.wereadMeta?.category !== categoryFilter) return false
+    if (featureFilter === 'doodle') {
+      const m = metricsByArchiveId[archive.id] ?? EMPTY_ARCHIVE_METRICS
+      if (m.doodleCards <= 0) return false
+    } else if (featureFilter === 'mind') {
+      if (!mindMapByArchiveId.has(archive.id)) return false
+    }
     if (search && ![archive.title, archive.author, archive.summary, archive.wereadMeta?.category, ...archive.tags].join(' ').toLocaleLowerCase().includes(search)) return false
     if (sourceDetail === 'all' || activeSource === 'all') return true
     if (activeSource === 'weread') {
@@ -962,18 +1405,101 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
     }
   }
   const activeTag = tagCounts.has(tagFilter) ? tagFilter : ''
-  const archives = activeTag ? candidates.filter((archive) => archive.tags.includes(activeTag)) : candidates
+  const filteredArchives = activeTag ? candidates.filter((archive) => archive.tags.includes(activeTag)) : candidates
+
+  const archives = useMemo(() => {
+    const dir = ui.archiveSortOrder === 'asc' ? 1 : -1
+    return [...filteredArchives].sort((a, b) => {
+      let cmp = 0
+      switch (ui.archiveSortBy) {
+        case 'createdAt':
+          cmp = (a.createdAt || 0) - (b.createdAt || 0)
+          break
+        case 'progress':
+          cmp = getArchiveProgress(a) - getArchiveProgress(b)
+          break
+        case 'noteCount': {
+          const ma = metricsByArchiveId[a.id] ?? EMPTY_ARCHIVE_METRICS
+          const mb = metricsByArchiveId[b.id] ?? EMPTY_ARCHIVE_METRICS
+          cmp = ma.totalCards + ma.commentCount - (mb.totalCards + mb.commentCount)
+          break
+        }
+        case 'readingTime': {
+          const sa = a.wereadMeta?.readingSeconds ?? 0
+          const sb = b.wereadMeta?.readingSeconds ?? 0
+          cmp = sa - sb
+          break
+        }
+        case 'title':
+          cmp = a.title.localeCompare(b.title, 'zh-CN')
+          break
+        case 'lastRead':
+        default:
+          cmp = getRecentReadTs(a) - getRecentReadTs(b)
+          break
+      }
+      if (cmp !== 0) return cmp * dir
+      return a.title.localeCompare(b.title, 'zh-CN')
+    })
+  }, [filteredArchives, metricsByArchiveId, ui.archiveSortBy, ui.archiveSortOrder])
+
   const tags = [...tagCounts].map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
 
   const loadShelf = useCallback(async () => {
     const [res, mmRes] = await Promise.all([
-      rsApi.listArchives(),
+      rsApi.listArchives({ includeNoteMetrics: true }),
       rsApi.listMindMaps().catch(() => ({ mindMaps: [] as MindMapDoc[] })),
     ])
     setShelf(res.archives)
     setMindMaps(mmRes.mindMaps)
+    setMetricsByArchiveId(res.noteMetrics)
   }, [])
+
+  const handleQuickChangeArchiveStatus = async (arc: ArchiveItem, nextStatus: ReadingStatus) => {
+    if (!canDeleteInDsh || busy) return
+    setBusy(true)
+    try {
+      await rsApi.updateProgress(arc.id, { readingStatus: nextStatus })
+      setStatusPopoverId(null)
+      await loadShelf()
+      await onReloadOverview()
+      uiStore.showToast(
+        getArchiveSource(arc) === 'weread'
+          ? `已将《${arc.title}》本地状态设为「${formatStatusLabel(nextStatus)}」（已开启本地保护，不受后续同步覆盖）`
+          : `已将《${arc.title}》设为「${formatStatusLabel(nextStatus)}」`,
+      )
+    } catch (error) {
+      uiStore.showToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRestoreWeReadStatus = async (arc: ArchiveItem) => {
+    if (!canDeleteInDsh || busy) return
+    setBusy(true)
+    try {
+      await rsApi.updateProgress(arc.id, { restoreRemoteStatus: true })
+      setStatusPopoverId(null)
+      await loadShelf()
+      await onReloadOverview()
+      uiStore.showToast(`已恢复《${arc.title}》为微信读书远端阅读状态与进度`)
+    } catch (error) {
+      uiStore.showToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleSortColumn = (col: ArchiveSortBy) => {
+    if (ui.archiveSortBy === col) {
+      uiStore.setArchiveSortPrefs(col, ui.archiveSortOrder === 'asc' ? 'desc' : 'asc')
+    } else {
+      const defaultDir: SortDirection = col === 'title' ? 'asc' : 'desc'
+      uiStore.setArchiveSortPrefs(col, defaultDir)
+    }
+  }
 
   const changeShelfFilter = (apply: () => void) => {
     apply()
@@ -1201,10 +1727,158 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Shelf Filter & Action Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+    <div className="rs-archive-space" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {activeSource !== 'mind' && (
+        <div className="rs-archive-controls" aria-label="藏书文献主工具栏">
+          <input
+              type="search"
+              className="rs-input"
+              aria-label="搜索藏书文献"
+              value={query}
+              onChange={(e) => changeShelfFilter(() => setQuery(e.target.value))}
+              placeholder="筛选书名、作者或标签..."
+              style={{ width: 185 }}
+            />
+        <div style={{ display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
+              <select
+                className="rs-input"
+                aria-label="藏书文献排序方式"
+                value={ui.archiveSortBy}
+                onChange={(e) => uiStore.setArchiveSortPrefs(e.target.value as ArchiveSortBy, ui.archiveSortOrder)}
+                style={{ fontSize: 12, padding: '5px 8px' }}
+              >
+                <option value="lastRead">排序：最近阅读（保鲜度）</option>
+                <option value="createdAt">排序：新入库时间</option>
+                <option value="progress">排序：阅读进度</option>
+                <option value="noteCount">排序：笔记与卡片数</option>
+                <option value="readingTime">排序：累计阅读时长</option>
+                <option value="title">排序：书名拼音</option>
+              </select>
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                aria-label={ui.archiveSortOrder === 'asc' ? '当前升序，点击切为降序' : '当前降序，点击切为升序'}
+                title={ui.archiveSortOrder === 'asc' ? '升序排列（点击切换降序）' : '降序排列（点击切换升序）'}
+                onClick={() =>
+                  uiStore.setArchiveSortPrefs(ui.archiveSortBy, ui.archiveSortOrder === 'asc' ? 'desc' : 'asc')
+                }
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon={ui.archiveSortOrder === 'asc' ? 'arrowUp' : 'arrowDown'}
+                  label={ui.archiveSortOrder === 'asc' ? '升序' : '降序'}
+                  size={11.5}
+                />
+              </button>
+            </div>
+
+            <div className="rs-segmented" role="group" aria-label="藏书视图模式">
+              {(
+                [
+                  ['card', 'layoutGrid', '卡片'],
+                  ['list', 'toc', '列表'],
+                ] as Array<[ArchiveViewMode, RsIconName, string]>
+              ).map(([vMode, ic, lb]) => (
+                <button
+                  key={vMode}
+                  type="button"
+                  className="rs-segmented-item"
+                  data-active={ui.archiveViewMode === vMode ? 'true' : 'false'}
+                  aria-label={`${lb}视图`}
+                  title={`切换为${lb}视图（自动同步设置）`}
+                  onClick={() => uiStore.setArchiveViewMode(vMode)}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                </button>
+              ))}
+            </div>
+
+            {ui.archiveViewMode === 'card' && (
+              <div className="rs-segmented" role="group" aria-label="藏书卡片版式">
+                {(
+                  [
+                    ['gallery', 'layout', '画廊'],
+                    ['classic', 'gauge', '经典'],
+                  ] as Array<[ArchiveCardStyle, RsIconName, string]>
+                ).map(([cStyle, ic, lb]) => (
+                  <button
+                    key={cStyle}
+                    type="button"
+                    className="rs-segmented-item"
+                    data-active={ui.archiveCardStyle === cStyle ? 'true' : 'false'}
+                    aria-label={`${lb}卡片版式`}
+                    title={cStyle === 'classic' ? '经典纵向进度柱卡片（致敬原版 Obsidian ReadingSpace）' : '现代左封右文画廊卡片'}
+                    onClick={() => uiStore.setArchiveCardStyle(cStyle)}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <details className="rs-advanced-filters">
+            <summary className="rs-btn rs-btn-primary" aria-label="导入与新建" title="导入与新建文献">
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="导入与新建" />
+            </summary>
+            <div className="rs-archive-controls" style={{ marginTop: 6 }}>
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="网址抓取精读"
+            title="粘贴网页、微信公众号或小红书分享链接提取正文入库"
+            onClick={() => setModalMode(modalMode === 'url' ? 'none' : 'url')}
+          >
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="globe" label="网址抓取精读" size={13.5} />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="微信读书导入"
+            onClick={() => setModalMode(modalMode === 'weread' ? 'none' : 'weread')}
+            title="一键解析导入微信读书 App / 网页版复制的划线与个人想法笔记"
+          >
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="weread" label="微信读书导入" size={13.5} />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="新建书稿"
+            title="新建 Markdown 阅读书稿或粘贴长文"
+            onClick={() => setModalMode(modalMode === 'create' ? 'none' : 'create')}
+          >
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="新建书稿" size={13.5} />
+          </button>
+          <button type="button" className="rs-btn rs-btn-secondary"
+            aria-label="导入 PDF / EPUB / MD" title="导入本地 PDF / EPUB / Markdown / TXT 文件"
+            onClick={() => setModalMode(modalMode === 'file' ? 'none' : 'file')}>
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="folder" label="导入 PDF / EPUB / MD" />
+          </button>
+            </div>
+          </details>
+          <button
+            type="button"
+            className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+            aria-label={batchMode ? '退出批量管理' : '批量管理文献'}
+            title="多选文献批量更改阅读状态或批量移除独立库文献"
+            onClick={() => {
+              setBatchMode((v) => !v)
+              setSelectedArchiveIds([])
+              setConfirmBatchDelete(false)
+            }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="checkSquare"
+              label={batchMode ? '退出批量' : '批量管理'}
+              size={13.5}
+            />
+          </button>
+        </div>
+      )}
+      <div className="rs-archive-controls" aria-label="藏书文献筛选">
           {activeSource !== 'mind' && (
             <div className="rs-segmented">
               {(
@@ -1253,20 +1927,124 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
               </button>
             ))}
           </div>
+        {activeSource !== 'mind' && (() => {
+          const sourceDetailOptions: Array<[string, string]> =
+            activeSource === 'weread'
+              ? [['all', '全部'], ['book', '电子书'], ['article', '微信公众号']]
+              : activeSource === 'local'
+                ? [['all', '全格式'], ['pdf', 'PDF'], ['epub', 'EPUB'], ['markdown', 'Markdown']]
+                : activeSource === 'clip'
+                  ? [['all', '全部剪藏'], ...CLIP_TAGS.map((tag): [string, string] => [tag, tag])]
+                  : []
+          const activeAdvChips: Array<{ key: string; label: string; onClear: () => void }> = []
+          if (activeSource !== 'all' && sourceDetail !== 'all') {
+            const detailLabel = sourceDetailOptions.find(([v]) => v === sourceDetail)?.[1] || sourceDetail
+            activeAdvChips.push({
+              key: 'sourceDetail',
+              label: detailLabel,
+              onClear: () => changeShelfFilter(() => setSourceDetail('all')),
+            })
+          }
+          if (featureFilter !== 'all') {
+            activeAdvChips.push({
+              key: 'feature',
+              label: featureFilter === 'doodle' ? '含涂鸦' : '已建导图',
+              onClear: () => changeShelfFilter(() => setFeatureFilter('all')),
+            })
+          }
+          if (categoryFilter !== 'all') {
+            activeAdvChips.push({
+              key: 'category',
+              label: `分类：${categoryFilter}`,
+              onClear: () => changeShelfFilter(() => setCategoryFilter('all')),
+            })
+          }
+          return (
+          <>
+            <details className="rs-advanced-filters">
+              <summary className="rs-btn rs-btn-secondary" aria-label="藏书高级筛选" title="来源、分类与特征筛选">
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout"
+                  label={activeAdvChips.length > 0 ? `筛选（${activeAdvChips.length}）` : '筛选'} />
+              </summary>
+      {activeSource !== 'all' && (
+        <div role="group" aria-label="文献格式与来源筛选" className="rs-controls-compact"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          {sourceDetailOptions.map(([value, label]) => (
+            <button key={value} type="button" className="rs-btn rs-btn-pill"
+              data-active={sourceDetail === value} aria-pressed={sourceDetail === value} aria-label={label} title={label}
+              onClick={() => changeShelfFilter(() => {
+                setSourceDetail(value)
+                setTagFilter('')
+              })}>
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label={label} />
+            </button>
+          ))}
+        </div>
+      )}
 
-          {activeSource !== 'mind' && (
-            <input
-              type="search"
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div role="group" aria-label="文献特征筛选" className="rs-controls-compact" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          {(
+            [
+              ['all', 'layout', '全部特征'],
+              ['doodle', 'crop', '含涂鸦'],
+              ['mind', 'mind', '已建导图'],
+            ] as Array<['all' | 'doodle' | 'mind', RsIconName, string]>
+          ).map(([fKey, ic, lb]) => (
+            <button
+              key={fKey}
+              type="button"
+              className="rs-btn rs-btn-pill"
+              data-active={featureFilter === fKey ? 'true' : 'false'}
+              aria-pressed={featureFilter === fKey}
+              aria-label={`特征筛选：${lb}`}
+              title={`特征筛选：${lb}`}
+              onClick={() => changeShelfFilter(() => setFeatureFilter(fKey))}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+            </button>
+          ))}
+
+          {availableCategories.length > 0 && (
+            <select
               className="rs-input"
-              aria-label="搜索藏书文献"
-              value={query}
-              onChange={(e) => changeShelfFilter(() => setQuery(e.target.value))}
-              placeholder="筛选书名、作者或标签..."
-              style={{ width: 195 }}
-            />
+              aria-label="按书籍分类筛选"
+              value={categoryFilter}
+              onChange={(e) => changeShelfFilter(() => setCategoryFilter(e.target.value))}
+              style={{ fontSize: 11.5, padding: '4px 8px' }}
+            >
+              <option value="all">全部分类 ({availableCategories.length})</option>
+              {availableCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  分类：{cat}
+                </option>
+              ))}
+            </select>
           )}
         </div>
 
+      </div>
+            </details>
+            {activeAdvChips.map((chip) => (
+              <span key={chip.key} className="rs-tag-active">
+                <span title={`当前筛选 ${chip.label}`}>{chip.label}</span>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label={`清除筛选 ${chip.label}`}
+                  title={`清除筛选 ${chip.label}`}
+                  onClick={chip.onClear}
+                >
+                  <RsIcon mode={ui.iconStyle} name="close" size={12} />
+                </button>
+              </span>
+            ))}
+            <TagFilterSection ui={ui} name="藏书标签筛选" tags={tags} activeTag={activeTag}
+        onChange={(tag) => changeShelfFilter(() => setTagFilter(tag))} />
+            <span style={{ whiteSpace: 'nowrap', fontSize: 11.5, color: 'var(--rs-ink-3)' }}>共 {archives.length} 篇文献</span>
+          </>
+          )
+        })()}
       </div>
       {activeSource === 'mind' ? (
         <MindMapGalleryGrid
@@ -1283,86 +2061,6 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
         />
       ) : (
         <>
-      <div role="group" aria-label="藏书导入与管理" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={modalMode === 'url' ? 'rs-btn rs-btn-secondary' : 'rs-btn rs-btn-primary'}
-            aria-label="网址抓取精读"
-            title="粘贴网页、微信公众号或小红书分享链接提取正文入库"
-            onClick={() => setModalMode(modalMode === 'url' ? 'none' : 'url')}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="globe" label="网址抓取精读" size={13.5} />
-          </button>
-          <button
-            type="button"
-            className={modalMode === 'weread' ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            aria-label="微信读书导入"
-            onClick={() => setModalMode(modalMode === 'weread' ? 'none' : 'weread')}
-            title="一键解析导入微信读书 App / 网页版复制的划线与个人想法笔记"
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="weread" label="微信读书导入" size={13.5} />
-          </button>
-          <button
-            type="button"
-            className="rs-btn rs-btn-secondary"
-            aria-label="新建书稿"
-            title="新建 Markdown 阅读书稿或粘贴长文"
-            onClick={() => setModalMode(modalMode === 'create' ? 'none' : 'create')}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="新建书稿" size={13.5} />
-          </button>
-          <button type="button" className="rs-btn rs-btn-secondary"
-            aria-label="导入 PDF / EPUB / MD" title="导入本地 PDF / EPUB / Markdown / TXT 文件"
-            onClick={() => setModalMode(modalMode === 'file' ? 'none' : 'file')}>
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="folder" label="导入 PDF / EPUB / MD" />
-          </button>
-          <button
-            type="button"
-            className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            aria-label={batchMode ? '退出批量管理' : '批量管理文献'}
-            title="多选文献批量更改阅读状态或批量移除独立库文献"
-            onClick={() => {
-              setBatchMode((v) => !v)
-              setSelectedArchiveIds([])
-              setConfirmBatchDelete(false)
-            }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="checkSquare"
-              label={batchMode ? '退出批量' : '批量管理'}
-              size={13.5}
-            />
-          </button>
-      </div>
-
-      {activeSource !== 'all' && (
-        <div role="group" aria-label="文献格式与来源筛选" className="rs-controls-compact"
-          style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-          {(activeSource === 'weread'
-            ? [['all', '全部'], ['book', '电子书'], ['article', '微信公众号']]
-            : activeSource === 'local'
-              ? [['all', '全格式'], ['pdf', 'PDF'], ['epub', 'EPUB'], ['markdown', 'Markdown']]
-              : activeSource === 'clip'
-                ? [['all', '全部剪藏'], ...CLIP_TAGS.map((tag) => [tag, tag])]
-                : []
-          ).map(([value, label]) => (
-            <button key={value} type="button" className="rs-btn rs-btn-pill"
-              data-active={sourceDetail === value} aria-pressed={sourceDetail === value} aria-label={label} title={label}
-              onClick={() => changeShelfFilter(() => {
-                setSourceDetail(value)
-                setTagFilter('')
-              })}>
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label={label} />
-            </button>
-          ))}
-        </div>
-      )}
-
-      <TagFilterSection ui={ui} name="藏书标签筛选" tags={tags} activeTag={activeTag}
-        onChange={(tag) => changeShelfFilter(() => setTagFilter(tag))} />
-
       {modalMode === 'file' && (
         <div className="rs-card" style={{ display: 'grid', gap: 8 }}>
           <label htmlFor="rs-archive-file">导入本地文献</label>
@@ -1857,282 +2555,905 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
         </div>
       )}
 
-      {/* Refined Bookshelf Grid with Real EPUB & PDF Covers */}
-      <div className="rs-archive-card-grid">
-        {archives.map((arc, idx) => {
-          const dshMatch = arc.sourceUrl?.match(/^dsh:\/\/session\/([^#]+)(?:#turn=(\d+))?/)
-          const isSelected = selectedArchiveIds.includes(arc.id)
-          const weRead = arc.wereadMeta
-          const isWeRead = getArchiveSource(arc) === 'weread'
-          const isWeReadArticle = weRead?.kind === 'article' || arc.sourceUrl?.includes('/MP_WXS_')
-          const authorTag = arc.author?.trim().replace(/^#+/, '').trim()
-          const cardTags = arc.tags.filter((tag) => !isWeRead || tag !== authorTag || tagEditor === arc.id)
-          const authorLine = [arc.author, weRead?.category].filter(Boolean).join(' · ')
-          const progress = weRead?.progress ?? arc.progress
-          const status = weRead?.readingStatus ?? arc.readingStatus
-          const linkedMindMap = mindMapByArchiveId.get(arc.id)
-          const date = (value: number) => new Date(value).toLocaleDateString('zh-CN')
+      {/* Dual Shelf View: Card View (`gallery` | `classic`) & High-Density List View (`list`) */}
+      {(() => {
+        const renderStatusPopover = (arc: ArchiveItem) => {
+          if (statusPopoverId !== arc.id) return null
+          const curStatus = getEffectiveArchiveStatus(arc)
+          const remoteSt = arc.wereadMeta?.readingStatus
+          const remoteProg = arc.wereadMeta?.progress
           return (
-            <div
-              key={arc.id}
-              className="rs-card rs-archive-card"
-              onClick={
-                batchMode
-                  ? () =>
-                      setSelectedArchiveIds((prev) =>
-                        prev.includes(arc.id) ? prev.filter((id) => id !== arc.id) : [...prev, arc.id],
-                      )
-                  : undefined
-              }
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                gap: 12,
-                border: isSelected ? '1.5px solid var(--rs-accent)' : undefined,
-                cursor: batchMode ? 'pointer' : 'default',
-              }}
-            >
-              <div style={{ display: 'flex', gap: 13 }}>
-                <BookCoverThumb
-                  title={arc.title}
-                  archive={arc}
-                  seedIndex={idx}
-                  size="md"
-                  onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
-                />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                    {batchMode && (
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        style={{ margin: 0, accentColor: 'var(--rs-accent)', pointerEvents: 'none' }}
-                      />
-                    )}
-                    <span
-                      style={{
-                        padding: '1px 6px',
-                        borderRadius: 4,
-                        fontSize: 10,
-                        fontWeight: 600,
-                        background: 'var(--rs-accent-soft)',
-                        color: 'var(--rs-accent)',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {isWeReadArticle ? '微信读书 · 公众号' : formatItemBadge(arc.itemType, arc.sourceUrl)}
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                      {status === 'finished' ? '已读完' : status === 'reading' ? '在读' : '待读'}
-                    </span>
-                  </div>
-                  <div
-                    className="rs-display rs-archive-card-caption"
-                    title={arc.title}
-                    onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 14.5,
-                      cursor: 'pointer',
-                      lineHeight: 1.38,
-                      marginBottom: 4,
-                      color: 'var(--rs-ink-1)',
-                    }}
-                  >
-                    {arc.title}
-                  </div>
-                  {authorLine && (
-                    <div className="rs-archive-card-caption" title={authorLine}
-                      style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginBottom: 4 }}>
-                      {authorLine}
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--rs-ink-2)',
-                      lineHeight: 1.5,
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {arc.summary}
-                  </div>
-                  {weRead && (
-                    <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 4 }}>
-                      {[
-                        weRead.readingSeconds !== undefined ? `阅读 ${Math.floor(weRead.readingSeconds / 3600) ? `${Math.floor(weRead.readingSeconds / 3600)}小时` : ''}${Math.floor(weRead.readingSeconds / 60) % 60}分` : '',
-                        weRead.lastReadAt ? `最近阅读 ${date(weRead.lastReadAt)}` : '',
-                        weRead.finishedAt ? `读完 ${date(weRead.finishedAt)}` : '',
-                      ].filter(Boolean).join(' · ')}
-                    </div>
-                  )}
-                </div>
+            <div className="rs-popover-panel" role="region" aria-label={`切换《${arc.title}》阅读状态`} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <strong style={{ color: 'var(--rs-ink-1)', fontSize: 12 }}>阅读状态切换</strong>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="关闭阅读状态面板"
+                  title="关闭"
+                  onClick={() => setStatusPopoverId(null)}
+                  style={{ padding: '2px 4px' }}
+                >
+                  <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
+                </button>
               </div>
-
-              <div onClick={(e) => (batchMode ? e.stopPropagation() : undefined)}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: 3,
-                      borderRadius: 99,
-                      background: 'var(--rs-surface-subtle)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div style={{ width: `${progress}%`, height: '100%', background: 'var(--rs-accent)' }} />
-                  </div>
-                  <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                    {isWeRead && weRead?.progress === undefined
-                      ? isWeReadArticle || weRead?.progressCheckedAt ? '暂无进度数据' : '进度待同步'
-                      : `${progress}%`}
-                  </span>
-                </div>
-                <div role="group" aria-label="文献操作" className="rs-archive-actions rs-controls-compact">
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(
+                  [
+                    ['unread', 'clock', '待读'],
+                    ['reading', 'reader', '在读'],
+                    ['finished', 'check', '已读完'],
+                  ] as Array<[ReadingStatus, RsIconName, string]>
+                ).map(([stKey, ic, lb]) => (
                   <button
+                    key={stKey}
                     type="button"
-                    className="rs-btn rs-btn-primary"
-                    aria-label={`沉浸阅读 ${arc.title}`}
-                    title={`打开《${arc.title}》沉浸阅读`}
-                    onClick={() => uiStore.navigateToReader(arc.id)}
+                    className="rs-btn rs-btn-pill"
+                    data-active={curStatus === stKey ? 'true' : 'false'}
+                    disabled={!canDeleteInDsh || busy}
+                    aria-label={`设为${lb}`}
+                    title={`将本地阅读状态设为「${lb}」`}
+                    onClick={() => void handleQuickChangeArchiveStatus(arc, stKey)}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="沉浸阅读" size={12.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
                   </button>
+                ))}
+              </div>
+              {arc.wereadMeta && (
+                <div
+                  style={{
+                    paddingTop: 6,
+                    borderTop: '1px dashed var(--rs-border)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 6,
+                    fontSize: 11,
+                  }}
+                >
+                  <span>
+                    微信读书远端：<strong>{remoteSt ? formatStatusLabel(remoteSt) : '未标记'}</strong>
+                    {remoteProg !== undefined ? `（进度 ${remoteProg}%）` : ''}
+                    {arc.localStatusOverride ? ' · 当前已启用本地状态保护' : ''}
+                  </span>
+                  {arc.localStatusOverride && canDeleteInDsh && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      disabled={busy}
+                      aria-label="恢复微信读书远端状态"
+                      title="解除本地状态锁定，恢复跟随微信读书远端阅读状态与进度"
+                      onClick={() => void handleRestoreWeReadStatus(arc)}
+                      style={{ padding: '2px 8px', fontSize: 10.5 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复远端状态" size={10.5} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        }
+
+        const renderArchiveInfoPopover = (arc: ArchiveItem, m: ArchiveNoteMetrics, linkedMindMap?: MindMapDoc) => {
+          if (infoPopoverId !== arc.id) return null
+          const curStatus = getEffectiveArchiveStatus(arc)
+          const weRead = arc.wereadMeta
+          const fmtTs = (v?: number) => (v && v > 0 ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '—')
+          const durText = formatReadingDurationText(arc) || '—'
+          return (
+            <div className="rs-popover-panel" role="region" aria-label={`《${arc.title}》文献档案详情`} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <strong style={{ color: 'var(--rs-ink-1)', fontSize: 12 }}>文献元数据与双轨状态档案</strong>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="关闭文献详情面板"
+                  title="关闭"
+                  onClick={() => setInfoPopoverId(null)}
+                  style={{ padding: '2px 4px' }}
+                >
+                  <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
+                </button>
+              </div>
+              <div className="rs-meta-kv-grid">
+                <div><strong>文献格式：</strong>{formatItemBadge(arc.itemType, arc.sourceUrl)}{weRead?.category ? ` · ${weRead.category}` : ''}</div>
+                <div><strong>本地路径：</strong><code>{arc.notePath}</code></div>
+                <div><strong>本地状态：</strong>{formatStatusLabel(curStatus)}（{arc.progress}%）{arc.localStatusOverride ? ' · 已本地修订' : ''}</div>
+                {weRead && (
+                  <div>
+                    <strong>远端状态：</strong>
+                    {weRead.readingStatus ? formatStatusLabel(weRead.readingStatus) : '未标记'}
+                    {weRead.progress !== undefined ? `（${weRead.progress}%）` : ''}
+                  </div>
+                )}
+                <div><strong>笔记统计：</strong>卡片 {m.totalCards}（划线 {m.highlightCards} · 涂鸦 {m.doodleCards} · 批注 {m.commentCount}）</div>
+                {weRead?.bookId ? <div><strong>远端书号：</strong><code>{weRead.bookId}</code></div> : null}
+                <div><strong>累计时长：</strong>{durText}</div>
+                <div><strong>入库时间：</strong>{fmtTs(arc.createdAt)}</div>
+                <div><strong>最近阅读：</strong>{fmtTs(getRecentReadTs(arc))}</div>
+                {weRead?.finishedAt ? <div><strong>读完时间：</strong>{fmtTs(weRead.finishedAt)}</div> : null}
+                {weRead?.watermark ? <div><strong>同步水位：</strong><code>{weRead.watermark}</code></div> : null}
+                <div><strong>关联导图：</strong>{linkedMindMap ? `《${linkedMindMap.title}》` : '暂未创建'}</div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--rs-border)' }}>
+                {arc.localStatusOverride && weRead && canDeleteInDsh && (
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label={`查看 ${arc.title} 的卡片`}
-                    title="查看本书摘录卡片"
-                    onClick={() => uiStore.navigateToBookHighlights(arc.id)}
+                    disabled={busy}
+                    aria-label="恢复远端状态"
+                    title="恢复为微信读书远端阅读状态与进度"
+                    onClick={() => void handleRestoreWeReadStatus(arc)}
+                    style={{ fontSize: 11, padding: '2px 8px' }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="highlights" label="本书卡片" size={12} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复远端状态" size={11} />
                   </button>
-                  {linkedMindMap && (
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-pill"
-                      aria-label={`打开《${arc.title}》思维导图`}
-                      title={`打开关联导图《${linkedMindMap.title}》`}
-                      onClick={() => uiStore.navigateToMindMap(linkedMindMap.id)}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="本书导图" size={12} />
-                    </button>
-                  )}
-                  {dshMatch && (
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-pill"
-                      aria-label="跳转原对话"
-                      title="跳回来源 DeepSeek 会话"
-                      onClick={() =>
-                        uiStore.jumpToDshSession(
-                          dshMatch[1],
-                          dshMatch[2] ? Number(dshMatch[2]) : undefined,
-                        )
-                      }
-                    >
-                      <RsBtnLabel
-                        mode={ui.buttonDisplayMode}
-                        iconStyle={ui.iconStyle}
-                        icon="arrowUpRight"
-                        label="原对话"
-                        size={11}
-                        iconPosition="right"
-                      />
-                    </button>
-                  )}
-
-                  {canDeleteInDsh &&
-                    (confirmDeleteId === arc.id ? (
-                      <div style={{ display: 'inline-flex', gap: 4, marginLeft: 'auto' }}>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-danger-solid"
-                          disabled={busy}
-                          aria-label="确认移除文献"
-                          title="确认从独立库移除"
-                          onClick={() => void handleDeleteArchive(arc.id)}
-                          style={{ padding: '4px 8px', fontSize: 11 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认移除" size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          disabled={busy}
-                          aria-label="取消移除"
-                          title="取消"
-                          onClick={() => setConfirmDeleteId(null)}
-                          style={{ padding: '4px 7px', fontSize: 11 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rs-btn rs-btn-ghost"
-                        aria-label="移除此文献"
-                        title="从独立藏书文献移除"
-                        onClick={() => setConfirmDeleteId(arc.id)}
-                        style={{ color: 'var(--rs-ink-3)' }}
-                      >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除" size={12} />
-                      </button>
-                    ))}
-                </div>
-                <div className="rs-archive-card-tags" onClick={(event) => event.stopPropagation()}>
-                  <TagDisclosure ui={ui} count={cardTags.length} editing={tagEditor === arc.id}
-                    actions={!batchMode && canDeleteInDsh && <button type="button" className="rs-btn rs-btn-ghost"
-                      aria-label={`编辑 ${arc.title} 的标签`} title="新增或移除文献标签"
-                      aria-expanded={tagEditor === arc.id} onClick={() => {
-                        setTagDraft('')
-                        setTagEditor(tagEditor === arc.id ? null : arc.id)
-                      }} style={{ paddingInline: 6 }}>
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="编辑标签" />
-                    </button>}>
-                    <div className="rs-tag-list">
-                      {cardTags.map((tag) => (
-                        <span key={tag} className="rs-tag-chip">
-                          <button type="button" className="rs-btn rs-btn-pill" title={`筛选 #${tag}`}
-                            aria-label={`筛选 #${tag}`}
-                            onClick={() => changeShelfFilter(() => {
-                              if (activeSource === 'clip' && CLIP_TAGS.some((name) => name === tag)) {
-                                setSourceDetail(sourceDetail === tag ? 'all' : tag)
-                                setTagFilter('')
-                              } else {
-                                setTagFilter(activeTag === tag ? '' : tag)
-                              }
-                            })} style={{ paddingInline: 6 }}>
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} />
-                          </button>
-                          {tagEditor === arc.id && <button type="button" className="rs-btn rs-btn-ghost" disabled={busy}
-                            aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
-                            onClick={() => void updateTags([arc.id], { remove: [tag] })} style={{ paddingInline: 4 }}>
-                            <RsIcon name="close" mode={ui.iconStyle} size={11} />
-                          </button>}
-                        </span>
-                      ))}
-                    </div>
-                  </TagDisclosure>
-                  {tagEditor === arc.id && renderTagEditor([arc.id])}
-                </div>
-                {weRead?.readerUrl && !batchMode && (
-                  <a className="rs-btn rs-btn-ghost" href={weRead.readerUrl} target="_blank" rel="noreferrer"
-                    title="微信读书原文" aria-label="打开微信读书原文">
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="微信读书原文" />
+                )}
+                {linkedMindMap && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-pill"
+                    aria-label="打开关联思维导图"
+                    title={`跳转思维导图《${linkedMindMap.title}》`}
+                    onClick={() => uiStore.navigateToMindMap(linkedMindMap.id)}
+                    style={{ fontSize: 11, padding: '2px 8px' }}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="打开导图" size={11} />
+                  </button>
+                )}
+                {weRead?.readerUrl && (
+                  <a
+                    className="rs-btn rs-btn-pill"
+                    href={weRead.readerUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label="打开微信读书网页阅读器"
+                    title="在浏览器打开微信读书官方网页阅读器"
+                    style={{ fontSize: 11, padding: '2px 8px' }}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="微信读书阅读器" size={11} />
                   </a>
                 )}
               </div>
             </div>
           )
-        })}
-      </div>
+        }
+
+        const renderStatusPillButton = (arc: ArchiveItem) => {
+          const status = getEffectiveArchiveStatus(arc)
+          const hasLocalDiff = Boolean(
+            arc.localStatusOverride && arc.wereadMeta?.readingStatus && arc.wereadMeta.readingStatus !== status,
+          )
+          const statusIcon: RsIconName = status === 'finished' ? 'check' : status === 'reading' ? 'reader' : 'clock'
+          return (
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              data-active={statusPopoverId === arc.id ? 'true' : 'false'}
+              aria-label={`阅读状态：${formatStatusLabel(status)}（点击切换）`}
+              title={
+                hasLocalDiff
+                  ? `本地状态「${formatStatusLabel(status)}」（微信读书远端为「${formatStatusLabel(arc.wereadMeta!.readingStatus!)}」，点击查看或恢复）`
+                  : `当前「${formatStatusLabel(status)}」，点击快捷切换阅读状态`
+              }
+              onClick={(e) => {
+                e.stopPropagation()
+                setStatusPopoverId((prev) => (prev === arc.id ? null : arc.id))
+                setInfoPopoverId(null)
+              }}
+              style={{ padding: '1px 7px', fontSize: 10.5 }}
+            >
+              {hasLocalDiff && (
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: 'var(--rs-accent)',
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon={statusIcon}
+                label={formatStatusLabel(status)}
+                size={10.5}
+              />
+            </button>
+          )
+        }
+
+        if (ui.archiveViewMode === 'list') {
+          const sortIndicatorIcon = (col: ArchiveSortBy): RsIconName =>
+            ui.archiveSortBy !== col ? 'arrowUpDown' : ui.archiveSortOrder === 'asc' ? 'arrowUp' : 'arrowDown'
+          const columnSort = (col: ArchiveSortBy) =>
+            ui.archiveSortBy === col ? (ui.archiveSortOrder === 'asc' ? 'ascending' : 'descending') : undefined
+          return (
+            <div className="rs-archive-list-wrap">
+              <table className="rs-archive-list-table" aria-label="藏书文献列表视图">
+                <thead>
+                  <tr>
+                    {batchMode && <th style={{ width: 32 }} aria-label="选择列" />}
+                    <th data-col="title" scope="col" aria-sort={columnSort('title')}>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="按书名排序"
+                        title="点击按书名升序/降序排列"
+                        onClick={() => handleToggleSortColumn('title')}
+                        style={{ padding: '2px 4px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={sortIndicatorIcon('title')} label="文献书名" size={11.5} />
+                      </button>
+                    </th>
+                    <th scope="col" data-col="status">状态</th>
+                    <th data-col="progress" scope="col" aria-sort={columnSort('progress')}>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="按阅读进度排序"
+                        title="点击按阅读进度排序"
+                        onClick={() => handleToggleSortColumn('progress')}
+                        style={{ padding: '2px 4px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={sortIndicatorIcon('progress')} label="进度" size={11.5} />
+                      </button>
+                    </th>
+                    <th scope="col" data-col="notes" aria-sort={columnSort('noteCount')}>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="按笔记与卡片数排序"
+                        title="点击按笔记与卡片数排序"
+                        onClick={() => handleToggleSortColumn('noteCount')}
+                        style={{ padding: '2px 4px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={sortIndicatorIcon('noteCount')} label="笔记统计" size={11.5} />
+                      </button>
+                    </th>
+                    <th scope="col" data-col="freshness" aria-sort={columnSort('lastRead')}>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="按最近阅读保鲜度排序"
+                        title="点击按最近阅读时间排序"
+                        onClick={() => handleToggleSortColumn('lastRead')}
+                        style={{ padding: '2px 4px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={sortIndicatorIcon('lastRead')} label="保鲜度" size={11.5} />
+                      </button>
+                    </th>
+                    <th scope="col" data-col="actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {archives.map((arc, idx) => {
+                    const isSelected = selectedArchiveIds.includes(arc.id)
+                    const weRead = arc.wereadMeta
+                    const isWeRead = getArchiveSource(arc) === 'weread'
+                    const isWeReadArticle = weRead?.kind === 'article' || arc.sourceUrl?.includes('/MP_WXS_')
+                    const subtitle = [...new Set([
+                      isWeRead ? '微信读书' : formatItemBadge(arc.itemType, arc.sourceUrl),
+                      isWeReadArticle ? '公众号' : undefined,
+                      arc.author?.trim(), weRead?.category?.trim(),
+                    ].filter(Boolean))].join(' · ')
+                    const progress = getArchiveProgress(arc)
+                    const m = metricsByArchiveId[arc.id] ?? EMPTY_ARCHIVE_METRICS
+                    const linkedMindMap = mindMapByArchiveId.get(arc.id)
+                    const freshness = formatFreshnessBadge(arc)
+                    const hasOpenRowDrawer = statusPopoverId === arc.id || infoPopoverId === arc.id
+                    return (
+                      <Fragment key={arc.id}>
+                        <tr className="rs-archive-list-row"
+                          onClick={
+                            batchMode
+                              ? () =>
+                                  setSelectedArchiveIds((prev) =>
+                                    prev.includes(arc.id) ? prev.filter((id) => id !== arc.id) : [...prev, arc.id],
+                                  )
+                              : undefined
+                          }
+                          style={{
+                            background: isSelected ? 'var(--rs-accent-soft)' : undefined,
+                            cursor: batchMode ? 'pointer' : 'default',
+                          }}
+                        >
+                          {batchMode && (
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => {}}
+                                style={{ margin: 0, accentColor: 'var(--rs-accent)', pointerEvents: 'none' }}
+                              />
+                            </td>
+                          )}
+                          <td data-col="title">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                              <BookCoverThumb
+                                title={arc.title}
+                                archive={arc}
+                                seedIndex={idx}
+                                size="sm"
+                                onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                              />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div
+                                  onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                                  title={arc.title}
+                                  style={{
+                                    fontWeight: 600,
+                                    fontSize: 13,
+                                    color: 'var(--rs-ink-1)',
+                                    cursor: 'pointer',
+                                    overflowWrap: 'anywhere',
+                                  }}
+                                >
+                                  {arc.title}
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                                  {subtitle}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td data-col="status" onClick={(e) => e.stopPropagation()}>{renderStatusPillButton(arc)}</td>
+                          <td data-col="progress">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <div style={{ width: 44, maxWidth: '55%', height: 4, borderRadius: 99, background: 'var(--rs-surface-subtle)', overflow: 'hidden', flexShrink: 0 }}>
+                                <div style={{ width: `${progress}%`, height: '100%', background: 'var(--rs-accent)' }} />
+                              </div>
+                              <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-2)' }}>{progress}%</span>
+                            </div>
+                          </td>
+                          <td data-col="notes" style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
+                            {m.totalCards > 0 ? (
+                              <span>
+                                卡片 <strong>{m.totalCards}</strong>
+                                {m.doodleCards > 0 ? ` · 涂鸦 ${m.doodleCards}` : ''}
+                                {m.commentCount > 0 ? ` · 批注 ${m.commentCount}` : ''}
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--rs-ink-3)' }}>暂无卡片</span>
+                            )}
+                          </td>
+                          <td data-col="freshness">
+                            <span
+                              style={{
+                                padding: '2px 7px',
+                                borderRadius: 99,
+                                fontSize: 10.5,
+                                fontWeight: 500,
+                                background:
+                                  freshness.tone === 'hot'
+                                    ? 'var(--rs-accent-soft)'
+                                    : freshness.tone === 'warm'
+                                      ? 'rgba(245, 158, 11, 0.12)'
+                                      : 'var(--rs-surface-subtle)',
+                                color:
+                                  freshness.tone === 'hot'
+                                    ? 'var(--rs-accent)'
+                                    : freshness.tone === 'warm'
+                                      ? '#d97706'
+                                      : 'var(--rs-ink-3)',
+                              }}
+                            >
+                              {freshness.label}
+                            </span>
+                            {isWeRead && formatReadingDurationText(arc) && (
+                              <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', marginLeft: 6 }}>
+                                {formatReadingDurationText(arc)}
+                              </span>
+                            )}
+                          </td>
+                          <td data-col="actions" onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-primary"
+                                aria-label={`沉浸阅读 ${arc.title}`}
+                                title={`打开《${arc.title}》沉浸阅读`}
+                                onClick={() => uiStore.navigateToReader(arc.id)}
+                                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                              >
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="阅读" size={11.5} />
+                              </button>
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-pill"
+                                aria-label={`查看 ${arc.title} 的卡片`}
+                                title="按原书章节位置查看本书卡片"
+                                onClick={() => uiStore.navigateToBookHighlights(arc.id)}
+                                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                              >
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="highlights" label="卡片" size={11.5} />
+                              </button>
+                              {linkedMindMap && (
+                                <button
+                                  type="button"
+                                  className="rs-btn rs-btn-pill"
+                                  aria-label={`打开《${arc.title}》思维导图`}
+                                  title={`打开关联导图《${linkedMindMap.title}》`}
+                                  onClick={() => uiStore.navigateToMindMap(linkedMindMap.id)}
+                                  style={{ padding: '3px 8px', fontSize: 11.5 }}
+                                >
+                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                data-active={infoPopoverId === arc.id ? 'true' : 'false'}
+                                aria-label={`查看《${arc.title}》详情`}
+                                title="查看本地路径、双轨状态与完整时间统计"
+                                onClick={() => {
+                                  setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
+                                  setStatusPopoverId(null)
+                                }}
+                                style={{ padding: '3px 6px', fontSize: 11.5 }}
+                              >
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11.5} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {hasOpenRowDrawer && (
+                          <tr className="rs-archive-list-drawer">
+                            <td colSpan={batchMode ? 7 : 6} style={{ paddingTop: 0, background: 'var(--rs-surface)' }}>
+                              {renderStatusPopover(arc)}
+                              {renderArchiveInfoPopover(arc, m, linkedMindMap)}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+
+        const isClassicCard = ui.archiveCardStyle === 'classic'
+        return (
+          <div className={isClassicCard ? 'rs-archive-classic-grid' : 'rs-archive-card-grid'}>
+            {archives.map((arc, idx) => {
+              const dshMatch = arc.sourceUrl?.match(/^dsh:\/\/session\/([^#]+)(?:#turn=(\d+))?/)
+              const isSelected = selectedArchiveIds.includes(arc.id)
+              const weRead = arc.wereadMeta
+              const isWeRead = getArchiveSource(arc) === 'weread'
+              const isWeReadArticle = weRead?.kind === 'article' || arc.sourceUrl?.includes('/MP_WXS_')
+              const authorTag = arc.author?.trim().replace(/^#+/, '').trim()
+              const cardTags = arc.tags.filter((tag) => !isWeRead || tag !== authorTag || tagEditor === arc.id)
+              const authorLine = [...new Set([arc.author?.trim(), weRead?.category?.trim()].filter((value) => value && (!isWeReadArticle || value !== '公众号')))].join(' · ')
+              const progress = getArchiveProgress(arc)
+              const linkedMindMap = mindMapByArchiveId.get(arc.id)
+              const m = metricsByArchiveId[arc.id] ?? EMPTY_ARCHIVE_METRICS
+              const durText = formatReadingDurationText(arc)
+              const freshness = formatFreshnessBadge(arc)
+              const microStatsLine = [
+                m.highlightCards > 0 ? `划线 ${m.highlightCards}` : '',
+                m.doodleCards > 0 ? `涂鸦 ${m.doodleCards}` : '',
+                m.commentCount > 0 ? `批注 ${m.commentCount}` : '',
+                durText ? `时长 ${durText}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+
+              return (
+                <div
+                  key={arc.id}
+                  className="rs-card rs-archive-card"
+                  onClick={
+                    batchMode
+                      ? () =>
+                          setSelectedArchiveIds((prev) =>
+                            prev.includes(arc.id) ? prev.filter((id) => id !== arc.id) : [...prev, arc.id],
+                          )
+                      : undefined
+                  }
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 11,
+                    border: isSelected ? '1.5px solid var(--rs-accent)' : undefined,
+                    cursor: batchMode ? 'pointer' : 'default',
+                  }}
+                >
+                  {isClassicCard ? (
+                    /* Classic Progress-Pillar Card (Homage to Obsidian ReadingSpace Vertical Thermometer) */
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+                            {batchMode && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => {}}
+                                style={{ margin: 0, accentColor: 'var(--rs-accent)', pointerEvents: 'none' }}
+                              />
+                            )}
+                            <span
+                              style={{
+                                padding: '1px 6px',
+                                borderRadius: 4,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                background: 'var(--rs-accent-soft)',
+                                color: 'var(--rs-accent)',
+                              }}
+                            >
+                              {isWeReadArticle ? '微信读书 · 公众号' : formatItemBadge(arc.itemType, arc.sourceUrl)}
+                            </span>
+                            {renderStatusPillButton(arc)}
+                          </div>
+                          <div
+                            className="rs-display rs-archive-card-caption"
+                            title={arc.title}
+                            onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                            style={{ fontWeight: 650, fontSize: 14.5, cursor: 'pointer', lineHeight: 1.36, color: 'var(--rs-ink-1)' }}
+                          >
+                            {arc.title}
+                          </div>
+                          {authorLine && (
+                            <div className="rs-archive-card-caption" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
+                              {authorLine}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-ghost"
+                          data-active={infoPopoverId === arc.id ? 'true' : 'false'}
+                          aria-label={`查看《${arc.title}》详情`}
+                          title="查看文献元数据与远端双轨状态"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
+                            setStatusPopoverId(null)
+                          }}
+                          style={{ padding: '2px 6px', fontSize: 11, flexShrink: 0 }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11} />
+                        </button>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'stretch',
+                          gap: 8,
+                          padding: '6px 8px',
+                          borderRadius: 'var(--rs-radius-ctrl)',
+                          background: 'var(--rs-surface-subtle)',
+                          border: '1px solid var(--rs-border)',
+                        }}
+                      >
+                        <BookCoverThumb
+                          title={arc.title}
+                          archive={arc}
+                          seedIndex={idx}
+                          size="shelf"
+                          onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                        />
+                        <div className="rs-classic-thermo-col" title={`阅读进度 ${progress}%`}>
+                          <span className="rs-num" style={{ fontSize: 10.5, fontWeight: 650, color: 'var(--rs-accent)' }}>
+                            {progress}%
+                          </span>
+                          <div className="rs-classic-thermo-track">
+                            <div className="rs-classic-thermo-fill" style={{ height: `${progress}%` }} />
+                          </div>
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 4, fontSize: 11.5 }}>
+                          {m.totalCards > 0 && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ color: 'var(--rs-ink-3)' }}>摘录卡片</span>
+                              <strong className="rs-num" style={{ color: 'var(--rs-ink-1)' }}>{m.totalCards} 张</strong>
+                            </div>
+                          )}
+                          {m.doodleCards > 0 && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ color: 'var(--rs-ink-3)' }}>涂鸦手写</span>
+                              <strong className="rs-num" style={{ color: 'var(--rs-ink-1)' }}>{m.doodleCards} 幅</strong>
+                            </div>
+                          )}
+                          {m.commentCount > 0 && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ color: 'var(--rs-ink-3)' }}>想法批注</span>
+                              <strong className="rs-num" style={{ color: 'var(--rs-ink-1)' }}>{m.commentCount} 条</strong>
+                            </div>
+                          )}
+                          {durText && (
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ color: 'var(--rs-ink-3)' }}>累计时长</span>
+                              <span className="rs-num" style={{ color: 'var(--rs-ink-2)' }}>{durText || '—'}</span>
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ color: 'var(--rs-ink-3)' }}>最近活跃</span>
+                            <span style={{ color: freshness.tone === 'hot' ? 'var(--rs-accent)' : 'var(--rs-ink-2)', fontWeight: 500 }}>
+                              {freshness.label}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Modern Gallery Card (`gallery`, clean deduplicated micro-stats) */
+                    <div style={{ display: 'flex', gap: 13 }}>
+                      <BookCoverThumb
+                        title={arc.title}
+                        archive={arc}
+                        seedIndex={idx}
+                        size="shelf"
+                        onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 5 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
+                            {batchMode && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => {}}
+                                style={{ margin: 0, accentColor: 'var(--rs-accent)', pointerEvents: 'none' }}
+                              />
+                            )}
+                            <span
+                              style={{
+                                padding: '1px 6px',
+                                borderRadius: 4,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                background: 'var(--rs-accent-soft)',
+                                color: 'var(--rs-accent)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isWeReadArticle ? '微信读书 · 公众号' : formatItemBadge(arc.itemType, arc.sourceUrl)}
+                            </span>
+                            {renderStatusPillButton(arc)}
+                          </div>
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            data-active={infoPopoverId === arc.id ? 'true' : 'false'}
+                            aria-label={`查看《${arc.title}》详情`}
+                            title="查看文献元数据与远端双轨状态"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
+                              setStatusPopoverId(null)
+                            }}
+                            style={{ padding: '2px 5px', fontSize: 11, flexShrink: 0 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11} />
+                          </button>
+                        </div>
+
+                        <div
+                          className="rs-display rs-archive-card-caption"
+                          title={arc.title}
+                          onClick={batchMode ? undefined : () => uiStore.navigateToReader(arc.id)}
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 14.5,
+                            cursor: 'pointer',
+                            lineHeight: 1.38,
+                            marginBottom: 3,
+                            color: 'var(--rs-ink-1)',
+                          }}
+                        >
+                          {arc.title}
+                        </div>
+                        {authorLine && (
+                          <div className="rs-archive-card-caption" title={authorLine} style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginBottom: 4 }}>
+                            {authorLine}
+                          </div>
+                        )}
+                        {!isAutoGeneratedWeReadSummary(arc.summary) && (
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: 'var(--rs-ink-2)',
+                              lineHeight: 1.48,
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                              marginBottom: 4,
+                            }}
+                          >
+                            {arc.summary}
+                          </div>
+                        )}
+                        {microStatsLine && (
+                          <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', marginTop: 2 }}>
+                            {microStatsLine}
+                          </div>
+                        )}
+                        <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', marginTop: 3 }}>
+                          {freshness.label}
+                          {ui.showCardTimestamp && weRead?.finishedAt ? ` · 读完 ${new Date(weRead.finishedAt).toLocaleDateString('zh-CN')}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {renderStatusPopover(arc)}
+                  {renderArchiveInfoPopover(arc, m, linkedMindMap)}
+
+                  <div onClick={(e) => (batchMode ? e.stopPropagation() : undefined)}>
+                    {!isClassicCard && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                        <div
+                          style={{
+                            flex: 1,
+                            height: 2.5,
+                            borderRadius: 99,
+                            background: 'var(--rs-surface-subtle)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div style={{ width: `${progress}%`, height: '100%', background: 'var(--rs-accent)' }} />
+                        </div>
+                        <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+                          {isWeRead && weRead?.progress === undefined && !arc.localStatusOverride
+                            ? isWeReadArticle || weRead?.progressCheckedAt
+                              ? '暂无进度数据'
+                              : '进度待同步'
+                            : `${progress}%`}
+                        </span>
+                      </div>
+                    )}
+                    <div role="group" aria-label="文献操作" className="rs-archive-actions rs-controls-compact">
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-primary"
+                        aria-label={`沉浸阅读 ${arc.title}`}
+                        title={`打开《${arc.title}》沉浸阅读`}
+                        onClick={() => uiStore.navigateToReader(arc.id)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="沉浸阅读" size={12.5} />
+                      </button>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-pill"
+                        aria-label={`查看 ${arc.title} 的卡片`}
+                        title="按原书章节位置查看本书摘录卡片"
+                        onClick={() => uiStore.navigateToBookHighlights(arc.id)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="highlights" label="本书卡片" size={12} />
+                      </button>
+                      {linkedMindMap && (
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-pill"
+                          aria-label={`打开《${arc.title}》思维导图`}
+                          title={`打开关联导图《${linkedMindMap.title}》`}
+                          onClick={() => uiStore.navigateToMindMap(linkedMindMap.id)}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="本书导图" size={12} />
+                        </button>
+                      )}
+                      {dshMatch && (
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-pill"
+                          aria-label="跳转原对话"
+                          title="跳回来源 DeepSeek 会话"
+                          onClick={() =>
+                            uiStore.jumpToDshSession(
+                              dshMatch[1],
+                              dshMatch[2] ? Number(dshMatch[2]) : undefined,
+                            )
+                          }
+                        >
+                          <RsBtnLabel
+                            mode={ui.buttonDisplayMode}
+                            iconStyle={ui.iconStyle}
+                            icon="arrowUpRight"
+                            label="原对话"
+                            size={11}
+                            iconPosition="right"
+                          />
+                        </button>
+                      )}
+
+                      {canDeleteInDsh &&
+                        (confirmDeleteId === arc.id ? (
+                          <div style={{ display: 'inline-flex', gap: 4, marginLeft: 'auto' }}>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-danger-solid"
+                              disabled={busy}
+                              aria-label="确认移除文献"
+                              title="确认从独立库移除"
+                              onClick={() => void handleDeleteArchive(arc.id)}
+                              style={{ padding: '4px 8px', fontSize: 11 }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认移除" size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-pill"
+                              disabled={busy}
+                              aria-label="取消移除"
+                              title="取消"
+                              onClick={() => setConfirmDeleteId(null)}
+                              style={{ padding: '4px 7px', fontSize: 11 }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="移除此文献"
+                            title="从独立藏书文献移除"
+                            onClick={() => setConfirmDeleteId(arc.id)}
+                            style={{ color: 'var(--rs-ink-3)' }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除" size={12} />
+                          </button>
+                        ))}
+                    </div>
+                    <div className="rs-archive-card-tags" onClick={(event) => event.stopPropagation()}>
+                      <TagDisclosure ui={ui} count={cardTags.length} editing={tagEditor === arc.id}
+                        actions={!batchMode && canDeleteInDsh && <button type="button" className="rs-btn rs-btn-ghost"
+                          aria-label={`编辑 ${arc.title} 的标签`} title="新增或移除文献标签"
+                          aria-expanded={tagEditor === arc.id} onClick={() => {
+                            setTagDraft('')
+                            setTagEditor(tagEditor === arc.id ? null : arc.id)
+                          }} style={{ paddingInline: 6 }}>
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="编辑标签" />
+                        </button>}>
+                        <div className="rs-tag-list">
+                          {cardTags.map((tag) => (
+                            <span key={tag} className="rs-tag-chip">
+                              <button type="button" className="rs-btn rs-btn-pill" title={`筛选 #${tag}`}
+                                aria-label={`筛选 #${tag}`}
+                                onClick={() => changeShelfFilter(() => {
+                                  if (activeSource === 'clip' && CLIP_TAGS.some((name) => name === tag)) {
+                                    setSourceDetail(sourceDetail === tag ? 'all' : tag)
+                                    setTagFilter('')
+                                  } else {
+                                    setTagFilter(activeTag === tag ? '' : tag)
+                                  }
+                                })} style={{ paddingInline: 6 }}>
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} />
+                              </button>
+                              {tagEditor === arc.id && <button type="button" className="rs-btn rs-btn-ghost" disabled={busy}
+                                aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
+                                onClick={() => void updateTags([arc.id], { remove: [tag] })} style={{ paddingInline: 4 }}>
+                                <RsIcon name="close" mode={ui.iconStyle} size={11} />
+                              </button>}
+                            </span>
+                          ))}
+                        </div>
+                      </TagDisclosure>
+                      {tagEditor === arc.id && renderTagEditor([arc.id])}
+                    </div>
+                    {weRead?.readerUrl && !batchMode && (
+                      <a className="rs-btn rs-btn-ghost" href={weRead.readerUrl} target="_blank" rel="noreferrer"
+                        title="微信读书原文" aria-label="打开微信读书原文">
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="微信读书原文" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )
+      })()}
         </>
       )}
     </div>
@@ -2178,6 +3499,7 @@ function ReaderAnnotationSidebar({
   const [addingNoteId, setAddingNoteId] = useState<string | null>(null)
   const [newNoteDraft, setNewNoteDraft] = useState('')
   const [editingComment, setEditingComment] = useState<{ hlId: string; cmtId: string; text: string } | null>(null)
+  const [expandedOrigCommentIds, setExpandedOrigCommentIds] = useState<Record<string, boolean>>({})
   const [restyleCardId, setRestyleCardId] = useState<string | null>(null)
   const [addingTagCardId, setAddingTagCardId] = useState<string | null>(null)
   const [tagDraft, setTagDraft] = useState('')
@@ -2186,6 +3508,7 @@ function ReaderAnnotationSidebar({
   // Inline AI Explain streaming per card
   const [explainingId, setExplainingId] = useState<string | null>(null)
   const [explainStreamMd, setExplainStreamMd] = useState('')
+  const [sidebarImagePreview, setSidebarImagePreview] = useState<HighlightImagePreviewData | null>(null)
   const explainAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -2218,13 +3541,7 @@ function ReaderAnnotationSidebar({
       if (sortMode === 'recent') {
         return (b.updated || b.created || 0) - (a.updated || a.created || 0)
       }
-      const chA = a.meta?.chapterIndex ?? a.pageNumber ?? a.meta?.pageStart ?? 0
-      const chB = b.meta?.chapterIndex ?? b.pageNumber ?? b.meta?.pageStart ?? 0
-      if (chA !== chB) return chA - chB
-      const posA = a.position ?? a.meta?.startOffset ?? a.meta?.textPosition ?? Number.MAX_SAFE_INTEGER
-      const posB = b.position ?? b.meta?.startOffset ?? b.meta?.textPosition ?? Number.MAX_SAFE_INTEGER
-      if (posA !== posB) return posA - posB
-      return (a.created || 0) - (b.created || 0)
+      return compareHighlightBookOrder(a, b)
     })
   }, [doc.highlights, searchQuery, colorFilter, sortMode])
 
@@ -2663,17 +3980,43 @@ function ReaderAnnotationSidebar({
                   </div>
                 )}
 
-                {h.meta?.cropImageDataUrl && !isCollapsed && (
-                  <img
-                    src={h.meta.cropImageDataUrl}
-                    alt="PDF 区域框选"
-                    style={{
-                      width: '100%',
-                      borderRadius: 6,
-                      border: '1px solid var(--rs-border)',
-                    }}
-                  />
-                )}
+                {(() => {
+                  const sideImgSrc = resolveHighlightImageSrc(h)
+                  if (!sideImgSrc || isCollapsed) return null
+                  const sideDoodle = isWeReadDoodleHighlight(h)
+                  return (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setSidebarImagePreview({
+                          src: sideImgSrc,
+                          title: sideDoodle ? `《${doc.title}》涂鸦手写快照` : `《${doc.title}》区域框选`,
+                          subtitle: h.meta?.chapterTitle,
+                        })
+                      }}
+                      title="点击放大查看高清原图"
+                      style={{
+                        borderRadius: 6,
+                        border: '1px solid var(--rs-border)',
+                        background: '#f8f6f1',
+                        overflow: 'hidden',
+                        cursor: 'zoom-in',
+                      }}
+                    >
+                      <img
+                        src={sideImgSrc}
+                        alt={sideDoodle ? '微信读书涂鸦书页快照' : 'PDF 区域框选'}
+                        loading="lazy"
+                        style={{
+                          width: '100%',
+                          maxHeight: 196,
+                          objectFit: 'contain',
+                          display: 'block',
+                        }}
+                      />
+                    </div>
+                  )
+                })()}
 
                 {/* Excerpt Body (Click to jump & flash in Reader!) */}
                 <div
@@ -2889,15 +4232,45 @@ function ReaderAnnotationSidebar({
                                   >
                                     <span
                                       style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 5,
                                         fontSize: 10,
                                         fontWeight: 600,
                                         color: c.type === 'manual' ? 'var(--rs-ink-2)' : 'var(--rs-accent)',
                                       }}
                                     >
-                                      {badgeLabel}
+                                      <span>{badgeLabel}</span>
+                                      {c.localEdited && (
+                                        <span
+                                          style={{
+                                            padding: '0 5px',
+                                            borderRadius: 4,
+                                            background: 'var(--rs-accent-soft)',
+                                            color: 'var(--rs-accent)',
+                                            fontSize: 9.5,
+                                          }}
+                                        >
+                                          本地已修订
+                                        </span>
+                                      )}
                                     </span>
                                     {isStandaloneMode && (
-                                      <div style={{ display: 'inline-flex', gap: 2 }}>
+                                      <div style={{ display: 'inline-flex', gap: 2, alignItems: 'center' }}>
+                                        {c.localEdited && c.wereadOriginalContent && (
+                                          <button
+                                            type="button"
+                                            className="rs-btn rs-btn-ghost"
+                                            aria-label="对照微信读书原版想法"
+                                            title="展开或收起微信读书原版想法对照"
+                                            onClick={() =>
+                                              setExpandedOrigCommentIds((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
+                                            }
+                                            style={{ padding: '1px 4px', color: 'var(--rs-accent)', fontSize: 10 }}
+                                          >
+                                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="eye" label="原版对照" size={10} />
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           className="rs-btn rs-btn-ghost"
@@ -2924,6 +4297,46 @@ function ReaderAnnotationSidebar({
                                     )}
                                   </div>
                                   {renderInlineNoteTokens(c.content)}
+                                  {c.localEdited && c.wereadOriginalContent && expandedOrigCommentIds[c.id] && (
+                                    <div
+                                      style={{
+                                        marginTop: 6,
+                                        padding: '6px 8px',
+                                        borderRadius: 5,
+                                        background: 'var(--rs-surface-subtle)',
+                                        border: '1px dashed var(--rs-border-strong)',
+                                        fontSize: 11,
+                                        color: 'var(--rs-ink-3)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 5,
+                                      }}
+                                    >
+                                      <div>
+                                        <strong style={{ color: 'var(--rs-ink-2)' }}>微信读书原版想法：</strong>
+                                        {c.wereadOriginalContent}
+                                      </div>
+                                      {isStandaloneMode && (
+                                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                                          <button
+                                            type="button"
+                                            className="rs-btn rs-btn-pill"
+                                            aria-label="恢复微信读书原版想法"
+                                            title="放弃本地修改，恢复为微信读书原版想法"
+                                            onClick={async () => {
+                                              await rsApi.restoreOriginalComment(h.id, c.id)
+                                              setExpandedOrigCommentIds((prev) => ({ ...prev, [c.id]: false }))
+                                              uiStore.showToast('已恢复微信读书原版想法')
+                                              await onReloadDoc()
+                                            }}
+                                            style={{ padding: '2px 7px', fontSize: 10 }}
+                                          >
+                                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复原版" size={10} />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
                                 </>
                               )}
                             </div>
@@ -3326,6 +4739,12 @@ function ReaderAnnotationSidebar({
           })}
         </>
       )}
+      <HighlightImageLightbox
+        preview={sidebarImagePreview}
+        onClose={() => setSidebarImagePreview(null)}
+        buttonDisplayMode={ui.buttonDisplayMode}
+        iconStyle={ui.iconStyle}
+      />
     </aside>
   )
 }
@@ -3397,6 +4816,11 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
     setLiveAuxPlainText(null)
     void loadDoc()
   }, [loadDoc, ui.refreshTick])
+
+  const openedArchiveId = doc?.archive?.id
+  useEffect(() => {
+    if (openedArchiveId) void rsApi.updateProgress(openedArchiveId, { readingOpened: true }).catch(() => {})
+  }, [openedArchiveId])
 
   const handleAutoGenerateMindMap = async () => {
     if (!doc || generatingMindMap) return

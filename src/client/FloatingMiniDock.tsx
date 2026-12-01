@@ -548,6 +548,31 @@ export interface FloatingMiniDockProps {
   ) => void
 }
 
+export function ReadingSpaceNoticeBanner({ uiStore, openWorkspace }: { uiStore: ReadingSpaceUiStore; openWorkspace: () => void }) {
+  const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const notice = ui.statusNotice
+  if (!notice) return null
+  const label = notice.kind === 'flashcards' ? '开始复习' : notice.kind === 'weread' ? '查看并恢复' : '查看藏书'
+  return (
+    <aside className="rs-card rs-status-notice" aria-label="ReadingSpace 状态提示">
+      <span role="status">{notice.message}</span>
+      <button type="button" className="rs-btn rs-btn-secondary" aria-label={label} title={label} onClick={() => {
+        uiStore.setStatusNotice(null)
+        openWorkspace()
+        if (notice.kind === 'flashcards') uiStore.navigateToHighlights({ subView: 'vocab' })
+        else if (notice.kind === 'weread') uiStore.openArchiveImportModal('weread', { tab: 'qr' })
+        else uiStore.openSpace('archive', 'workspace')
+      }}>
+        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle}
+          icon={notice.kind === 'flashcards' ? 'vocab' : notice.kind === 'weread' ? 'refresh' : 'archive'} label={label} />
+      </button>
+      <button type="button" className="rs-btn rs-btn-ghost" aria-label="关闭提示" title="关闭提示" onClick={() => uiStore.setStatusNotice(null)}>
+        <RsIcon name="close" mode={ui.iconStyle} size={14} />
+      </button>
+    </aside>
+  )
+}
+
 /**
  * Embedded Topbar Tray for `ReadingSpaceWorkbench` (#16):
  * Absorbs open mini-window capsules cleanly into the workbench topbar so they NEVER collide with or cover the space navigation bar!
@@ -736,15 +761,18 @@ export function WorkbenchMiniDockTray({
 export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; bounds: DOMRect } | null>(null)
 
   useEffect(() => {
     if (!ui.floatingPomodoroOpen || typeof window === 'undefined') return
     const onMove = (e: MouseEvent) => {
-      if (!dragRef.current) return
+      const drag = dragRef.current
+      if (!drag) return
+      const dx = Math.max(4 - drag.bounds.left, Math.min(window.innerWidth - 4 - drag.bounds.right, e.clientX - drag.startX))
+      const dy = Math.max(4 - drag.bounds.top, Math.min(window.innerHeight - 4 - drag.bounds.bottom, e.clientY - drag.startY))
       setPos({
-        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+        x: drag.origX + dx,
+        y: drag.origY + dy,
       })
     }
     const onUp = () => {
@@ -767,10 +795,11 @@ export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceU
 
   return (
     <div
+      data-rs-floating-pomodoro="true"
       data-rs-ignore-anchor="true"
       onMouseDown={(e) => {
-        if ((e.target as HTMLElement).closest('button')) return
-        dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y }
+        if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
+        dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, bounds: e.currentTarget.getBoundingClientRect() }
       }}
       style={{
         position: 'fixed',
@@ -945,6 +974,7 @@ export function FloatingMiniDock({
   const chatCorner: MiniDockChatCorner = ui.miniDockChatCorner ?? 'bottom-right'
   const isBottomCorner = !insideWorkbench && (chatCorner === 'bottom-right' || chatCorner === 'bottom-left')
   const isLeftCorner = !insideWorkbench && (chatCorner === 'bottom-left' || chatCorner === 'top-left')
+  const bottomClearance = ui.floatingPomodoroOpen && !isLeftCorner ? 144 : 18
 
   const cycleCorner = () => {
     const order: MiniDockChatCorner[] = ['bottom-right', 'top-right', 'bottom-left', 'top-left']
@@ -964,8 +994,9 @@ export function FloatingMiniDock({
       data-rs-ignore-anchor="true"
       style={{
         position: insideWorkbench ? 'absolute' : 'fixed',
+        maxHeight: insideWorkbench ? undefined : 'calc(100dvh - ' + (chatSafeTop + bottomClearance) + 'px)',
         top: insideWorkbench ? 56 : isBottomCorner ? undefined : chatSafeTop,
-        bottom: isBottomCorner ? 18 : undefined,
+        bottom: isBottomCorner ? bottomClearance : undefined,
         right: isLeftCorner ? undefined : 16,
         left: isLeftCorner ? 16 : insideWorkbench ? 16 : undefined,
         zIndex: insideWorkbench ? 85 : 10250,
@@ -1123,6 +1154,7 @@ export function FloatingMiniDock({
       {/* Side-by-Side / Draggable & Resizable Expanded Mini-Window Cards */}
       {expandedIds.length > 0 && (
         <div
+          className={insideWorkbench ? undefined : 'rs-chat-dock-panels'}
           style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -1141,7 +1173,7 @@ export function FloatingMiniDock({
             return (
               <div key={id} style={{
                 flex: 'none',
-                width: `min(${meta.defaultWidth}px, 100%)`,
+                width: `min(${layout.width ?? meta.defaultWidth}px, 100%)`,
                 height: layout.slotHeight,
                 maxWidth: '100%',
                 position: 'relative',
@@ -1155,7 +1187,7 @@ export function FloatingMiniDock({
                   ...noDragRegionStyle,
                   position: 'relative',
                   boxSizing: 'border-box',
-                  width: layout.width ? `min(${layout.width}px, calc(100vw - 16px))` : '100%',
+                  width: '100%',
                   height: layout.height ?? (id === 'audio' ? undefined : meta.defaultHeight),
                   maxHeight: 'calc(100vh - 120px)',
                   transform: `translate(${layout.x}px, ${layout.y}px)`,

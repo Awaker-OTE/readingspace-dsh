@@ -201,6 +201,11 @@ export class ReadingSpaceChatActions {
             id: card.id,
             quote: card.content.length > 600 ? `${card.content.slice(0, 600)}…` : card.content,
             source: location ? `${source} · ${location}` : source,
+            origin: {
+              target: card.archiveId || card.filePath,
+              quote: card.content.slice(0, 600),
+              ...(card.archiveId && page ? { pageNumber: page } : {}),
+            },
           }
         }),
       }
@@ -307,10 +312,59 @@ export class ReadingSpaceChatActions {
       if (action.result) return action
       const ids: string[] = Array.isArray(submission.selectedIds) ? [...new Set(submission.selectedIds)] : []
       if (!ids.length || ids.some((id) => !action.excerpts.some((item) => item.id === id))) {
-        throw new Error('请勾选这条回答中要加入速记的摘录')
+        throw new Error('请勾选这条回答中要使用的摘录')
       }
       const cards = (await store.getAllHighlights()).filter((card) => ids.includes(card.id))
       if (cards.length !== ids.length) throw new Error('有摘录已被删除，请重新查找后再保存')
+      if (submission.target === 'mindmap') {
+        if (!this.config.isStandaloneMode()) throw new Error('请切回 ReadingSpace 独立空间后生成导图')
+        const mapId = 'mind-chat-' + action.id
+        const prior = (await store.listMindMaps()).find((doc) => doc.id === mapId)
+        const grouped = new Map<string, typeof cards>()
+        for (const card of cards) {
+          const key = card.archiveId || card.filePath
+          const group = grouped.get(key) ?? []
+          group.push(card)
+          grouped.set(key, group)
+        }
+        const rootTitle = grouped.size === 1 && cards[0].sourceTitle ? cards[0].sourceTitle + ' · 摘录' : '摘录思维导图'
+        signal.throwIfAborted()
+        const doc = prior ?? await store.saveMindMap({
+          id: mapId,
+          title: rootTitle,
+          root: {
+            id: 'root',
+            text: rootTitle,
+            children: [...grouped.values()].map((group, index) => {
+              const chapters = new Map<string, typeof cards>()
+              for (const card of group) {
+                const title = card.meta?.chapterTitle || '摘录'
+                const section = chapters.get(title) ?? []
+                section.push(card)
+                chapters.set(title, section)
+              }
+              return {
+                id: 'book-' + index,
+                text: group[0].sourceTitle || basename(group[0].filePath) || '文献',
+                linkedArchiveId: group[0].archiveId,
+                children: [...chapters.entries()].map(([chapter, entries], i) => ({
+                  id: 'chapter-' + index + '-' + i,
+                  text: chapter,
+                  children: entries.map((card) => ({
+                    id: 'excerpt-' + card.id,
+                    text: card.cardTitle || card.content.slice(0, 140),
+                    linkedHighlightId: card.id,
+                    children: [],
+                  })),
+                })),
+              }
+            }),
+          },
+        })
+        action.result = { selectedIds: ids, count: ids.length, mindMap: { id: doc.id, title: doc.title } }
+        await atomicWriteUtf8(path, JSON.stringify({ action, files, library }))
+        return action
+      }
       const staged = new Set((await store.listSynapsePrompts()).map(({ id }) => id))
       for (const card of cards) {
         signal.throwIfAborted()

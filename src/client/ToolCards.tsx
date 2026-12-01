@@ -27,7 +27,7 @@ const TOOL_TITLES: Record<string, string> = {
   rs_search_knowledge: 'ReadingSpace 全空间跨维检索',
   rs_save_card_or_note: 'ReadingSpace 洞见沉淀回写',
   rs_upsert_mindmap: 'ReadingSpace 思维导图构建',
-  rs_show_widget: 'ReadingSpace 可视化图表生成',
+  rs_show_widget: 'ReadingSpace 可视画布生成',
 }
 
 const noopSubscribe = () => () => {}
@@ -242,13 +242,13 @@ export function ReadingSpaceToolCard({
             const chartId = typeof vw?.id === 'string' ? vw.id : undefined
             return (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已生成可视化图表《{chartTitle}》</span>
+                <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已生成可视画布《{chartTitle}》</span>
                 {uiStore && (
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
                     aria-label="侧栏查看图表"
-                    title="在右侧栏「可视化图表」Tab 中打开"
+                    title="在右侧栏「可视画布」Tab 中打开"
                     onClick={() => uiStore.openVisualChartsSidebar({ focusChartId: chartId, subTab: 'session' })}
                   >
                     <RsBtnLabel

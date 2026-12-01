@@ -26,7 +26,7 @@
   </a>
 </p>
 
-ReadingSpace unifies document collection, immersive reading, three-state semantic annotations, staging notes, mind maps, visual charts, audio playback, and **DSH conversations** inside one local-first workspace. Every excerpt, flashcard, and mind-map node retains an anchor back to its source passage so you can verify context in one click or bring it directly into chat.
+ReadingSpace unifies document collection, immersive reading, three-state semantic annotations, staging notes, mind maps, visual canvas, audio playback, and **DSH conversations** inside one local-first workspace. Every excerpt, flashcard, and mind-map node retains an anchor back to its source passage so you can verify context in one click or bring it directly into chat.
 
 ---
 
@@ -36,7 +36,7 @@ ReadingSpace unifies document collection, immersive reading, three-state semanti
 flowchart LR
   A["Collect Literature<br/>PDF · EPUB · MD · Web · WeRead"] --> B["Read & Annotate<br/>Claims · Evidence · Open Questions"]
   B --> C["Stage & Converse<br/>@ Mentions · Companion Sidebar · /rs Panels"]
-  C --> D["Synthesize & Retain<br/>Mind Maps · Visual Charts · SRS Flashcards"]
+  C --> D["Synthesize & Retain<br/>Mind Maps · Visual Canvas · SRS Flashcards"]
   D -. "Jump back to exact chapter & page" .-> B
 ```
 
@@ -63,7 +63,7 @@ Refresh the page or restart DSH when prompted, verify `dsh-readingspace` is enab
 
 ### 2. Get Started in 30 Seconds
 
-1. **Open the Workbench or Companion Sidebar**: Click `ReadingSpace` in the top conversation bar to enter the full-screen workbench (or toggle the side-by-side companion sidebar), and use `RS Quick Hub` (`RS 快捷台`) for instant access to staging items, todos, and visual charts.
+1. **Open the Workbench or Companion Sidebar**: Click `ReadingSpace` in the top conversation bar to enter the full-screen workbench (or toggle the side-by-side companion sidebar), and use `RS Quick Hub` (`RS 快捷台`) for instant access to staging items, todos, and visual canvas charts.
 2. **Act Directly from Chat**: Send `RS` (or type `/rs`) in a configured DSH chat to open the interactive action panel below the reply—import PDFs, search your library, pick recent excerpts, or schedule reading reminders. Type `@` in the composer to reference books, excerpts, or mind-map nodes.
 3. **Ask DSH How Any Feature Works**: Ask *"How do I import a local PDF in ReadingSpace?"* or *"How do I sync WeRead?"* in chat—`rs_help` searches the bundled guide for your installed version and replies with step-by-step instructions and original screenshots.
 
@@ -73,8 +73,8 @@ Refresh the page or restart DSH when prompted, verify `dsh-readingspace` is enab
 
 ### 1. Multi-Source Library & Three-State Immersive Reading
 
-- **Flexible Ingestion**: Import local `PDF` (up to 128 MiB), `EPUB`, and `Markdown` files; clip clean articles and images from **web URLs, WeChat Official Accounts, and Xiaohongshu**; sync WeRead shelves via QR code; or draft standalone manuscripts.
-- **Three-State Semantic Marks**: Distinguish **Highlights (Core Claims)**, **Underlines (Supporting Evidence)**, and **Wavy Lines (Questions to Verify)** with an extensible 12-color semantic palette, `#tag` filtering, parent-child cards, and batch editing.
+- **Flexible Ingestion & Dual-View Bookshelf**: Import local `PDF` (up to 128 MiB), `EPUB`, and `Markdown` files; clip clean articles and images from **web URLs, WeChat Official Accounts, and Xiaohongshu**; sync WeRead shelves via QR code (ordered naturally by chapter and in-chapter character offset); or draft standalone manuscripts. Browse literature in **Card View (Modern Gallery vs. Classic Vertical Progress Pillar)** or **High-Density List View** with 6-way sorting, inline reading-status switching (with WeRead remote status diff & restore), and metadata popovers.
+- **Three-State Semantic Marks & Smart Chapter Ordering**: Distinguish **Highlights (Core Claims)**, **Underlines (Supporting Evidence)**, and **Wavy Lines (Questions to Verify)** with an extensible 12-color semantic palette, `#tag` / feature / time-span filters, automatic **in-book chapter-order sorting** when filtering a single book, optional card timestamps, and per-card sync archive details.
 - **Reading Aids**: Capture **region excerpts** on scanned PDFs or figures, toggle one-click **AI bilingual view** on Markdown documents, and select any phrase for instant AI explanation, translation, dictionary lookup (Youdao / Bing), and pronunciation.
 
 <table>
@@ -109,11 +109,11 @@ Refresh the page or restart DSH when prompted, verify `dsh-readingspace` is enab
   </tr>
 </table>
 
-### 3. Visual Replies & Dedicated Visual Charts Library
+### 3. Visual Replies & Dedicated Visual Canvas Library
 
 - **On-Demand or Per-Turn Diagrams**: When breaking down architectures, workflows, comparisons, or timelines, the model can invoke `rs_show_widget` to render theme-adaptive interactive SVG / HTML diagram cards.
-- **Four Instant Placement Surfaces**: Route visual replies to the **Reply Tail (default)**, **Inside the ReadingSpace Reply Panel**, the **Dedicated Right-Sidebar "Visual Charts" Tab**, or the **Top "RS Quick Hub"**—switching placement migrates current and historical charts immediately, with optional auto-open toggles.
-- **Curate & Reuse**: Bookmark charts into your standalone library, inspect in full-screen zoom, jump back to the originating conversation, export SVG files, or batch-send key takeaways to the staging board.
+- **Four Instant Placement Surfaces**: Route visual replies to the **Reply Tail (default)**, **Inside the ReadingSpace Reply Panel**, the **Dedicated Right-Sidebar "Visual Canvas" Tab**, or the **Top "RS Quick Hub"**—switching placement migrates current and historical charts immediately, with optional auto-open toggles.
+- **Current Chat, All History & Starred Library**. Visual Canvas supports configurable history archiving, starring from the zoom preview, and clearing unstarred history. Deletions persist across backup restores. Import `.svg` or `.html` files or paste code for a live, isolated preview.
 
 <table>
   <tr>
@@ -122,8 +122,8 @@ Refresh the page or restart DSH when prompted, verify `dsh-readingspace` is enab
       <br /><sub>Theme-adaptive visual reply diagram below an assistant turn</sub>
     </td>
     <td width="50%" align="center">
-      <a href="assets/user-guide/images/visual-charts-sidebar.png"><img src="assets/user-guide/images/visual-charts-sidebar.png" alt="Visual Charts right-sidebar tab and saved library" /></a>
-      <br /><sub>Dedicated "Visual Charts" right-sidebar tab and saved library</sub>
+      <a href="assets/user-guide/images/visual-charts-sidebar.png"><img src="assets/user-guide/images/visual-charts-sidebar.png" alt="Visual Canvas right-sidebar tab and saved library" /></a>
+      <br /><sub>Dedicated "Visual Canvas" right-sidebar tab and saved library</sub>
     </td>
   </tr>
 </table>
@@ -149,14 +149,14 @@ Refresh the page or restart DSH when prompted, verify `dsh-readingspace` is enab
 ### 5. Quick Notes, Reading Todos, Staging Board & SRS Flashcards
 
 - **Fleeting Notes & Reading Todos**: Capture quick insights or schedule reading tasks with reminders, recurrence rules, priorities, linked books, and `.ics` calendar export.
-- **Synapse Staging Board**: Collect excerpts across books, pin and reorder items, merge fragments with a custom prompt, and insert the assembled brief straight into the DSH composer—or convert items into notes and todos.
+- **Staging Board**: Collect excerpts across books, pin and reorder items, merge fragments with a custom prompt, and insert the assembled brief straight into the DSH composer—or convert items into notes and todos.
 - **SRS Vocabulary & Concept Flashcards**: Turn word lookups or highlight cards into spaced-repetition flashcards with three self-test modes (Term → Meaning, Context Cloze, Audio Recall).
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <a href="assets/user-guide/images/synapse.png"><img src="assets/user-guide/images/synapse.png" alt="Reading todos and Synapse staging board" /></a>
-      <br /><sub>Reading todos alongside the Synapse staging board</sub>
+      <a href="assets/user-guide/images/synapse.png"><img src="assets/user-guide/images/synapse.png" alt="Reading todos and staging board" /></a>
+      <br /><sub>Reading todos alongside the staging board</sub>
     </td>
     <td width="50%" align="center">
       <a href="assets/user-guide/images/flash-review.png"><img src="assets/user-guide/images/flash-review.png" alt="Spaced-repetition flashcard review" /></a>
@@ -192,7 +192,7 @@ ReadingSpace works offline out of the box. Every external integration is opt-in:
 
 | Integration | Capabilities | Platform & Safety Notes |
 | --- | --- | --- |
-| **WeRead Sync** | QR-code sign-in for incremental or full sync of shelves, highlights, notes, and reading progress, plus TXT / HTML / Markdown export parsing. | Incremental sync preserves your local annotation edits and tags without overwriting them. |
+| **WeRead Sync** | Manage QR sign-in and session renewal from Ecosystem Connectors. Sync highlights, Doodle snapshots, thoughts, and reading progress for selected books or an entire shelf. Review deletions from complete snapshots or import TXT, HTML, and Markdown exports. | Local edits and deletions persist across syncs. Each thought can be compared with its remote version. Book data is isolated by account and sync honors server cooldowns. Stop the current batch, review its timestamp and result, or resume the remaining books. |
 | **Obsidian Connector** | Supports **Mode A (direct vault mount)** and **Mode B (standalone DSH library with on-demand import / export / two-way merge)**. | **Strict Safety Boundary**: Cleanup, purge, and delete actions inside ReadingSpace operate strictly on `~/.dsh/readingspace` and never delete or overwrite files inside an external `.obsidian` vault. |
 | **TickTick / Dida365** | Connects to `dida365.com` or `ticktick.com` via official OpenAPI for two-way reading todo and completion sync. | Fine-grained toggles for auto-push on creation, completion reconciliation, and deletion sync. |
 | **Browser Extension & MarginNote 4** | Runs an authenticated local bridge on `127.0.0.1:27124` to receive web clips and MarginNote 4 excerpts. | Requires loopback reachability from the sender (supported on Desktop and local Web hosts). |
@@ -212,9 +212,9 @@ The bundled Chinese guide **[guide.zh-CN.md](assets/user-guide/guide.zh-CN.md)**
 | **[3. Import & Manage Literature](assets/user-guide/guide.zh-CN.md#导入与管理藏书文献)** | Local PDF / EPUB / MD import, web / WeChat / Xiaohongshu clipping, manuscripts, WeRead text & QR sync, tag filtering, and batch management |
 | **[4. Immersive Reading & Annotations](assets/user-guide/guide.zh-CN.md#沉浸阅读与批注)** | Three-state annotations, margin notes, annotation export, AI bilingual Markdown, EPUB chapters, and PDF page jump & region capture |
 | **[5. Quick AI, Cards & Flashcards](assets/user-guide/guide.zh-CN.md#ai-速查卡片与闪卡)** | Selection toolbar & model routing, instant AI explain/translate, online dictionaries, card batch editing, and SRS flashcard creation & review |
-| **[6. Notes, Todos & Staging Board](assets/user-guide/guide.zh-CN.md#闪念待办与速记板)** | Fleeting notes, recurring reading reminders, `.ics` export, Synapse board ordering/merging into chat, and note/todo conversions |
+| **[6. Notes, Todos & Staging Board](assets/user-guide/guide.zh-CN.md#闪念待办与速记板)** | Fleeting notes, recurring reading reminders, `.ics` export, staging board ordering/merging into chat, and note/todo conversions |
 | **[7. Mind Maps](assets/user-guide/guide.zh-CN.md#思维导图)** | Mind map gallery & batch actions, canvas editing & 5 card styles, AI extraction from books/highlights, chat write-back, and multi-format export |
-| **[8. Visual Charts](assets/user-guide/guide.zh-CN.md#可视化图表)** | Searching saved visual charts, category filters, full-screen zoom, batch staging, and SVG export |
+| **[8. Visual Canvas](assets/user-guide/guide.zh-CN.md#可视画布)** | Searching saved visual charts, category filters, full-screen zoom, batch staging, and SVG export |
 | **[9. Audio Playback](assets/user-guide/guide.zh-CN.md#音频朗读)** | Selection & full-book playback, queue management, continuous play, and switching between System Speech, Edge TTS, and Cloud TTS |
 | **[10. DSH Chat Actions](assets/user-guide/guide.zh-CN.md#dsh-对话联动)** | `@` context mentions, multi-turn Q&A export, and in-reply panels for PDF import, excerpt picking, reminders, search, dictionary, flashcards, and mind maps |
 | **[11. Search, Storage & Backup](assets/user-guide/guide.zh-CN.md#搜索存储和备份)** | Global cross-space search, library storage metrics, full `.zip` backup export, and merge/overwrite restore |
@@ -240,7 +240,7 @@ Under **Settings & Connectors → AI Models and Prompts → DSH Chat Integration
 | Tool | Purpose |
 | --- | --- |
 | `rs_help` | Searches the bundled user guide for exact steps, prerequisites, and original screenshot links. |
-| `rs_prepare_action` | Prepares interactive in-reply forms for PDF import, recent excerpt selection, or reading reminders for user confirmation. |
+| `rs_prepare_action` | Opens forms for PDF import, excerpt selection, or reading reminders. Selected excerpts can open their source, go to the staging board, or form a mind map. |
 | `rs_show_widget` | Renders theme-adaptive SVG / HTML visual reply diagrams and routes them to the selected display surface. |
 | `rs_overview` | Reads library summary metrics (reading status counts, annotations, notes/todos, mind maps, and recent activity). |
 | `rs_list_library` | Lists books, articles, and Markdown documents filtered by reading status or keyword. |
@@ -262,7 +262,7 @@ See [`src/host/tools.ts`](src/host/tools.ts) for full schemas and [`assets/readi
 
 - [`src/core/`](src/core/): Data models, standalone library store (`~/.dsh/readingspace`), EPUB parser, visual widget sanitizer, seed content, and unit tests.
 - [`src/host/`](src/host/): Cordis lifecycle ([`src/index.ts`](src/index.ts)), same-origin RPC & binary/SSE routes, native DSH LLM runtime, web article extractor, WeRead / Obsidian / TickTick sync services, Edge & Cloud TTS, and `rs_*` tools.
-- [`src/client/`](src/client/): React workbench & companion sidebar UI, Markdown / EPUB / PDF readers, three-state annotation & SRS flashcard views, Synapse staging board, MindMap canvas, Visual Charts library, and DSH chat integration.
+- [`src/client/`](src/client/): React workbench & companion sidebar UI, Markdown / EPUB / PDF readers, three-state annotation & SRS flashcard views, staging board, MindMap canvas, Visual Canvas library, and DSH chat integration.
 
 ### Verification & Local Install
 
