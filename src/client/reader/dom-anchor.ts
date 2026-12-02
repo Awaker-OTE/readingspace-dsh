@@ -101,6 +101,32 @@ export function extractSelectionSurroundingContext(
 }
 
 /**
+ * Extract the active hierarchical heading trail (`h1` ~ `h6`) preceding `range` inside `container`,
+ * used for MarginNote-style TOC / Chapter auto-grouping into MindMaps.
+ */
+export function resolveDomHeadingTrail(container: HTMLElement, range: Range): string[] {
+  const headings = container.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')
+  const stack: Array<{ level: number; text: string }> = []
+  const target = range.startContainer
+  for (const h of headings) {
+    const pos = h.compareDocumentPosition(target)
+    const isBeforeOrContaining =
+      h === target ||
+      Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING) ||
+      Boolean(pos & Node.DOCUMENT_POSITION_CONTAINED_BY)
+    if (!isBeforeOrContaining) break
+    const text = (h.textContent || '').replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    const level = Number(h.tagName.slice(1)) || 2
+    while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+      stack.pop()
+    }
+    stack.push({ level, text })
+  }
+  return stack.map((s) => s.text)
+}
+
+/**
  * Build an Obsidian & W3C `TextQuoteSelector` compatible anchor from a live DOM `Range`.
  */
 export function buildDomSelectionAnchor(
@@ -121,6 +147,7 @@ export function buildDomSelectionAnchor(
   position: number
   endPosition: number
   meta: HighlightAnchorMeta
+  sectionPath: string[]
 } | null {
   const selectedText = range.toString().trim()
   if (selectedText.length < 1) return null
@@ -192,6 +219,17 @@ export function buildDomSelectionAnchor(
     meta.messageId = options?.messageId
   }
 
+  const domTrail = resolveDomHeadingTrail(container, range)
+  const sectionPath: string[] = []
+  if (options?.chapterTitle?.trim()) {
+    sectionPath.push(options.chapterTitle.trim())
+  }
+  for (const item of domTrail) {
+    if (!sectionPath.some((existing) => existing.toLowerCase() === item.toLowerCase())) {
+      sectionPath.push(item)
+    }
+  }
+
   return {
     selectedText: exact,
     sentence,
@@ -199,6 +237,7 @@ export function buildDomSelectionAnchor(
     position: rawStart,
     endPosition: rawEnd,
     meta,
+    sectionPath,
   }
 }
 

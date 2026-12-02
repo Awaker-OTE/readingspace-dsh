@@ -5,53 +5,66 @@
  * - DSH Configured AI Model Pool & Prompt Configuration State
  * - Verified Edge Neural Speech + Multi-Cloud AI TTS + Honest Local Fallback Indicator
  */
-import type {
-  AiPromptsConfig,
-  ArchiveCardStyle,
-  ArchiveSortBy,
-  ArchiveViewMode,
-  BuiltinHighlightColor,
-  ButtonDisplayMode,
-  SelectionToolbarRows,
-  ColorLabelsConfig,
-  DshConfiguredModelOption,
-  DshModelRoute,
-  EdgeCompanionStatus,
-  HeatmapPaletteId,
-  HighlightAnchorMeta,
-  HighlightPaletteItem,
-  HighlightSortBy,
-  HomeWidgetLayoutItem,
-  IconStyle,
-  MindCardStyle,
-  MiniDockChatCorner,
-  MiniDockPanelId,
-  QuickNoteRecord,
-  QuickQueryEngineMode,
-  QuickQueryTemplate,
-  ReaderFontFamily,
-  ReaderPageWidth,
-  ReaderPagingMode,
-  ReaderPaperTone,
-  ReaderTypographyPrefs,
-  ReadingGoalsConfig,
-  RsColorMode,
-  RsSkinId,
-  RsThemeId,
-  SettingsTabId,
-  SortDirection,
-  SpaceId,
-  SynapseConvertBehavior,
-  ToolbarId,
-  TtsEngineConfig,
-  TtsProviderKind,
-  VisualChartDoc,
-  VisualChartSubTab,
+import {
+  DEFAULT_READING_STATUS_STYLES,
+  normalizeReadingStatusStyles,
+  type AiPromptsConfig,
+  type AnnotationStyle,
+  type ArchiveCardStyle,
+  type ArchiveSortBy,
+  type ArchiveViewMode,
+  type BuiltinHighlightColor,
+  type ButtonDisplayMode,
+  type SelectionToolbarRows,
+  type ColorLabelsConfig,
+  type DshConfiguredModelOption,
+  type DshModelRoute,
+  type EdgeCompanionStatus,
+  type ExcerptAutoMindGroupMode,
+  type ExcerptAutoMindWriteAction,
+  type HeatmapPaletteId,
+  type HighlightAnchorMeta,
+  type HighlightCardLayout,
+  type HighlightColor,
+  type HighlightPaletteItem,
+  type HighlightSortBy,
+  type HomeWidgetLayoutItem,
+  type IconStyle,
+  type MindCardStyle,
+  type MiniDockChatCorner,
+  type MiniDockPanelId,
+  type QuickNoteRecord,
+  type QuickQueryEngineMode,
+  type QuickQueryTemplate,
+  type ReaderFontFamily,
+  type ReaderPageWidth,
+  type ReaderPagingMode,
+  type ReaderPaperTone,
+  type ReaderTypographyPrefs,
+  type ReadingGoalsConfig,
+  type ReadingStatusStylesConfig,
+  type RsColorMode,
+  type RsSkinId,
+  type RsThemeId,
+  type SettingsTabId,
+  type SortDirection,
+  type SpaceId,
+  type SynapseConvertBehavior,
+  type ToolbarId,
+  type TtsEngineConfig,
+  type TtsProviderKind,
+  type VisualChartDoc,
+  type VisualChartSubTab,
 } from '../core/types.ts'
 import { moveListItem } from '../core/list-order.ts'
 import { normalizeChatIntegration, type ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
 import type { VisualReplyTurnPayload } from '../core/visual-widget.ts'
 import type { MiniPanelLayout } from './mini-panel-geometry.ts'
+import type {
+  CrossSpaceTransferPayload,
+  TransferDestKind,
+} from './spaces/CrossSpaceTransferPopover.tsx'
+import type { MindMapWritebackProposal } from './chat-integration/MindMapWritebackCard.tsx'
 import {
   CLIENT_DEFAULT_AI_PROMPTS,
   CLIENT_DEFAULT_COLOR_LABELS,
@@ -93,9 +106,13 @@ const ARCHIVE_SORT_ORDER_STORAGE_KEY = 'dsh-readingspace:archive-sort-order:v1'
 const HIGHLIGHT_SORT_BY_STORAGE_KEY = 'dsh-readingspace:highlight-sort-by:v1'
 const HIGHLIGHT_SORT_ORDER_STORAGE_KEY = 'dsh-readingspace:highlight-sort-order:v1'
 const SHOW_CARD_TS_STORAGE_KEY = 'dsh-readingspace:show-card-ts:v1'
+const SHOW_CARD_TAGS_STORAGE_KEY = 'dsh-readingspace:show-card-tags:v1'
+const HIGHLIGHT_CARD_LAYOUT_STORAGE_KEY = 'dsh-readingspace:highlight-card-layout:v1'
+const READING_STATUS_STYLES_STORAGE_KEY = 'dsh-readingspace:reading-status-styles:v1'
 const HOME_WIDGETS_STORAGE_KEY = 'dsh-readingspace:home-widgets:v1'
 const SYNAPSE_CONVERT_STORAGE_KEY = 'dsh-readingspace:synapse-convert:v1'
 const MINIDOCK_CORNER_STORAGE_KEY = 'dsh-readingspace:minidock-corner:v1'
+const MINIDOCK_PERSIST_STORAGE_KEY = 'dsh-readingspace:minidock-persistent:v1'
 const MINIPANEL_POS_STORAGE_KEY = 'dsh-readingspace:minipanel-pos:v1'
 const POMODORO_SOUND_STORAGE_KEY = 'dsh-readingspace:pomodoro-sound:v1'
 const READER_PREFS_STORAGE_KEY = 'dsh-readingspace:reader-prefs:v1'
@@ -324,6 +341,19 @@ function readCachedMiniDockCorner(): MiniDockChatCorner {
     /* ignore */
   }
   return 'bottom-right'
+}
+
+function readCachedPersistentMiniDock(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(MINIDOCK_PERSIST_STORAGE_KEY)
+      if (v === 'false') return false
+      if (v === 'true') return true
+    }
+  } catch {
+    /* ignore */
+  }
+  return true
 }
 
 function readCachedMiniPanelPositions(): Partial<Record<MiniDockPanelId, MiniPanelLayout>> {
@@ -650,11 +680,15 @@ export interface ReadingSpaceUiState {
   archiveSortOrder: SortDirection
   highlightSortBy: HighlightSortBy
   highlightViewMode: ArchiveViewMode
+  highlightCardLayout: HighlightCardLayout
   highlightSortOrder: SortDirection
   showCardTimestamp: boolean
+  showCardTags: boolean
+  readingStatusStyles: ReadingStatusStylesConfig
   homeWidgets: HomeWidgetLayoutItem[]
   synapseConvertBehavior: SynapseConvertBehavior
   miniDockChatCorner: MiniDockChatCorner
+  persistentMiniDock: boolean
   miniPanelPositions: Partial<Record<MiniDockPanelId, MiniPanelLayout>>
   pomodoroSoundEnabled: boolean
   floatingPomodoroOpen: boolean
@@ -672,6 +706,15 @@ export interface ReadingSpaceUiState {
 
   selectedMindMapId: string | null
   focusedMindNodeId: string | null
+  mindMapSyncSeq: number
+  activeMindSelection: { mindMapId: string; nodeId: string; nodeText: string } | null
+
+  readerAutoMindEnabled: boolean
+  readerAutoMindTargetMapId: string | null
+  readerAutoMindStyle: AnnotationStyle
+  readerAutoMindColor: HighlightColor
+  readerAutoMindGroupMode: ExcerptAutoMindGroupMode
+  readerAutoMindWriteAction: ExcerptAutoMindWriteAction
 
   highlightArchiveFilter: string | null
   archiveQuickModal: 'none' | 'url' | 'create' | 'weread'
@@ -689,7 +732,7 @@ export interface ReadingSpaceUiState {
   starredVisualWidgetIds: string[]
   quickHubOpen: boolean
   quickHubPinned: boolean
-  quickHubTab: 'tools' | 'charts'
+  quickHubTab: 'tools' | 'synapse' | 'charts'
   quickHubFocusChartId: string | null
 
   miniPanels: Record<MiniDockPanelId, MiniPanelSlotState>
@@ -717,6 +760,11 @@ export interface ReadingSpaceUiState {
   statusNotice: import('../core/types.ts').ReadingSpaceStatusNotice | null
 
   multiTurnClipSessionId: string | null
+  transferModal: {
+    payload: CrossSpaceTransferPayload
+    initialDest?: TransferDestKind
+  } | null
+  mindMapWritebackModal: MindMapWritebackProposal | null
 
   totalHighlightsBadge: number
   synapseStagingBadge: number
@@ -745,6 +793,8 @@ const DEFAULT_MINI_PANELS: Record<MiniDockPanelId, MiniPanelSlotState> = {
   mind: { open: false, collapsed: false, pinned: false },
   reader: { open: false, collapsed: false, pinned: false },
   synapse: { open: false, collapsed: false, pinned: false },
+  charts: { open: false, collapsed: false, pinned: false },
+  tools: { open: false, collapsed: false, pinned: false },
   audio: { open: false, collapsed: false, pinned: false },
 }
 
@@ -825,9 +875,37 @@ export class ReadingSpaceUiStore {
         return false
       }
     })(),
+    highlightCardLayout: ((): HighlightCardLayout => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(HIGHLIGHT_CARD_LAYOUT_STORAGE_KEY) === 'masonry'
+          ? 'masonry'
+          : 'grid'
+      } catch {
+        return 'grid'
+      }
+    })(),
+    showCardTags: ((): boolean => {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(SHOW_CARD_TAGS_STORAGE_KEY) === 'true'
+      } catch {
+        return false
+      }
+    })(),
+    readingStatusStyles: ((): ReadingStatusStylesConfig => {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = localStorage.getItem(READING_STATUS_STYLES_STORAGE_KEY)
+          if (raw) return normalizeReadingStatusStyles(JSON.parse(raw))
+        }
+      } catch {
+        /* ignore */
+      }
+      return { ...DEFAULT_READING_STATUS_STYLES }
+    })(),
     homeWidgets: readCachedHomeWidgets(),
     synapseConvertBehavior: readCachedSynapseConvert(),
     miniDockChatCorner: readCachedMiniDockCorner(),
+    persistentMiniDock: readCachedPersistentMiniDock(),
     miniPanelPositions: readCachedMiniPanelPositions(),
     pomodoroSoundEnabled: readCachedPomodoroSound(),
     floatingPomodoroOpen: false,
@@ -852,6 +930,14 @@ export class ReadingSpaceUiStore {
     })(),
     selectedMindMapId: null,
     focusedMindNodeId: null,
+    mindMapSyncSeq: 0,
+    activeMindSelection: null,
+    readerAutoMindEnabled: false,
+    readerAutoMindTargetMapId: null,
+    readerAutoMindStyle: 'highlight',
+    readerAutoMindColor: 'yellow',
+    readerAutoMindGroupMode: 'selected-node',
+    readerAutoMindWriteAction: 'child',
     highlightArchiveFilter: null,
     archiveQuickModal: 'none',
     archiveWeReadImport: null,
@@ -870,7 +956,7 @@ export class ReadingSpaceUiStore {
     quickHubTab: 'tools',
     quickHubFocusChartId: null,
     miniPanels: structuredClone(DEFAULT_MINI_PANELS),
-    miniDockOrder: ['reader', 'mind', 'query', 'synapse', 'audio'],
+    miniDockOrder: ['tools', 'synapse', 'charts', 'reader', 'mind', 'query', 'audio'],
     quickQuery: null,
     quickTemplates: CLIENT_DEFAULT_QUICK_TEMPLATES.map((t) => ({ ...t })),
     dshModels: [],
@@ -888,6 +974,8 @@ export class ReadingSpaceUiStore {
     dueReminderTodo: null,
     statusNotice: null,
     multiTurnClipSessionId: null,
+    transferModal: null,
+    mindMapWritebackModal: null,
     totalHighlightsBadge: 0,
     synapseStagingBadge: 0,
     refreshTick: 0,
@@ -1077,10 +1165,23 @@ export class ReadingSpaceUiStore {
     }
   }
 
-  setQuickHubTab = (tab: 'tools' | 'charts', focusChartId?: string | null): void => {
+  setQuickHubTab = (tab: 'tools' | 'synapse' | 'charts', focusChartId?: string | null): void => {
     this.emit({
       quickHubTab: tab,
       ...(focusChartId !== undefined ? { quickHubFocusChartId: focusChartId } : {}),
+    })
+  }
+
+  dockQuickHubTabToCorner = (tab: 'tools' | 'synapse' | 'charts' = this.state.quickHubTab): void => {
+    const panelId: MiniDockPanelId =
+      tab === 'synapse' ? 'synapse' : tab === 'charts' ? 'charts' : 'tools'
+    const cur = this.state.miniPanels[panelId]
+    this.emit({
+      quickHubOpen: false,
+      miniPanels: {
+        ...this.state.miniPanels,
+        [panelId]: { ...cur, open: true, collapsed: false },
+      },
     })
   }
 
@@ -1454,6 +1555,84 @@ export class ReadingSpaceUiStore {
     }
   }
 
+  setPersistentMiniDock = (enabled: boolean, persist = true): void => {
+    const valid = Boolean(enabled)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(MINIDOCK_PERSIST_STORAGE_KEY, String(valid))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ persistentMiniDock: valid })
+    if (persist) {
+      void rsApi.updateConfig({ persistentMiniDock: valid }).catch(() => {})
+    }
+  }
+
+  setReaderAutoMindEnabled = (enabled: boolean, targetMapId?: string | null): void => {
+    this.emit({
+      readerAutoMindEnabled: Boolean(enabled),
+      ...(targetMapId !== undefined ? { readerAutoMindTargetMapId: targetMapId } : {}),
+    })
+  }
+
+  setReaderAutoMindTargetMapId = (targetMapId: string | null): void => {
+    this.emit({ readerAutoMindTargetMapId: targetMapId })
+  }
+
+  setReaderAutoMindPrefs = (
+    patch: {
+      style?: AnnotationStyle
+      color?: HighlightColor
+      groupMode?: ExcerptAutoMindGroupMode
+      writeAction?: ExcerptAutoMindWriteAction
+    },
+    persist = true,
+  ): void => {
+    const next: Partial<ReadingSpaceUiState> = {}
+    const cfgPatch: {
+      readerAutoMindStyle?: AnnotationStyle
+      readerAutoMindColor?: HighlightColor
+      readerAutoMindGroupMode?: ExcerptAutoMindGroupMode
+      readerAutoMindWriteAction?: ExcerptAutoMindWriteAction
+    } = {}
+    if (patch.style) {
+      next.readerAutoMindStyle = patch.style
+      cfgPatch.readerAutoMindStyle = patch.style
+    }
+    if (patch.color) {
+      next.readerAutoMindColor = patch.color
+      cfgPatch.readerAutoMindColor = patch.color
+    }
+    if (patch.groupMode) {
+      next.readerAutoMindGroupMode = patch.groupMode
+      cfgPatch.readerAutoMindGroupMode = patch.groupMode
+    }
+    if (patch.writeAction) {
+      next.readerAutoMindWriteAction = patch.writeAction
+      cfgPatch.readerAutoMindWriteAction = patch.writeAction
+    }
+    if (Object.keys(next).length > 0) {
+      this.emit(next)
+      if (persist) {
+        void rsApi.updateConfig(cfgPatch).catch(() => {})
+      }
+    }
+  }
+
+  setActiveMindSelection = (sel: { mindMapId: string; nodeId: string; nodeText: string } | null): void => {
+    const cur = this.state.activeMindSelection
+    if (
+      cur?.mindMapId === sel?.mindMapId &&
+      cur?.nodeId === sel?.nodeId &&
+      cur?.nodeText === sel?.nodeText
+    ) {
+      return
+    }
+    this.emit({ activeMindSelection: sel })
+  }
+
   setMiniPanelPosition = (id: MiniDockPanelId, pos: MiniPanelLayout | null): void => {
     const next = { ...(this.state.miniPanelPositions ?? {}) }
     if (pos) next[id] = { ...next[id], ...pos }
@@ -1649,11 +1828,19 @@ export class ReadingSpaceUiStore {
       archiveSortOrder?: SortDirection
       highlightSortBy?: HighlightSortBy
       highlightViewMode?: ArchiveViewMode
+      highlightCardLayout?: HighlightCardLayout
       highlightSortOrder?: SortDirection
       showCardTimestamp?: boolean
+      showCardTags?: boolean
+      readingStatusStyles?: ReadingStatusStylesConfig
       homeWidgets?: HomeWidgetLayoutItem[]
       synapseConvertBehavior?: SynapseConvertBehavior
       miniDockChatCorner?: MiniDockChatCorner
+      persistentMiniDock?: boolean
+      readerAutoMindStyle?: AnnotationStyle
+      readerAutoMindColor?: HighlightColor
+      readerAutoMindGroupMode?: ExcerptAutoMindGroupMode
+      readerAutoMindWriteAction?: ExcerptAutoMindWriteAction
       pomodoroSoundEnabled?: boolean
       uiSkin?: RsSkinId
       heatmapPalette?: HeatmapPaletteId
@@ -1714,11 +1901,21 @@ export class ReadingSpaceUiStore {
       ...(extras?.archiveSortOrder ? { archiveSortOrder: extras.archiveSortOrder } : {}),
       ...(extras?.highlightSortBy ? { highlightSortBy: extras.highlightSortBy } : {}),
       ...(extras?.highlightViewMode ? { highlightViewMode: extras.highlightViewMode } : {}),
+      ...(extras?.highlightCardLayout ? { highlightCardLayout: extras.highlightCardLayout } : {}),
       ...(extras?.highlightSortOrder ? { highlightSortOrder: extras.highlightSortOrder } : {}),
       ...(extras?.showCardTimestamp !== undefined ? { showCardTimestamp: Boolean(extras.showCardTimestamp) } : {}),
+      ...(extras?.showCardTags !== undefined ? { showCardTags: Boolean(extras.showCardTags) } : {}),
+      ...(extras?.readingStatusStyles ? { readingStatusStyles: normalizeReadingStatusStyles(extras.readingStatusStyles) } : {}),
       ...(extras?.homeWidgets ? { homeWidgets: normalizeClientHomeWidgets(extras.homeWidgets) } : {}),
       ...(extras?.synapseConvertBehavior ? { synapseConvertBehavior: extras.synapseConvertBehavior } : {}),
       ...(extras?.miniDockChatCorner ? { miniDockChatCorner: extras.miniDockChatCorner } : {}),
+      ...(extras?.persistentMiniDock !== undefined
+        ? { persistentMiniDock: Boolean(extras.persistentMiniDock) }
+        : {}),
+      ...(extras?.readerAutoMindStyle ? { readerAutoMindStyle: extras.readerAutoMindStyle } : {}),
+      ...(extras?.readerAutoMindColor ? { readerAutoMindColor: extras.readerAutoMindColor } : {}),
+      ...(extras?.readerAutoMindGroupMode ? { readerAutoMindGroupMode: extras.readerAutoMindGroupMode } : {}),
+      ...(extras?.readerAutoMindWriteAction ? { readerAutoMindWriteAction: extras.readerAutoMindWriteAction } : {}),
       ...(extras?.pomodoroSoundEnabled !== undefined
         ? { pomodoroSoundEnabled: Boolean(extras.pomodoroSoundEnabled) }
         : {}),
@@ -1799,6 +1996,44 @@ export class ReadingSpaceUiStore {
     }
     if (this.state.showCardTimestamp !== valid) this.emit({ showCardTimestamp: valid })
     if (persist) void rsApi.updateConfig({ showCardTimestamp: valid }).catch(() => {})
+  }
+
+  setHighlightCardLayout = (layout: HighlightCardLayout, persist = true): void => {
+    const valid: HighlightCardLayout = layout === 'masonry' ? 'masonry' : 'grid'
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(HIGHLIGHT_CARD_LAYOUT_STORAGE_KEY, valid)
+    } catch {
+      /* ignore */
+    }
+    if (this.state.highlightCardLayout !== valid) this.emit({ highlightCardLayout: valid })
+    if (persist) void rsApi.updateConfig({ highlightCardLayout: valid }).catch(() => {})
+  }
+
+  setShowCardTags = (show: boolean, persist = true): void => {
+    const valid = Boolean(show)
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(SHOW_CARD_TAGS_STORAGE_KEY, String(valid))
+    } catch {
+      /* ignore */
+    }
+    if (this.state.showCardTags !== valid) this.emit({ showCardTags: valid })
+    if (persist) void rsApi.updateConfig({ showCardTags: valid }).catch(() => {})
+  }
+
+  setReadingStatusStyles = (styles: Partial<ReadingStatusStylesConfig>, persist = true): void => {
+    const merged = normalizeReadingStatusStyles({
+      ...this.state.readingStatusStyles,
+      ...styles,
+    })
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(READING_STATUS_STYLES_STORAGE_KEY, JSON.stringify(merged))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ readingStatusStyles: merged })
+    if (persist) void rsApi.updateConfig({ readingStatusStyles: merged }).catch(() => {})
   }
 
   setQuickQueryUnifiedModelLocal = (enabled: boolean): void => {
@@ -1955,6 +2190,7 @@ export class ReadingSpaceUiStore {
       activeSpace: 'mind',
       selectedMindMapId: mindMapId,
       focusedMindNodeId: focusNodeId ?? null,
+      mindMapSyncSeq: this.state.mindMapSyncSeq + 1,
     })
   }
 
@@ -1981,6 +2217,15 @@ export class ReadingSpaceUiStore {
     this.emit({
       selectedMindMapId: mindMapId,
       focusedMindNodeId: focusNodeId ?? null,
+      mindMapSyncSeq: this.state.mindMapSyncSeq + 1,
+    })
+  }
+
+  notifyMindMapMutated = (mindMapId?: string, focusNodeId?: string): void => {
+    this.emit({
+      ...(mindMapId ? { selectedMindMapId: mindMapId } : {}),
+      ...(focusNodeId !== undefined ? { focusedMindNodeId: focusNodeId } : {}),
+      mindMapSyncSeq: this.state.mindMapSyncSeq + 1,
     })
   }
 
@@ -2035,6 +2280,7 @@ export class ReadingSpaceUiStore {
     this.emit({
       selectedMindMapId: mindMapId,
       focusedMindNodeId: focusedNodeId ?? null,
+      mindMapSyncSeq: this.state.mindMapSyncSeq + 1,
       ...(onMindSpace
         ? {}
         : {
@@ -2085,16 +2331,24 @@ export class ReadingSpaceUiStore {
           ? 'reader'
           : targetMiniId === 'synapse'
             ? 'synapse'
-            : targetMiniId === 'audio'
-              ? 'audio'
-              : prevMain
+            : targetMiniId === 'charts'
+              ? 'charts'
+              : targetMiniId === 'audio'
+                ? 'audio'
+                : prevMain
 
     if (nextMainSpace === prevMain) return
 
     const nextMiniPanels = { ...this.state.miniPanels }
     nextMiniPanels[targetMiniId] = { ...nextMiniPanels[targetMiniId], open: false }
 
-    if (prevMain === 'reader' || prevMain === 'mind' || prevMain === 'synapse' || prevMain === 'audio') {
+    if (
+      prevMain === 'reader' ||
+      prevMain === 'mind' ||
+      prevMain === 'synapse' ||
+      prevMain === 'charts' ||
+      prevMain === 'audio'
+    ) {
       nextMiniPanels[prevMain] = { ...nextMiniPanels[prevMain], open: true, collapsed: false }
     }
 
@@ -2127,6 +2381,29 @@ export class ReadingSpaceUiStore {
 
   closeMultiTurnClipDrawer = (): void => {
     this.emit({ multiTurnClipSessionId: null })
+  }
+
+  openTransferModal = (
+    payload: CrossSpaceTransferPayload,
+    initialDest: TransferDestKind = 'mind',
+  ): void => {
+    this.emit({ transferModal: { payload, initialDest } })
+  }
+
+  closeTransferModal = (): void => {
+    if (this.state.transferModal) {
+      this.emit({ transferModal: null })
+    }
+  }
+
+  openMindMapWritebackModal = (proposal: MindMapWritebackProposal): void => {
+    this.emit({ mindMapWritebackModal: proposal })
+  }
+
+  closeMindMapWritebackModal = (): void => {
+    if (this.state.mindMapWritebackModal) {
+      this.emit({ mindMapWritebackModal: null })
+    }
   }
 
   setBadges = (highlights: number, synapseStaging: number): void => {

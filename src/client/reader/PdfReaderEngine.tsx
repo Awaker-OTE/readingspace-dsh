@@ -472,6 +472,13 @@ export interface PdfReaderEngineProps {
   onReloadOverview: () => Promise<void>
   onExtractedBookText?: (text: string) => void
   onInsertReference?: (text: string) => void
+  onSelectExistingHighlight?: (hl: OptimizedHighlight, forceExpandSidebar?: boolean) => void
+  onAutoCaptureSelection?: (input: {
+    selectedText: string
+    pageNumber?: number
+    meta?: HighlightAnchorMeta
+    sectionPath?: string[]
+  }) => Promise<OptimizedHighlight | null>
 }
 
 export function PdfReaderEngine({
@@ -485,6 +492,8 @@ export function PdfReaderEngine({
   onReloadOverview,
   onExtractedBookText,
   onInsertReference,
+  onSelectExistingHighlight,
+  onAutoCaptureSelection,
 }: PdfReaderEngineProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [pdfDoc, setPdfDoc] = useState<PdfJsDocumentProxy | null>(null)
@@ -493,7 +502,7 @@ export function PdfReaderEngine({
   const [pageInput, setPageInput] = useState(String(archive.lastLocation?.pageNumber ?? 1))
   const [scale, setScale] = useState(1.18)
   const [cropMode, setCropMode] = useState(false)
-  const [outline, setOutline] = useState<Array<{ title: string; page: number }>>([])
+  const [outline, setOutline] = useState<Array<{ title: string; page: number; level: number; path: string[] }>>([])
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -548,20 +557,42 @@ export function PdfReaderEngine({
 
         const rawOutline = await doc.getOutline().catch(() => null)
         if (!cancelled && rawOutline?.length) {
-          const parsed: Array<{ title: string; page: number }> = []
-          for (const item of rawOutline.slice(0, 80)) {
-            let pNum = 1
-            try {
-              const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : (item.dest as unknown[])
-              if (Array.isArray(dest) && dest[0]) {
-                pNum = (await doc.getPageIndex(dest[0])) + 1
+          const parsed: Array<{ title: string; page: number; level: number; path: string[] }> = []
+          const walkOutline = async (
+            nodes: Array<{ title: string; dest: unknown; items?: unknown[] }>,
+            ancestors: string[],
+            depth: number,
+          ) => {
+            if (depth > 4 || parsed.length >= 160) return
+            for (const item of nodes) {
+              if (parsed.length >= 160) break
+              const cleanTitle = String(item.title || '').replace(/\s+/g, ' ').trim()
+              if (!cleanTitle) continue
+              let pNum = 1
+              try {
+                const dest =
+                  typeof item.dest === 'string'
+                    ? await doc.getDestination(item.dest)
+                    : (item.dest as unknown[])
+                if (Array.isArray(dest) && dest[0]) {
+                  pNum = (await doc.getPageIndex(dest[0])) + 1
+                }
+              } catch {
+                /* ignore */
               }
-            } catch {
-              /* ignore */
+              const nextPath = [...ancestors, cleanTitle]
+              parsed.push({ title: cleanTitle, page: pNum, level: depth, path: nextPath })
+              if (Array.isArray(item.items) && item.items.length > 0) {
+                await walkOutline(
+                  item.items as Array<{ title: string; dest: unknown; items?: unknown[] }>,
+                  nextPath,
+                  depth + 1,
+                )
+              }
             }
-            parsed.push({ title: item.title, page: pNum })
           }
-          setOutline(parsed)
+          await walkOutline(rawOutline, [], 0)
+          if (!cancelled) setOutline(parsed)
         }
       } catch (err) {
         if (!cancelled) {
@@ -656,6 +687,7 @@ export function PdfReaderEngine({
                 justifyContent: 'space-between',
                 fontSize: 12,
                 textAlign: 'left',
+                paddingLeft: 8 + Math.min(3, o.level) * 10,
               }}
             >
               <RsBtnLabel
@@ -822,7 +854,7 @@ export function PdfReaderEngine({
                 pageHighlights={highlightsByPage.get(pageNum) ?? []}
                 cropMode={cropMode}
                 onPageTextExtracted={handlePageTextExtracted}
-                onSelectHighlight={(hl, rect) =>
+                onSelectHighlight={(hl, rect) => {
                   setToolbarState({
                     mode: 'edit',
                     rect,
@@ -830,7 +862,8 @@ export function PdfReaderEngine({
                     pageNumber: pageNum,
                     existingHighlight: hl,
                   })
-                }
+                  onSelectExistingHighlight?.(hl, false)
+                }}
                 onTextSelectedOnPage={(pNum, selected, fullPageText, normRects, clientRect) => {
                   const meta: HighlightAnchorMeta = {
                     type: 'pdf',
@@ -839,6 +872,10 @@ export function PdfReaderEngine({
                     pageEnd: pNum,
                     normRects,
                   }
+                  const activeOutline = [...outline].reverse().find((o) => o.page <= pNum)
+                  const sectionPath = activeOutline?.path?.length
+                    ? activeOutline.path
+                    : [`第 ${pNum} 页`]
                   setToolbarState({
                     mode: 'create',
                     rect: clientRect,
@@ -856,9 +893,29 @@ export function PdfReaderEngine({
                     filePath: notePath,
                     meta,
                   })
+                  if (ui.readerAutoMindEnabled && onAutoCaptureSelection) {
+                    void onAutoCaptureSelection({
+                      selectedText: selected,
+                      pageNumber: pNum,
+                      meta,
+                      sectionPath,
+                    }).then((createdHl) => {
+                      if (!createdHl) return
+                      setToolbarState((prev) =>
+                        prev && prev.selectedText === selected
+                          ? { ...prev, mode: 'edit', existingHighlight: createdHl }
+                          : prev,
+                      )
+                    })
+                  }
                 }}
                 onAreaCropped={(pNum, normRect, cropDataUrl, clientRect) => {
                   setCropMode(false)
+                  const cropLabel = `[PDF 区域截图摘录 · 第 ${pNum} 页]`
+                  const activeOutline = [...outline].reverse().find((o) => o.page <= pNum)
+                  const sectionPath = activeOutline?.path?.length
+                    ? activeOutline.path
+                    : [`第 ${pNum} 页`]
                   const meta: HighlightAnchorMeta = {
                     type: 'pdf',
                     pageStart: pNum,
@@ -869,11 +926,26 @@ export function PdfReaderEngine({
                   setToolbarState({
                     mode: 'create',
                     rect: clientRect,
-                    selectedText: `[PDF 区域截图摘录 · 第 ${pNum} 页]`,
+                    selectedText: cropLabel,
                     pageContext: pageTextsRef.current.get(pNum)?.slice(0, 500),
                     pageNumber: pNum,
                     meta,
                   })
+                  if (ui.readerAutoMindEnabled && onAutoCaptureSelection) {
+                    void onAutoCaptureSelection({
+                      selectedText: cropLabel,
+                      pageNumber: pNum,
+                      meta,
+                      sectionPath,
+                    }).then((createdHl) => {
+                      if (!createdHl) return
+                      setToolbarState((prev) =>
+                        prev && prev.selectedText === cropLabel
+                          ? { ...prev, mode: 'edit', existingHighlight: createdHl }
+                          : prev,
+                      )
+                    })
+                  }
                 }}
               />
             ))
@@ -887,6 +959,7 @@ export function PdfReaderEngine({
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
@@ -967,11 +1040,17 @@ export function PdfReaderEngine({
             targetHlId = created.highlight.id
           }
           if (!targetHlId) return
-          const attached = await rsApi.attachHighlightToMindMap(targetHlId)
+          const selMind = ui.activeMindSelection
+          const attached = await rsApi.attachHighlightToMindMap(
+            targetHlId,
+            selMind?.mindMapId,
+            selMind?.nodeId,
+          )
           setToolbarState(null)
           await onReloadDoc()
           await onReloadOverview()
           uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+          uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
               ? `该摘录已在导图中，已为你闪烁定位`

@@ -1,7 +1,9 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ButtonDisplayMode, IconStyle, OptimizedHighlight } from '../../core/types.ts'
-import { resolveRawFileUrl } from '../api.ts'
+import { resolveRawFileUrl, rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
+import { primaryModifierLabel } from './shared-styles.ts'
 
 export interface HighlightImagePreviewData {
   src: string
@@ -10,11 +12,91 @@ export interface HighlightImagePreviewData {
   onJumpReader?: () => void
 }
 
+export function resolveStoredMediaSrc(ref?: string | null): string {
+  const clean = (ref || '').trim()
+  if (!clean) return ''
+  if (
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:') ||
+    clean.startsWith('http://') ||
+    clean.startsWith('https://')
+  ) {
+    return clean
+  }
+  return resolveRawFileUrl(clean)
+}
+
 export function resolveHighlightImageSrc(h: Pick<OptimizedHighlight, 'meta'>): string | undefined {
   if (h.meta?.imageAssetPath) {
     return resolveRawFileUrl(h.meta.imageAssetPath)
   }
-  return h.meta?.cropImageDataUrl || undefined
+  if (h.meta?.cropImageDataUrl) {
+    return h.meta.cropImageDataUrl
+  }
+  return undefined
+}
+
+export async function compressImageFileToDataUrl(file: File, maxEdge = 1440): Promise<string> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+  if (file.type === 'image/svg+xml' || typeof Image === 'undefined' || typeof document === 'undefined') {
+    return rawUrl
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const w = img.naturalWidth || img.width
+      const h = img.naturalHeight || img.height
+      if (!w || !h || (w <= maxEdge && h <= maxEdge && rawUrl.length < 420_000)) {
+        resolve(rawUrl)
+        return
+      }
+      const scale = Math.min(1, maxEdge / Math.max(w, h))
+      const cw = Math.max(1, Math.round(w * scale))
+      const ch = Math.max(1, Math.round(h * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = cw
+      canvas.height = ch
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        resolve(rawUrl)
+        return
+      }
+      ctx.drawImage(img, 0, 0, cw, ch)
+      const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg'
+      resolve(canvas.toDataURL(mime, 0.86))
+    }
+    img.onerror = () => resolve(rawUrl)
+    img.src = rawUrl
+  })
+}
+
+export async function uploadClientImageFile(file: File, maxEdge = 1440): Promise<string> {
+  const dataUrl = await compressImageFileToDataUrl(file, maxEdge)
+  try {
+    const res = await rsApi.uploadMediaAsset(dataUrl, file.type || undefined)
+    if (res?.assetPath) return res.assetPath
+  } catch {
+    // Fallback to inline DataURL when offline or read-only vault
+  }
+  return dataUrl
+}
+
+export function extractClipboardImageFiles(e: React.ClipboardEvent): File[] {
+  const items = e.clipboardData?.items
+  if (!items) return []
+  const files: File[] = []
+  for (const item of Array.from(items)) {
+    if (item.type.startsWith('image/')) {
+      const f = item.getAsFile()
+      if (f) files.push(f)
+    }
+  }
+  return files
 }
 
 export function isWeReadDoodleHighlight(h: Pick<OptimizedHighlight, 'sourceKind' | 'meta'>): boolean {
@@ -44,9 +126,9 @@ export function HighlightImageLightbox({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [preview, onClose])
 
-  if (!preview) return null
+  if (!preview || typeof document === 'undefined') return null
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -55,7 +137,7 @@ export function HighlightImageLightbox({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 9999,
+        zIndex: 10850,
         background: 'rgba(15, 23, 42, 0.78)',
         backdropFilter: 'blur(4px)',
         display: 'flex',
@@ -174,6 +256,199 @@ export function HighlightImageLightbox({
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
+  )
+}
+
+export function MediaAttachmentStrip({
+  images,
+  title,
+  subtitle,
+  editable = false,
+  thumbHeight = 68,
+  buttonDisplayMode,
+  iconStyle,
+  onRemoveAt,
+}: {
+  images?: readonly string[]
+  title: string
+  subtitle?: string
+  editable?: boolean
+  thumbHeight?: number
+  buttonDisplayMode: ButtonDisplayMode
+  iconStyle: IconStyle
+  onRemoveAt?: (index: number) => void
+}) {
+  const [preview, setPreview] = useState<HighlightImagePreviewData | null>(null)
+  if (!images || images.length === 0) return null
+
+  return (
+    <>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 6,
+          alignItems: 'center',
+        }}
+      >
+        {images.map((rawRef, idx) => {
+          const src = resolveStoredMediaSrc(rawRef)
+          if (!src) return null
+          return (
+            <div
+              key={`${rawRef.slice(0, 48)}-${idx}`}
+              style={{
+                position: 'relative',
+                display: 'inline-flex',
+                borderRadius: 8,
+                overflow: 'hidden',
+                border: '1px solid var(--rs-border)',
+                background: 'var(--rs-surface-subtle)',
+              }}
+            >
+              <button
+                type="button"
+                aria-label={`查看附图 ${idx + 1}`}
+                title="点击查看大图"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setPreview({
+                    src,
+                    title,
+                    subtitle: images.length > 1 ? `${subtitle ? `${subtitle} · ` : ''}第 ${idx + 1}/${images.length} 张` : subtitle,
+                  })
+                }}
+                style={{
+                  padding: 0,
+                  margin: 0,
+                  border: 'none',
+                  background: 'transparent',
+                  cursor: 'zoom-in',
+                  display: 'block',
+                }}
+              >
+                <img
+                  src={src}
+                  alt={`${title} 附图 ${idx + 1}`}
+                  loading="lazy"
+                  style={{
+                    display: 'block',
+                    height: thumbHeight,
+                    maxWidth: 168,
+                    width: 'auto',
+                    objectFit: 'cover',
+                  }}
+                />
+              </button>
+              {editable && onRemoveAt && (
+                <button
+                  type="button"
+                  aria-label={`移除附图 ${idx + 1}`}
+                  title="移除此附图"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRemoveAt(idx)
+                  }}
+                  style={{
+                    position: 'absolute',
+                    top: 3,
+                    right: 3,
+                    width: 18,
+                    height: 18,
+                    padding: 0,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'rgba(15, 23, 42, 0.72)',
+                    color: '#ffffff',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RsIcon name="close" mode={iconStyle} size={10.5} />
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <HighlightImageLightbox
+        preview={preview}
+        onClose={() => setPreview(null)}
+        buttonDisplayMode={buttonDisplayMode}
+        iconStyle={iconStyle}
+      />
+    </>
+  )
+}
+
+export function MediaUploadButton({
+  buttonDisplayMode,
+  iconStyle,
+  label = '图片',
+  compact = false,
+  onUploaded,
+  onError,
+}: {
+  buttonDisplayMode: ButtonDisplayMode
+  iconStyle: IconStyle
+  label?: string
+  compact?: boolean
+  onUploaded: (assetPaths: string[]) => void
+  onError?: (msg: string) => void
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const [uploading, setUploading] = useState(false)
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? [])
+          e.target.value = ''
+          if (files.length === 0) return
+          setUploading(true)
+          void Promise.all(files.map((f) => uploadClientImageFile(f)))
+            .then((paths) => {
+              onUploaded(paths.filter(Boolean))
+            })
+            .catch((err) => {
+              onError?.(err instanceof Error ? err.message : '图片上传失败')
+            })
+            .finally(() => {
+              setUploading(false)
+            })
+        }}
+      />
+      <button
+        type="button"
+        className="rs-btn rs-btn-ghost"
+        disabled={uploading}
+        aria-label="添加图片"
+        title={`上传本地图片（也支持在输入框内按 ${primaryModifierLabel()}+V 直接粘贴截图）`}
+        onClick={(e) => {
+          e.stopPropagation()
+          inputRef.current?.click()
+        }}
+        style={compact ? { height: 25, padding: '0 7px', fontSize: 11.5 } : { padding: '4px 8px', fontSize: 11.5 }}
+      >
+        <RsBtnLabel
+          mode={buttonDisplayMode}
+          iconStyle={iconStyle}
+          icon="crop"
+          label={uploading ? '上传中' : label}
+          size={11.5}
+        />
+      </button>
+    </>
   )
 }

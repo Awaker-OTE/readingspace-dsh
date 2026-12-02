@@ -45,6 +45,14 @@ export interface EpubReaderEngineProps {
   onReloadOverview: () => Promise<void>
   onChapterPlainTextLoaded?: (chapterTitle: string, plainText: string) => void
   onInsertReference?: (text: string) => void
+  onSelectExistingHighlight?: (hl: OptimizedHighlight, forceExpandSidebar?: boolean) => void
+  onAutoCaptureSelection?: (input: {
+    selectedText: string
+    position?: number
+    endPosition?: number
+    meta?: HighlightAnchorMeta
+    sectionPath?: string[]
+  }) => Promise<OptimizedHighlight | null>
 }
 
 export function EpubReaderEngine({
@@ -66,6 +74,8 @@ export function EpubReaderEngine({
   onReloadOverview,
   onChapterPlainTextLoaded,
   onInsertReference,
+  onSelectExistingHighlight,
+  onAutoCaptureSelection,
 }: EpubReaderEngineProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [chapterIndex, setChapterIndex] = useState<number>(
@@ -100,6 +110,8 @@ export function EpubReaderEngine({
   archiveRef.current = archive
   const onPlainTextLoadedRef = useRef(onChapterPlainTextLoaded)
   onPlainTextLoadedRef.current = onChapterPlainTextLoaded
+  const onSelectExistingRef = useRef(onSelectExistingHighlight)
+  onSelectExistingRef.current = onSelectExistingHighlight
 
   // Reset chapter index when switching to a different EPUB book
   const prevArchiveIdRef = useRef(archive.id)
@@ -195,6 +207,7 @@ export function EpubReaderEngine({
           selectedText: hl.content,
           existingHighlight: hl,
         })
+        onSelectExistingRef.current?.(hl, false)
       },
     })
     if (focusQuote) {
@@ -258,6 +271,23 @@ export function EpubReaderEngine({
       filePath: notePath,
       meta: anchor.meta,
     })
+
+    if (ui.readerAutoMindEnabled && onAutoCaptureSelection) {
+      void onAutoCaptureSelection({
+        selectedText: anchor.selectedText,
+        position: anchor.position,
+        endPosition: anchor.endPosition,
+        meta: anchor.meta,
+        sectionPath: anchor.sectionPath,
+      }).then((createdHl) => {
+        if (!createdHl) return
+        setToolbarState((prev) =>
+          prev && prev.selectedText === anchor.selectedText
+            ? { ...prev, mode: 'edit', existingHighlight: createdHl }
+            : prev,
+        )
+      })
+    }
   }
 
   const totalChapters = chapterData?.chapterCount ?? epubSummary?.chapterCount ?? 1
@@ -601,6 +631,7 @@ export function EpubReaderEngine({
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
@@ -678,12 +709,18 @@ export function EpubReaderEngine({
             targetHlId = created.highlight.id
           }
           if (!targetHlId) return
-          const attached = await rsApi.attachHighlightToMindMap(targetHlId)
+          const selMind = ui.activeMindSelection
+          const attached = await rsApi.attachHighlightToMindMap(
+            targetHlId,
+            selMind?.mindMapId,
+            selMind?.nodeId,
+          )
           setToolbarState(null)
           window.getSelection()?.removeAllRanges()
           await onReloadDoc()
           await onReloadOverview()
           uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+          uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
               ? `该摘录已在导图中，已为你闪烁定位`

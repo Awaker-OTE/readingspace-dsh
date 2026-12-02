@@ -14,7 +14,7 @@ export function buildReadingSpaceIntentPrompt(toolsEnabled: boolean, panelsEnabl
     '仅在用户确实询问或操作 ReadingSpace 时使用其工具。闲聊与通用编程问题照常回答。',
     '询问怎么做、功能在哪或如何排查时，用 rs_help 给出步骤与手册原图。',
     panelsEnabled
-      ? '明确要求导入 PDF、选择摘录或设置阅读提醒时，用 rs_prepare_action 打开对应面板。由用户核对并提交。'
+      ? '明确要求导入 PDF、选择摘录或设置阅读提醒时，用 rs_prepare_action 打开对应面板；协同推演思维导图并需用户确认写回方式时，用 rs_propose_mindmap 生成三模式授权写回卡片。由用户核对并提交。'
       : '回答内操作面板已关闭。需要提交表单时，请指引用户前往工作台。',
     '缺少文件、书名或时间时，让用户在面板选择或简短追问。禁止编造路径、书目和时间。',
     '遇到「这本」「刚才那几条」先核实对话中的文献和摘录。想以后看只是意向，先提供待读或阅读提醒选择。明确要求从已选摘录生成导图时，使用摘录面板或已有导图工具，并保留摘录出处。',
@@ -82,7 +82,10 @@ export function normalizeChatIntegration(value: unknown, current = DEFAULT_CHAT_
 
 export function isReadingSpaceToolEnabled(name: string, settings: ChatIntegrationSettings): boolean {
   if (name === 'rs_show_widget') return settings.visualReplyMode !== 'off'
-  return settings.toolsEnabled && (name !== 'rs_prepare_action' || settings.panelsEnabled)
+  if (name === 'rs_prepare_action' || name === 'rs_propose_mindmap') {
+    return settings.toolsEnabled && settings.panelsEnabled
+  }
+  return settings.toolsEnabled
 }
 
 export const DEFAULT_CHAT_ALIASES = ['rs', '#rs'] as const

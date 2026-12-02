@@ -2,7 +2,7 @@ import MarkdownIt from 'markdown-it'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { isChatActionId, isChatActionKind, MAX_CHAT_PDF_BYTES, type ChatAction, type ChatActionChoice, type ChatActionKind, type ChatActionSubmission } from '../../core/chat-actions.ts'
 import { getChatMenuTurn, normalizeChatIntegration, type ChatPromptEntry } from '../../core/chat-shortcuts.ts'
-import type { ArchiveItem, TodoRecurrenceRule } from '../../core/types.ts'
+import type { ArchiveItem, MindMapNode, TodoRecurrenceRule } from '../../core/types.ts'
 import { findGuideSections, readGuideSections } from '../../core/user-guide.ts'
 import {
   normalizeVisualChartKind,
@@ -17,6 +17,7 @@ import { useResolvedColorScheme } from '../theme.tsx'
 import { ActionButton, ChatOperationCatalog, openChatOperationLink, type ButtonStyle } from './ChatOperationCatalog.tsx'
 import { ChatCatalogPanel, type CatalogPanelContext } from './ChatCatalogPanels.tsx'
 import { chatOperationLabel, QUICK_CHAT_OPERATIONS, type ChatInlineOperation, type ChatOperationEntry } from './chat-operation-catalog.ts'
+import { MindMapWritebackAuthCard, type MindMapWritebackProposal } from './MindMapWritebackCard.tsx'
 
 const TURN_KEY = 'readingspace-actions'
 
@@ -30,6 +31,7 @@ interface ActionEvent {
       readingSpaceReply?: unknown
       readingSpaceSource?: { archiveId?: unknown; title?: unknown; page?: unknown }
       readingSpaceVisualWidget?: unknown
+      readingSpaceMindMapProposal?: unknown
     }
     message?: { isError?: boolean }
     source?: { kind?: string; readingSpaceMenuTurn?: number }
@@ -48,6 +50,39 @@ interface TurnActions {
   replySeq?: number
   sources: readonly { archiveId: string; title: string; page: number; seq: number }[]
   visualWidgets: readonly VisualReplyTurnPayload[]
+  mindMapProposals: readonly MindMapWritebackProposal[]
+}
+
+function getMindMapProposal(event: ActionEvent): MindMapWritebackProposal | undefined {
+  const raw = event.data.meta?.readingSpaceMindMapProposal
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.id !== 'string' || !rec.id) return undefined
+  let rootObj: MindMapNode | undefined
+  if (typeof rec.rootJson === 'string' && rec.rootJson) {
+    try {
+      rootObj = JSON.parse(rec.rootJson) as MindMapNode
+    } catch {
+      return undefined
+    }
+  } else if (rec.root && typeof rec.root === 'object') {
+    rootObj = rec.root as MindMapNode
+  }
+  if (!rootObj || typeof rootObj.text !== 'string') return undefined
+  const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : rootObj.text
+  const defaultMode =
+    rec.defaultMode === 'replace' || rec.defaultMode === 'create_new' ? rec.defaultMode : 'append'
+  return {
+    id: rec.id,
+    title,
+    targetMindMapId: typeof rec.targetMindMapId === 'string' ? rec.targetMindMapId : undefined,
+    targetNodeId: typeof rec.targetNodeId === 'string' ? rec.targetNodeId : undefined,
+    linkedArchiveId: typeof rec.linkedArchiveId === 'string' ? rec.linkedArchiveId : undefined,
+    defaultMode,
+    root: rootObj,
+    seq: event.seq,
+    createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
+  }
 }
 
 function getVisualWidget(event: ActionEvent): VisualReplyTurnPayload | undefined {
@@ -85,7 +120,8 @@ export const readingSpaceTurnActionDefinition = {
     if (event.type === 'tool/result' && event.data.message?.isError !== true &&
       (isChatActionId(event.data.meta?.readingSpaceActionId) ||
         event.data.meta?.readingSpaceReply === true ||
-        event.data.meta?.readingSpaceVisualWidget !== undefined)) {
+        event.data.meta?.readingSpaceVisualWidget !== undefined ||
+        event.data.meta?.readingSpaceMindMapProposal !== undefined)) {
       return { id: String(event.data.turn), role: 'update' as const }
     }
     const menuTurn = event.type === 'user/message' ? getChatMenuTurn(event.data.source) : undefined
@@ -93,7 +129,7 @@ export const readingSpaceTurnActionDefinition = {
     return null
   },
   start(_context: unknown, { event }: { event: ActionEvent }): TurnActions {
-    return { turn: event.data.turn, actions: [], sources: [], visualWidgets: [] }
+    return { turn: event.data.turn, actions: [], sources: [], visualWidgets: [], mindMapProposals: [] }
   },
   update({ state }: { state: TurnActions }, { event }: { event: ActionEvent }): TurnActions {
     if (event.type === 'user/message' && getChatMenuTurn(event.data.source) === state.turn) return { ...state, menuSeq: event.seq }
@@ -101,6 +137,11 @@ export const readingSpaceTurnActionDefinition = {
     if (visual) {
       const visualWidgets = [...state.visualWidgets.filter((item) => item.id !== visual.id), visual]
       return { ...state, visualWidgets }
+    }
+    const mmProp = getMindMapProposal(event)
+    if (mmProp) {
+      const mindMapProposals = [...state.mindMapProposals.filter((item) => item.id !== mmProp.id), mmProp]
+      return { ...state, mindMapProposals }
     }
     const id = event.data.meta?.readingSpaceActionId
     if (isChatActionId(id)) return { ...state, actions: [...state.actions, { id, seq: event.seq }] }
@@ -113,7 +154,11 @@ export const readingSpaceTurnActionDefinition = {
     if (
       scope !== 'turn' ||
       !state ||
-      (!state.actions.length && state.menuSeq === undefined && state.replySeq === undefined && !state.visualWidgets.length)
+      (!state.actions.length &&
+        state.menuSeq === undefined &&
+        state.replySeq === undefined &&
+        !state.visualWidgets.length &&
+        !state.mindMapProposals.length)
     ) {
       return null
     }
@@ -146,6 +191,7 @@ export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openRem
   const end = turn?.end?.seq ?? seq
   const rawTurnVisuals = data ? data.visualWidgets.filter((w) => w.seq <= end) : []
   const turnVisuals = rawTurnVisuals.filter((w) => !uiStore.isVisualWidgetDismissed(w.id))
+  const turnMindProposals = data ? (data.mindMapProposals ?? []).filter((p) => (p.seq ?? 0) <= end) : []
 
   useEffect(() => {
     if (sessionId && data && turnVisuals.length > 0) {
@@ -181,6 +227,10 @@ export function ReadingSpaceTurnActions({ turn, seq, sessionId, uiStore, openRem
             surface="turn_tail"
             onDeleteSaved={(id) => void handleDeleteInlineVisual(id)}
           />
+        ))}
+      {panelsVisible &&
+        turnMindProposals.map((prop) => (
+          <MindMapWritebackAuthCard key={prop.id} uiStore={uiStore} proposal={prop} />
         ))}
       {panelsVisible && data.menuSeq !== undefined && data.menuSeq <= end && sessionId && (
         <ChatOperationMenu key={`${sessionId}:${data.menuSeq}`} menuSeq={data.menuSeq} openReminder={openReminder}

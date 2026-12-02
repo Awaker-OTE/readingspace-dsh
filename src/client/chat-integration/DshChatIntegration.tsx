@@ -11,6 +11,8 @@ import { rsApi } from '../api.ts'
 import { FloatingMiniDock, FloatingPomodoroMiniWindow, ReadingSpaceNoticeBanner } from '../FloatingMiniDock.tsx'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { SelectionToolbar, type RectLike } from '../reader/SelectionToolbar.tsx'
+import { CrossSpaceTransferModal } from '../spaces/CrossSpaceTransferPopover.tsx'
+import { uploadClientImageFile } from '../spaces/HighlightImageLightbox.tsx'
 import {
   hexToRgba,
   resolveColorToken,
@@ -18,6 +20,7 @@ import {
 } from '../spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { ensureRsThemeStyles, useResolvedColorScheme } from '../theme.tsx'
+import { MindMapWritebackModal } from './MindMapWritebackCard.tsx'
 
 import {
   extractTurnsFromChatSnapshot,
@@ -213,6 +216,62 @@ function getChatBody(element: Element | null): Element | null {
     ?? (!document.querySelector(CHAT_SCROLL_SELECTOR)
       ? element.closest('main, [class*="chat"], [class*="message"], [class*="markdown"], article')
       : null)
+}
+
+async function persistDomImageElement(imgEl: HTMLImageElement): Promise<string | null> {
+  const src = (imgEl.currentSrc || imgEl.src || '').trim()
+  if (!src) return null
+  if (src.startsWith('.reading-space/')) return src
+  if (src.includes('/readingspace/api/media?path=')) {
+    try {
+      const u = new URL(src, window.location.origin)
+      const rel = u.searchParams.get('path')
+      if (rel) return rel
+    } catch {
+      /* ignore */
+    }
+  }
+  if (src.startsWith('data:image/')) {
+    const res = await rsApi.uploadMediaAsset(src)
+    return res.assetPath
+  }
+  if (imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+    try {
+      const maxDim = 1600
+      let w = imgEl.naturalWidth
+      let h = imgEl.naturalHeight
+      if (w > maxDim || h > maxDim) {
+        const ratio = Math.min(maxDim / w, maxDim / h)
+        w = Math.max(1, Math.round(w * ratio))
+        h = Math.max(1, Math.round(h * ratio))
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = w
+      canvas.height = h
+      const ctx = canvas.getContext('2d')
+      if (ctx) {
+        ctx.drawImage(imgEl, 0, 0, w, h)
+        const dataUrl = canvas.toDataURL('image/png')
+        const res = await rsApi.uploadMediaAsset(dataUrl, 'image/png')
+        return res.assetPath
+      }
+    } catch {
+      /* tainted canvas fallback below */
+    }
+  }
+  try {
+    const resp = await fetch(src)
+    if (resp.ok) {
+      const blob = await resp.blob()
+      if (blob.type.startsWith('image/')) {
+        const file = new File([blob], 'chat-image.png', { type: blob.type })
+        return await uploadClientImageFile(file)
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return /^https?:\/\//i.test(src) ? src : null
 }
 
 export function paintDshSessionCustomHighlights(highlights: OptimizedHighlight[]): void {
@@ -684,7 +743,47 @@ export function DshAssistantTurnClipButton({
     }
   }
 
-  const handleApplyReplyToActiveMindMap = async () => {
+  const collectDomTurnImageElements = (): HTMLImageElement[] => {
+    if (!wrapRef.current) return []
+    const imgs: HTMLImageElement[] = []
+    const collectFrom = (container: Element) => {
+      container.querySelectorAll('img').forEach((img) => {
+        if (img.closest('.rs-root, [data-rs-ignore-anchor="true"], button, header, footer')) return
+        const w = img.naturalWidth || img.width
+        const h = img.naturalHeight || img.height
+        if (w >= 64 && h >= 48 && !imgs.includes(img)) {
+          imgs.push(img)
+        }
+      })
+    }
+
+    const turnTailEl = wrapRef.current.closest('[data-turn-tail]') as HTMLElement | null
+    if (turnTailEl) {
+      let itemRow: HTMLElement | null = turnTailEl
+      while (itemRow?.parentElement && itemRow.parentElement.children.length <= 1) {
+        itemRow = itemRow.parentElement
+      }
+      let prev = itemRow?.previousElementSibling as HTMLElement | null
+      let guard = 0
+      while (prev && guard < 10) {
+        guard++
+        if (prev.querySelector('[data-turn-tail]')) break
+        const cls = `${prev.className || ''} ${prev.getAttribute('data-role') || ''}`.toLowerCase()
+        if (cls.includes('user')) break
+        collectFrom(prev)
+        prev = prev.previousElementSibling as HTMLElement | null
+      }
+      return imgs
+    }
+
+    const article =
+      wrapRef.current.closest('[data-message-id], article, [class*="message"]') ??
+      wrapRef.current.parentElement?.parentElement
+    if (article) collectFrom(article)
+    return imgs
+  }
+
+  const handleApplyReplyToActiveMindMap = () => {
     const domFallback = fallbackExtractDomTurnText()
     setMenuOpen(false)
     const turn = resolveCurrentTurn()
@@ -695,50 +794,77 @@ export function DshAssistantTurnClipButton({
     }
     const branches = parseReplyToMindMapBranches(replyText)
     if (branches.length === 0) {
-      uiStore.showToast('未在回答中检测到 Mermaid 导图或层级列表，可使用「生成导图」由 AI 提炼')
+      uiStore.showToast('未在回答中检测到 Mermaid 导图或层级列表，可使用「生成导图」或「定点流转图文」')
       return
     }
-    try {
-      const listRes = await rsApi.listMindMaps()
-      const target =
-        listRes.mindMaps.find((m) => m.id === ui.selectedMindMapId) ?? listRes.mindMaps[0]
-      if (!target) {
-        const created = await rsApi.saveMindMap({
-          title: '协同推演导图',
-          root: { id: 'root', text: '协同推演导图', children: branches },
-        })
-        uiStore.bumpRefresh()
-        uiStore.revealMindMapSmart(created.mindMap.id)
-        uiStore.showToast(`已新建导图并写入 ${branches.length} 个主分支`)
-        return
-      }
-      const nextRoot: MindMapNode = structuredClone(target.root)
-      const focusId = ui.focusedMindNodeId
-      let mountedUnderFocus = false
-      if (focusId && focusId !== 'root') {
-        const mountWalk = (cur: MindMapNode): boolean => {
-          if (cur.id === focusId) {
-            cur.children.push(...branches)
-            mountedUnderFocus = true
-            return true
-          }
-          return cur.children.some(mountWalk)
-        }
-        mountWalk(nextRoot)
-      }
-      if (!mountedUnderFocus) {
-        nextRoot.children.push(...branches)
-      }
-      const saved = await rsApi.saveMindMap({
-        ...target,
-        root: nextRoot,
-      })
-      uiStore.bumpRefresh()
-      uiStore.revealMindMapSmart(saved.mindMap.id, branches[0]?.id)
-      uiStore.showToast(`已将 ${branches.length} 个推演分支回写至导图《${saved.mindMap.title}》`)
-    } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    const shortTitle =
+      (turn?.userText || replyText)
+        .split('\n')
+        .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
+        .find((l) => l.length >= 2)
+        ?.slice(0, 26) || '对话推演导图'
+
+    uiStore.openMindMapWritebackModal({
+      id: `turn-wb-${Date.now()}`,
+      title: shortTitle,
+      targetMindMapId: ui.selectedMindMapId ?? undefined,
+      targetNodeId: ui.focusedMindNodeId ?? undefined,
+      defaultMode: 'append',
+      root: {
+        id: 'root',
+        text: shortTitle,
+        children: branches,
+      },
+      createdAt: Date.now(),
+    })
+  }
+
+  const handleTransferTurnMediaAndText = async () => {
+    const domFallback = fallbackExtractDomTurnText()
+    const domImgs = collectDomTurnImageElements()
+    setMenuOpen(false)
+    const turn = resolveCurrentTurn()
+    const replyText = (turn?.assistantText || domFallback).trim()
+    const resolvedTurnNum = turn?.turnNumber ?? resolveDomTurnNumber()
+
+    const matchingVisual = sessionId
+      ? (ui.sessionVisualWidgets[sessionId] ?? []).find((w) =>
+          resolvedTurnNum ? w.turn === resolvedTurnNum : true,
+        )
+      : undefined
+
+    const storedImgs: string[] = []
+    for (const imgEl of domImgs.slice(0, 6)) {
+      const saved = await persistDomImageElement(imgEl)
+      if (saved) storedImgs.push(saved)
     }
+
+    if (!replyText && storedImgs.length === 0 && !matchingVisual) {
+      uiStore.showToast('本轮暂无可流转的文本、图片或可视化图表')
+      return
+    }
+
+    const shortTitle =
+      matchingVisual?.title ||
+      (turn?.userText || replyText)
+        .split('\n')
+        .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
+        .find((l) => l.length >= 2)
+        ?.slice(0, 32) ||
+      'DeepSeek 对话内容'
+
+    uiStore.openTransferModal(
+      {
+        title: shortTitle,
+        content: replyText ? replyText.slice(0, 1200) : shortTitle,
+        sourceTitle: resolvedTurnNum ? `DSH 对话 #${resolvedTurnNum}` : 'DSH 对话',
+        images: storedImgs.length > 0 ? storedImgs : undefined,
+        widgetCode: matchingVisual?.widgetCode,
+        widgetKind: matchingVisual?.kind,
+        tags: ['DSH对话'],
+      },
+      'mind',
+    )
   }
 
   if (inline) {
@@ -887,12 +1013,22 @@ export function DshAssistantTurnClipButton({
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="并入导图"
-              title="将本轮 AI 回复中的 Mermaid / 大纲分支直接并入当前思维导图"
-              onClick={() => void handleApplyReplyToActiveMindMap()}
+              aria-label="导图授权写回"
+              title="打开三模式授权写回面板（追加到指定节点 / 覆盖整张导图［带撤回］ / 另存为新导图）"
+              onClick={() => handleApplyReplyToActiveMindMap()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label="并入导图" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label="导图授权写回" size={13.5} />
+            </button>
+            <button
+              type="button"
+              className="rs-nav-item"
+              aria-label="定点流转图文"
+              title="提取本轮回答、配图或可视化图表，定点挂入导图指定节点、文献批注、闪念或速记板"
+              onClick={() => void handleTransferTurnMediaAndText()}
+              style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
+            >
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="crop" label="定点流转图文" size={13.5} />
             </button>
             <button
               type="button"
@@ -1417,6 +1553,52 @@ export function GlobalChatCompanionHost({
   const chatSessionId = getActiveSessionId()
   useEffect(() => { setChatSelection(null) }, [chatSessionId, workbenchMounted])
 
+  // Hover floating action for inline images inside DSH Chat bubbles
+  const [hoveredChatImg, setHoveredChatImg] = useState<{
+    el: HTMLImageElement
+    left: number
+    top: number
+  } | null>(null)
+
+  useEffect(() => {
+    if (workbenchMounted || typeof document === 'undefined' || typeof window === 'undefined') {
+      setHoveredChatImg(null)
+      return
+    }
+    let hideTimer = 0
+    const onMove = (e: MouseEvent) => {
+      const target = e.target as Element | null
+      if (!target) return
+      if (target.closest('[data-rs-chat-img-action="true"]')) {
+        window.clearTimeout(hideTimer)
+        return
+      }
+      const img = target.closest('img') as HTMLImageElement | null
+      if (img && getChatBody(img) && !img.closest('button, header, footer, .rs-root')) {
+        const rect = img.getBoundingClientRect()
+        if (rect.width >= 88 && rect.height >= 64 && rect.top >= 36 && rect.bottom <= window.innerHeight - 10) {
+          window.clearTimeout(hideTimer)
+          const left = Math.max(8, Math.min(window.innerWidth - 110, Math.round(rect.right - 92)))
+          const top = Math.max(40, Math.round(rect.top + 8))
+          setHoveredChatImg((prev) =>
+            prev?.el === img && prev.left === left && prev.top === top ? prev : { el: img, left, top },
+          )
+          return
+        }
+      }
+      window.clearTimeout(hideTimer)
+      hideTimer = window.setTimeout(() => setHoveredChatImg(null), 180)
+    }
+    const onScroll = () => setHoveredChatImg(null)
+    document.addEventListener('mousemove', onMove, { passive: true })
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => {
+      window.clearTimeout(hideTimer)
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('scroll', onScroll, true)
+    }
+  }, [workbenchMounted])
+
   if (typeof document === 'undefined') return null
 
   return createPortal(
@@ -1518,11 +1700,17 @@ export function GlobalChatCompanionHost({
               style: 'highlight',
               meta: chatSelection.meta,
             })
-            const attached = await rsApi.attachHighlightToMindMap(created.highlight.id)
+            const selMind = ui.activeMindSelection
+            const attached = await rsApi.attachHighlightToMindMap(
+              created.highlight.id,
+              selMind?.mindMapId,
+              selMind?.nodeId,
+            )
             window.getSelection()?.removeAllRanges()
             setChatSelection(null)
             uiStore.bumpRefresh()
             uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+            uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
             uiStore.showToast(
               attached.alreadyAttached
                 ? `该对话摘录已在导图中`
@@ -1770,6 +1958,58 @@ export function GlobalChatCompanionHost({
           }}
         />
       )}
+
+      {/* Hover Quick-Transfer Pill on Inline Chat Images */}
+      {hoveredChatImg && !workbenchMounted && (
+        <button
+          type="button"
+          data-rs-chat-img-action="true"
+          data-rs-ignore-anchor="true"
+          className="rs-btn rs-btn-secondary"
+          aria-label="流转对话图片至 ReadingSpace"
+          title="将此图片挂入思维导图节点、文献批注、摘录卡片或速记板"
+          onClick={async () => {
+            const targetImg = hoveredChatImg.el
+            setHoveredChatImg(null)
+            const stored = await persistDomImageElement(targetImg)
+            if (!stored) {
+              uiStore.showToast('暂无法提取该图片资源')
+              return
+            }
+            const altLabel = (targetImg.alt || '').trim() || '对话配图'
+            uiStore.openTransferModal(
+              {
+                title: altLabel.slice(0, 36),
+                content: altLabel,
+                sourceTitle: 'DSH 对话图片',
+                images: [stored],
+                tags: ['DSH对话', '配图'],
+              },
+              'mind',
+            )
+          }}
+          style={{
+            position: 'fixed',
+            left: hoveredChatImg.left,
+            top: hoveredChatImg.top,
+            zIndex: 10320,
+            padding: '4px 9px',
+            fontSize: 11.5,
+            background: 'var(--rs-surface)',
+            border: '1px solid var(--rs-border-strong)',
+            boxShadow: 'var(--rs-shadow-pop)',
+          }}
+        >
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转图片" size={11.5} />
+        </button>
+      )}
+
+      {!workbenchMounted && <CrossSpaceTransferModal uiStore={uiStore} />}
+      <MindMapWritebackModal
+        uiStore={uiStore}
+        proposal={ui.mindMapWritebackModal}
+        onClose={() => uiStore.closeMindMapWritebackModal()}
+      />
     </div>,
     document.body,
   )

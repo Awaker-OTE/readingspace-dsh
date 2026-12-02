@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { CHAT_OPERATION_MENU_PROMPT, isPanelPrompt, normalizeChatIntegration } from '../core/chat-shortcuts.ts'
 import type { ArchiveItem } from '../core/types.ts'
@@ -10,8 +10,9 @@ import {
   resolveChatSnapshotFromCordis,
 } from './chat-integration/DshChatIntegration.tsx'
 import { RsBtnLabel, RsIcon } from './icons.tsx'
-import { DEFAULT_TODO_REMINDER, TodoReminderFields } from './spaces/HighlightAndSynapseViews.tsx'
-import { VisualChartSpaceView, VisualReplyCard } from './spaces/VisualChartsView.tsx'
+import { QuickChartsPanelBody, QuickToolsPanelBody } from './FloatingMiniDock.tsx'
+import { SynapsePromptBoard } from './spaces/HighlightAndSynapseViews.tsx'
+import { VisualChartSpaceView } from './spaces/VisualChartsView.tsx'
 import { ReadingSpaceWorkbench } from './ReadingSpaceWorkbench.tsx'
 import { ReadingSpaceUiStore } from './state.ts'
 import { ReadingSpaceToolCard } from './ToolCards.tsx'
@@ -289,21 +290,21 @@ function HeaderToggleCapsule({
   onOpenPreferred,
   onToggleSynapseQuick,
   onCaptureSession,
+  onInsertToComposer,
 }: {
   uiStore: ReadingSpaceUiStore
   sessionId?: string
   onOpenPreferred: () => void
   onToggleSynapseQuick: () => void
   onCaptureSession: (id: string | undefined) => void
+  onInsertToComposer?: (
+    item: { id: string; label: string; serializedBlock: string },
+    plainDraftMode?: boolean,
+  ) => void
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   ensureRsThemeStyles()
   const scheme = useResolvedColorScheme(state.colorMode)
-  const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
-  const [quickKind, setQuickKind] = useState<'note' | 'todo'>('note')
-  const [quickInput, setQuickInput] = useState('')
-  const [savingQuick, setSavingQuick] = useState(false)
-  const [chartCursor, setChartCursor] = useState(0)
   const hubWrapRef = useRef<HTMLDivElement | null>(null)
 
   const hubOpen = state.quickHubOpen
@@ -320,16 +321,6 @@ function HeaderToggleCapsule({
   useEffect(() => {
     if (sessionId) onCaptureSession(sessionId)
   }, [sessionId, onCaptureSession])
-
-  useEffect(() => {
-    if (state.quickHubFocusChartId && sessionCharts.length > 0) {
-      const idx = sessionCharts.findIndex((c) => c.id === state.quickHubFocusChartId)
-      if (idx >= 0) setChartCursor(idx)
-      else setChartCursor(0)
-    } else if (chartCursor >= sessionCharts.length && sessionCharts.length > 0) {
-      setChartCursor(0)
-    }
-  }, [state.quickHubFocusChartId, sessionCharts.length])
 
   useEffect(() => {
     if (!hubOpen || typeof document === 'undefined') return
@@ -355,29 +346,6 @@ function HeaderToggleCapsule({
   const pomSs = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
   const synapseActive = state.miniPanels.synapse.open && !state.miniPanels.synapse.collapsed
   const hubHighlighted = hubOpen || pom.running || synapseActive || state.isPlaying || sessionCharts.length > 0
-  const currentHubChart = sessionCharts[chartCursor] ?? sessionCharts[0]
-
-  const handleQuickSave = async () => {
-    if (!quickInput.trim() || savingQuick) return
-    setSavingQuick(true)
-    try {
-      await rsApi.upsertQuickNote({
-        kind: quickKind,
-        title: quickInput.trim().slice(0, 28),
-        content: quickInput.trim(),
-        tags: [quickKind === 'todo' ? '待办' : '闪念'],
-        ...(quickKind === 'todo' ? reminder : {}),
-      })
-      setQuickInput('')
-      setReminder(DEFAULT_TODO_REMINDER)
-      uiStore.bumpRefresh()
-      uiStore.showToast(quickKind === 'todo' ? '已从 RS 快捷台创建阅读待办' : '已从 RS 快捷台存入灵感闪念')
-    } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSavingQuick(false)
-    }
-  }
 
   return (
     <div data-rs-session-header="true" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -458,25 +426,46 @@ function HeaderToggleCapsule({
         </button>
 
         {hubOpen && (
-          <div className="rs-root rs-controls-compact rs-mini-panel-card" data-rs-skin={state.uiSkin} data-rs-theme={state.theme} data-rs-scheme={scheme}
-            role="region" aria-label="RS 快捷台面板"
+          <div
+            className="rs-root rs-controls-compact rs-mini-panel-card"
+            data-rs-skin={state.uiSkin}
+            data-rs-theme={state.theme}
+            data-rs-scheme={scheme}
+            role="region"
+            aria-label="RS 快捷台面板"
             style={{
-              position: 'absolute', top: 'calc(100% + 8px)', right: 0,
+              position: 'absolute',
+              top: 'calc(100% + 8px)',
+              right: 0,
               boxSizing: 'border-box',
-              width: hubTab === 'charts' ? 'min(540px, calc(100vw - 24px))' : 'min(356px, calc(100vw - 24px))',
-              maxHeight: 'calc(100dvh - 75px)', overflowY: 'auto',
-              padding: 12, borderRadius: 14, background: 'var(--rs-surface)', color: 'var(--rs-ink-1)',
-              border: '1px solid var(--rs-border-strong)', boxShadow: 'var(--rs-shadow-pop)',
-              display: 'flex', flexDirection: 'column', gap: 10, zIndex: 10300,
-            }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              width:
+                hubTab === 'charts'
+                  ? 'min(540px, calc(100vw - 24px))'
+                  : hubTab === 'synapse'
+                    ? 'min(420px, calc(100vw - 24px))'
+                    : 'min(372px, calc(100vw - 24px))',
+              maxHeight: 'calc(100dvh - 75px)',
+              overflowY: 'auto',
+              padding: 12,
+              borderRadius: 14,
+              background: 'var(--rs-surface)',
+              color: 'var(--rs-ink-1)',
+              border: '1px solid var(--rs-border-strong)',
+              boxShadow: 'var(--rs-shadow-pop)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              zIndex: 10300,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
               <div className="rs-segmented" role="tablist" aria-label="快捷台视图切换">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'tools'}
                   aria-label="快捷工具"
-                  title="快捷工具"
+                  title="快捷工具：番茄时钟与闪念待办速记"
                   className="rs-segmented-item"
                   data-active={hubTab === 'tools'}
                   onClick={() => uiStore.setQuickHubTab('tools')}
@@ -484,8 +473,26 @@ function HeaderToggleCapsule({
                   <RsBtnLabel
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
-                    icon="synapse"
+                    icon="timer"
                     label="快捷工具"
+                    size={11.5}
+                  />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hubTab === 'synapse'}
+                  aria-label="速记板"
+                  title="速记板：查看、组装并一键填入对话输入框"
+                  className="rs-segmented-item"
+                  data-active={hubTab === 'synapse'}
+                  onClick={() => uiStore.setQuickHubTab('synapse')}
+                >
+                  <RsBtnLabel
+                    mode={state.buttonDisplayMode}
+                    iconStyle={state.iconStyle}
+                    icon="synapse"
+                    label={`速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
                     size={11.5}
                   />
                 </button>
@@ -494,7 +501,7 @@ function HeaderToggleCapsule({
                   role="tab"
                   aria-selected={hubTab === 'charts'}
                   aria-label="可视画布"
-                  title="可视画布"
+                  title="可视画布：预览当前会话图表"
                   className="rs-segmented-item"
                   data-active={hubTab === 'charts'}
                   onClick={() => uiStore.setQuickHubTab('charts')}
@@ -509,15 +516,31 @@ function HeaderToggleCapsule({
                 </button>
               </div>
 
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto' }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="停靠至角落"
+                  title="将当前页签移入屏幕停靠角独立浮窗展示"
+                  onClick={() => uiStore.dockQuickHubTabToCorner(hubTab)}
+                  style={{ padding: '3px 6px', fontSize: 11 }}
+                >
+                  <RsBtnLabel
+                    mode={state.buttonDisplayMode}
+                    iconStyle={state.iconStyle}
+                    icon="arrowDownLeft"
+                    label="停靠"
+                    size={11}
+                  />
+                </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
                   aria-pressed={hubPinned}
                   aria-label={hubPinned ? '取消钉住快捷台' : '钉住快捷台'}
-                  title={hubPinned ? '已钉住：点击对话区不自动收起（再次点击可取消钉住）' : '钉住快捷台：边看图表边在底部输入框打字时不自动收起'}
+                  title={hubPinned ? '已钉住：点击对话区不自动收起（再次点击可取消钉住）' : '钉住快捷台：边看图表或速记板边打字时不自动收起'}
                   onClick={() => uiStore.setQuickHubPinned(!hubPinned)}
-                  style={{ padding: '3px 7px', fontSize: 11 }}
+                  style={{ padding: '3px 6px', fontSize: 11 }}
                 >
                   <RsBtnLabel
                     mode={state.buttonDisplayMode}
@@ -541,277 +564,47 @@ function HeaderToggleCapsule({
             </div>
 
             {hubTab === 'charts' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {sessionCharts.length > 1 && (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-ghost"
-                      disabled={chartCursor <= 0}
-                      aria-label="上一张图表"
-                      title="查看更新的一张图表"
-                      onClick={() => setChartCursor((c) => Math.max(0, c - 1))}
-                    >
-                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronLeft" label="上一张" size={11.5} />
-                    </button>
-                    <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                      第 {chartCursor + 1} / {sessionCharts.length} 张
-                    </span>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-ghost"
-                      disabled={chartCursor >= sessionCharts.length - 1}
-                      aria-label="下一张图表"
-                      title="查看更早的一张图表"
-                      onClick={() => setChartCursor((c) => Math.min(sessionCharts.length - 1, c + 1))}
-                    >
-                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronRight" label="下一张" size={11.5} />
-                    </button>
-                  </div>
-                )}
-
-                {currentHubChart ? (
-                  <VisualReplyCard
-                    key={currentHubChart.id}
-                    uiStore={uiStore}
-                    widget={currentHubChart}
-                    surface="quick_hub"
-                    onDeleteSaved={(targetId) => void uiStore.dismissVisualWidgets(targetId)}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      padding: '18px 12px',
-                      borderRadius: 10,
-                      background: 'var(--rs-surface-subtle)',
-                      textAlign: 'center',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <RsIcon name="charts" mode={state.iconStyle} size={22} />
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视画布内容</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                      在对话中触发可视化回复后，最新图表可在此处即时查看。
-                    </div>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-secondary"
-                      aria-label="打开可视画布侧栏"
-                      title="打开右侧栏「可视画布」Tab 查看收藏图表库与设置"
-                      onClick={() => {
-                        if (!hubPinned) uiStore.setQuickHubOpen(false)
-                        uiStore.openVisualChartsSidebar({ subTab: 'saved' })
-                      }}
-                    >
-                      <RsBtnLabel
-                        mode={state.buttonDisplayMode}
-                        iconStyle={state.iconStyle}
-                        icon="sidebar"
-                        label="打开图表库与设置"
-                        size={11.5}
-                      />
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-            <>
-            <div style={{ display: 'grid', gap: 7, padding: 8, borderRadius: 10, background: 'var(--rs-surface-subtle)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div className="rs-segmented" role="group" aria-label="番茄时钟阶段">
-                  {([
-                    ['focus', 'target', '专注'],
-                    ['shortBreak', 'clock', '小憩'],
-                    ['longBreak', 'moon', '长休'],
-                  ] as const).map(([phase, icon, label]) => (
-                    <button key={phase} type="button" className="rs-segmented-item"
-                      data-active={pom.phase === phase} aria-pressed={pom.phase === phase}
-                      aria-label={label} title={label}
-                      onClick={() => uiStore.switchPomodoroPhase(phase)}>
-                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={icon} label={label} />
-                    </button>
-                  ))}
-                </div>
-                <span className="rs-num" style={{ fontSize: 24, fontWeight: 700 }}>
-                  {pomMm}:{pomSs}
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                <button type="button" className="rs-btn rs-btn-primary" onClick={uiStore.togglePomodoroRunning}
-                  aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'} title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}>
-                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={pom.running ? 'pause' : 'play'}
-                    label={pom.running ? '暂停' : pom.phase === 'focus' ? '开始专注' : '开始休息'} />
-                </button>
-                <button type="button" className="rs-btn rs-btn-secondary" onClick={uiStore.resetPomodoro}
-                  aria-label="重置番茄时钟" title="重置番茄时钟">
-                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="undo" label="重置" />
-                </button>
-                <button type="button" className="rs-btn rs-btn-ghost"
-                  aria-label={state.floatingPomodoroOpen ? '收起悬浮小钟' : '悬浮小钟'} title={state.floatingPomodoroOpen ? '收起悬浮小钟' : '打开悬浮小钟'}
-                  aria-pressed={state.floatingPomodoroOpen} style={{ marginLeft: 'auto' }}
-                  onClick={() => {
-                    uiStore.setFloatingPomodoroOpen(!state.floatingPomodoroOpen)
-                    uiStore.setQuickHubOpen(false)
-                  }}>
-                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="pin"
-                    label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'} />
-                </button>
-              </div>
-            </div>
-
-            {/* 2. Instant QuickNote / Todo Capture */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.85 }}>快速记录</span>
-                <div style={{ display: 'inline-flex', gap: 4 }}>
-                  {(
-                    [
-                      ['note', 'lightbulb', '灵感闪念'],
-                      ['todo', 'checkSquare', '阅读待办'],
-                    ] as const
-                  ).map(([k, ic, lb]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      aria-label={lb}
-                      title={lb}
-                      onClick={() => setQuickKind(k)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        border: quickKind === k ? '1px solid #2563eb' : '1px solid rgba(128,128,145,0.25)',
-                        background: quickKind === k ? 'rgba(59,130,246,0.12)' : 'transparent',
-                        color: 'inherit',
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={ic} label={lb} size={10.5} />
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 5 }}>
-                <input
-                  type="text"
-                  value={quickInput}
-                  onChange={(e) => setQuickInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void handleQuickSave()}
-                  placeholder={quickKind === 'todo' ? '输入待办事项，回车即存…' : '输入灵感闪念，回车即存…'}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    padding: '5px 8px',
-                    borderRadius: 7,
-                    border: '1px solid rgba(128,128,145,0.3)',
-                    background: 'transparent',
-                    color: 'inherit',
-                    fontSize: 12,
+              <QuickChartsPanelBody
+                uiStore={uiStore}
+                sessionId={sid}
+                surface="quick_hub"
+                onRequestCloseHub={() => {
+                  if (!hubPinned) uiStore.setQuickHubOpen(false)
+                }}
+              />
+            ) : hubTab === 'synapse' ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  minHeight: 260,
+                  maxHeight: 'min(440px, calc(100dvh - 150px))',
+                }}
+              >
+                <SynapsePromptBoard
+                  compact
+                  uiStore={uiStore}
+                  onInsertToComposer={onInsertToComposer}
+                  onReloadOverview={async () => {
+                    try {
+                      const ov = await rsApi.overview()
+                      uiStore.setBadges(ov.overview?.totalHighlights ?? 0, ov.overview?.totalSynapseItems ?? 0)
+                    } catch {
+                      /* ignore */
+                    }
                   }}
                 />
-                <button
-                  type="button"
-                  disabled={!quickInput.trim() || savingQuick}
-                  aria-label="保存记录"
-                  title="保存记录"
-                  onClick={() => void handleQuickSave()}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '5px 9px',
-                    borderRadius: 7,
-                    border: 'none',
-                    background: '#2563eb',
-                    color: '#ffffff',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    opacity: !quickInput.trim() ? 0.5 : 1,
-                  }}
-                >
-                  <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
-                </button>
               </div>
-              {quickKind === 'todo' && (
-                <TodoReminderFields uiStore={uiStore} value={reminder} onChange={setReminder} />
-              )}
-            </div>
-
-            {/* 3. Quick Launchers: Synapse Floating Board & Audio Mini Control */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 4, borderTop: '1px solid rgba(128,128,145,0.18)' }}>
-              <button
-                type="button"
-                aria-label="打开速记板"
-                title="在当前对话弹出/切换速记板"
-                onClick={() => {
+            ) : (
+              <QuickToolsPanelBody
+                uiStore={uiStore}
+                surface="quick_hub"
+                onSwitchToSynapseTab={() => uiStore.setQuickHubTab('synapse')}
+                onPopOutSynapse={() => {
                   uiStore.setQuickHubOpen(false)
                   onToggleSynapseQuick()
                 }}
-                style={{
-                  flex: 1,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 5,
-                  padding: '6px 8px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(128,128,145,0.28)',
-                  background: 'transparent',
-                  color: 'inherit',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <RsBtnLabel
-                  mode={state.buttonDisplayMode}
-                  iconStyle={state.iconStyle}
-                  icon="synapse"
-                  label={`打开速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
-                  size={12}
-                />
-              </button>
-
-              {state.audioQueue.length > 0 && (
-                <button
-                  type="button"
-                  aria-label={state.isPlaying ? '暂停朗读' : '继续朗读'}
-                  title="控制当前语音朗读"
-                  onClick={uiStore.togglePlayPause}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 5,
-                    padding: '6px 9px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(128,128,145,0.28)',
-                    background: 'transparent',
-                    color: 'inherit',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <RsBtnLabel
-                    mode="both"
-                    iconStyle={state.iconStyle}
-                    icon={state.isPlaying ? 'pause' : 'play'}
-                    label={state.isPlaying ? '暂停朗读' : '继续朗读'}
-                    size={12}
-                  />
-                </button>
-              )}
-            </div>
-            </>
+              />
             )}
           </div>
         )}
@@ -877,6 +670,9 @@ export function apply(ctx: ClientCordisContext): void {
       if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(normalizeChatIntegration(config.chatIntegration))
       uiStore.setBadges(overview?.totalHighlights ?? 0, overview?.totalSynapseItems ?? 0)
       uiStore.setHighlightViewMode(config.highlightViewMode ?? 'card', false)
+      uiStore.setHighlightCardLayout(config.highlightCardLayout ?? 'grid', false)
+      uiStore.setShowCardTags(Boolean(config.showCardTags), false)
+      if (config.readingStatusStyles) uiStore.setReadingStatusStyles(config.readingStatusStyles, false)
       uiStore.setIconStyle(config.iconStyle)
       uiStore.setButtonDisplayMode(config.buttonDisplayMode)
       uiStore.setSelectionToolbarRows(config.selectionToolbarRows)
@@ -905,6 +701,11 @@ export function apply(ctx: ClientCordisContext): void {
         homeWidgets: config.homeWidgets,
         synapseConvertBehavior: config.synapseConvertBehavior,
         miniDockChatCorner: config.miniDockChatCorner,
+        persistentMiniDock: config.persistentMiniDock,
+        readerAutoMindStyle: config.readerAutoMindStyle,
+        readerAutoMindColor: config.readerAutoMindColor,
+        readerAutoMindGroupMode: config.readerAutoMindGroupMode,
+        readerAutoMindWriteAction: config.readerAutoMindWriteAction,
         pomodoroSoundEnabled: config.pomodoroSoundEnabled,
       })
       defaultModePref = config.defaultPresentation
@@ -1414,6 +1215,15 @@ export function apply(ctx: ClientCordisContext): void {
                   uiStore.setActiveChatSessionId(id)
                 }
               }}
+              onInsertToComposer={(item, plainDraftMode) =>
+                insertIntoConversationDraft(
+                  ctx,
+                  props.sessionId || activeSessionId,
+                  item,
+                  uiStore,
+                  plainDraftMode,
+                )
+              }
             />
           ),
         ),

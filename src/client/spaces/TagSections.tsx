@@ -4,12 +4,13 @@ import { RsBtnLabel, RsIcon } from '../icons.tsx'
 
 type TagAppearance = { buttonDisplayMode: ButtonDisplayMode; iconStyle: IconStyle }
 
-export function TagDisclosure({ ui, count, label = '标签', actions, editing, onCollapse, children }: {
+export function TagDisclosure({ ui, count, label = '标签', actions, editing, compact = true, onCollapse, children }: {
   ui: TagAppearance
   count: number
   label?: string
   actions?: ReactNode
   editing?: boolean
+  compact?: boolean
   onCollapse?: () => void
   children: ReactNode
 }) {
@@ -25,7 +26,7 @@ export function TagDisclosure({ ui, count, label = '标签', actions, editing, o
   const toggleLabel = expanded ? `收起${label}` : `${label}（${count}）`
   const accessibleLabel = expanded ? toggleLabel : `展开${toggleLabel}`
   return (
-    <div className="rs-tag-disclosure rs-controls-compact">
+    <div className={compact ? 'rs-tag-disclosure rs-controls-compact' : 'rs-tag-disclosure'}>
       <div className="rs-tag-actions">
         {count > 0 && (
           <button type="button" className="rs-btn rs-btn-secondary" aria-expanded={expanded}
@@ -60,7 +61,7 @@ export function TagFilterSection({ ui, name, tags, activeTag, onChange }: {
 
   return (
     <div role="group" aria-label={name}>
-      <TagDisclosure ui={ui} count={tags.length} onCollapse={() => setQuery('')} actions={activeTag && (
+      <TagDisclosure ui={ui} count={tags.length} compact={false} onCollapse={() => setQuery('')} actions={activeTag && (
         <span className="rs-tag-active">
           <span title={`当前标签 #${activeTag}`}>#{activeTag}</span>
           <button type="button" className="rs-btn rs-btn-ghost" aria-label={`清除标签 #${activeTag}`}

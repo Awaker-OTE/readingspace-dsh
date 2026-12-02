@@ -42,6 +42,7 @@ export interface SelectionToolbarProps {
   onClipSelection?: (text: string) => Promise<void> | void
   onSpeakText: (text: string) => void
   onInsertReference?: (text: string) => void
+  onRevealInSidebar?: (hl: OptimizedHighlight) => void
   onClose: () => void
 }
 
@@ -107,6 +108,7 @@ export function SelectionToolbar({
   onClipSelection,
   onSpeakText,
   onInsertReference,
+  onRevealInSidebar,
   onClose,
 }: SelectionToolbarProps) {
   ensureRsThemeStyles()
@@ -464,8 +466,12 @@ export function SelectionToolbar({
                   className="rs-btn rs-btn-pill"
                   data-active={commentOpen ? 'true' : 'false'}
                   aria-label="批注"
-                  title="编辑批注"
-                  onClick={() => setCommentOpen((v) => !v)}
+                  title="编辑批注并联动展开定位页边批注卡片"
+                  onClick={() => {
+                    const next = !commentOpen
+                    setCommentOpen(next)
+                    if (existingHighlight) onRevealInSidebar?.(existingHighlight)
+                  }}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
                   <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="批注" size={11.5} />
@@ -496,6 +502,37 @@ export function SelectionToolbar({
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
                   <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={12} />
+                </button>
+              )}
+
+              {isToolbarItemVisible(ui, 'selection-toolbar', 'transfer') && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="定点流转"
+                  title="定点挂入指定导图节点，或流转至文献批注、闪念待办、速记板"
+                  onClick={() => {
+                    uiStore.openTransferModal(
+                      {
+                        title: existingHighlight?.cardTitle || effectiveText.slice(0, 48),
+                        content: effectiveText,
+                        note: (existingHighlight?.comments ?? [])
+                          .map((c) => c.content)
+                          .filter(Boolean)
+                          .join('\n'),
+                        sourceTitle: existingHighlight?.sourceTitle,
+                        archiveId: existingHighlight?.archiveId,
+                        highlightId: existingHighlight?.id,
+                        images: existingHighlight?.images,
+                        tags: existingHighlight?.tags,
+                      },
+                      'mind',
+                    )
+                    onClose()
+                  }}
+                  style={{ padding: '4px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转" size={11.5} />
                 </button>
               )}
 
@@ -587,6 +624,7 @@ export function SelectionToolbar({
             { key: 'syntax', label: '句法' },
             ...(onClipSelection ? [{ key: 'clip', label: '剪藏' }] : []),
             { key: 'mind', label: '导图' },
+            { key: 'transfer', label: '定点流转' },
             { key: 'synapse', label: '速记' },
             { key: 'speak', label: '朗读' },
             { key: 'quote', label: '引用' },

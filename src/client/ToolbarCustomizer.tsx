@@ -55,7 +55,7 @@ export function ToolbarCustomizer({
 }: {
   uiStore: ReadingSpaceUiStore
   toolbarId: ToolbarId
-  items: ToolbarCustomizableItem[]
+  items: readonly ToolbarCustomizableItem[]
   title?: string
   align?: 'left' | 'right'
   compact?: boolean

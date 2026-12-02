@@ -1,88 +1,93 @@
 import type { ChatAction, ChatActionSubmission } from '../core/chat-actions.ts'
 import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
-import type {
-  AiPromptsConfig,
-  AnnotationStyle,
-  ArchiveCardStyle,
-  ArchiveItem,
-  ArchiveItemType,
-  ArchiveNoteMetrics,
-  ArchiveSortBy,
-  ArchiveViewMode,
-  BackupImportResult,
-  BackupRestoreMode,
-  BridgeRuntimeStatus,
-  ButtonDisplayMode,
-  ColorLabelsConfig,
-  DidaServerRegion,
-  DiscoveredVault,
-  DshConfiguredModelOption,
-  DshModelRoute,
-  EdgeCompanionStatus,
-  EpubBookSummary,
-  GlobalSearchResult,
-  HeatmapPaletteId,
-  HighlightAnchorMeta,
-  HighlightColor,
-  HighlightFeatureFilter,
-  HighlightPaletteItem,
-  HighlightSortBy,
-  HighlightSourceKind,
-  HomeWidgetId,
-  HomeWidgetLayoutItem,
-  HomeWidgetSize,
-  IconStyle,
-  IntegrationsConfig,
-  LookupMarkRecord,
-  LookupResult,
-  MindArrangeMode,
-  MindCardStyle,
-  MindConnectorMode,
-  MindGroupFrame,
-  MindMapDoc,
-  MindMapNode,
-  MindRelationship,
-  MiniDockChatCorner,
-  OnlineDictionaryResult,
-  OnlineDictionarySourceId,
-  OptimizedHighlight,
-  PomodoroHistoryEntry,
-  QuickNoteRecord,
-  QuickQueryEngineMode,
-  QuickQueryTemplate,
-  ReadingActivityDay,
-  ReadingSpaceOverview,
-  ReadingSpaceStatusNotice,
-  ReadingSpacePluginConfig,
-  ReadingStatus,
-  RsColorMode,
-  RsSkinId,
-  RsThemeId,
-  SortDirection,
-  SpaceId,
-  SynapseConvertBehavior,
-  SynapsePromptItem,
-  TodoPriorityLevel,
-  TodoRecurrenceRule,
-  ToolbarId,
-  TtsCloudPresetId,
-  TtsEngineConfig,
-  VisualChartDoc,
-  VisualChartKind,
-  VisualChartSourceKind,
-  VocabMasteryLevel,
-  WeReadAuthSessionInfo,
-  WeReadImportPreview,
-  WeReadImportResult,
-  WeReadQrLoginState,
-  WeReadRateGuardWarning,
-  WeReadRemoteBookItem,
-  WeReadRemoteBookPreview,
-  WeReadSyncJob,
-  WeReadSyncJobStatus,
-  WeReadSyncMode,
-  WeReadSyncOptions,
-  WeReadSyncStatus,
+import {
+  normalizeReadingStatusStyles,
+  type AiPromptsConfig,
+  type AnnotationStyle,
+  type ArchiveCardStyle,
+  type ArchiveItem,
+  type ArchiveItemType,
+  type ArchiveNoteMetrics,
+  type ArchiveSortBy,
+  type ArchiveViewMode,
+  type BackupImportResult,
+  type BackupRestoreMode,
+  type BridgeRuntimeStatus,
+  type ButtonDisplayMode,
+  type ColorLabelsConfig,
+  type DidaServerRegion,
+  type DiscoveredVault,
+  type DshConfiguredModelOption,
+  type DshModelRoute,
+  type EdgeCompanionStatus,
+  type EpubBookSummary,
+  type ExcerptAutoMindGroupMode,
+  type ExcerptAutoMindWriteAction,
+  type GlobalSearchResult,
+  type HeatmapPaletteId,
+  type HighlightAnchorMeta,
+  type HighlightCardLayout,
+  type HighlightColor,
+  type HighlightFeatureFilter,
+  type HighlightPaletteItem,
+  type HighlightSortBy,
+  type HighlightSourceKind,
+  type HomeWidgetId,
+  type HomeWidgetLayoutItem,
+  type HomeWidgetSize,
+  type IconStyle,
+  type IntegrationsConfig,
+  type LookupMarkRecord,
+  type LookupResult,
+  type MindArrangeMode,
+  type MindCardStyle,
+  type MindConnectorMode,
+  type MindGroupFrame,
+  type MindMapDoc,
+  type MindMapNode,
+  type MindRelationship,
+  type MiniDockChatCorner,
+  type OnlineDictionaryResult,
+  type OnlineDictionarySourceId,
+  type OptimizedHighlight,
+  type PomodoroHistoryEntry,
+  type QuickNoteRecord,
+  type QuickQueryEngineMode,
+  type QuickQueryTemplate,
+  type ReadingActivityDay,
+  type ReadingSpaceOverview,
+  type ReadingSpaceStatusNotice,
+  type ReadingSpacePluginConfig,
+  type ReadingStatus,
+  type ReadingStatusStylesConfig,
+  type RsColorMode,
+  type RsSkinId,
+  type RsThemeId,
+  type SortDirection,
+  type SpaceId,
+  type SynapseConvertBehavior,
+  type SynapsePromptItem,
+  type TodoPriorityLevel,
+  type TodoRecurrenceRule,
+  type ToolbarId,
+  type TtsCloudPresetId,
+  type TtsEngineConfig,
+  type VisualChartDoc,
+  type VisualChartKind,
+  type VisualChartSourceKind,
+  type VocabMasteryLevel,
+  type WeReadAuthSessionInfo,
+  type WeReadImportPreview,
+  type WeReadImportResult,
+  type WeReadQrLoginState,
+  type WeReadRateGuardWarning,
+  type WeReadRemoteBookItem,
+  type WeReadRemoteBookPreview,
+  type WeReadSyncJob,
+  type WeReadSyncJobStatus,
+  type WeReadSyncMode,
+  type WeReadSyncOptions,
+  type WeReadSyncStatus,
 } from '../core/types.ts'
 import { setRuntimeHighlightPalette } from './spaces/shared-styles.ts'
 
@@ -558,6 +563,7 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
         : 'lastRead',
     archiveSortOrder: r.archiveSortOrder === 'asc' ? 'asc' : 'desc',
     highlightViewMode: r.highlightViewMode === 'list' ? 'list' : 'card',
+    highlightCardLayout: r.highlightCardLayout === 'masonry' ? 'masonry' : 'grid',
     highlightSortBy:
       r.highlightSortBy === 'bookOrder' ||
       r.highlightSortBy === 'created' ||
@@ -566,6 +572,8 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
         : 'updated',
     highlightSortOrder: r.highlightSortOrder === 'asc' ? 'asc' : 'desc',
     showCardTimestamp: Boolean(r.showCardTimestamp),
+    showCardTags: Boolean(r.showCardTags),
+    readingStatusStyles: normalizeReadingStatusStyles(r.readingStatusStyles),
     homeWidgets: normalizeClientHomeWidgets(r.homeWidgets),
     synapseConvertBehavior:
       r.synapseConvertBehavior === 'move' || r.synapseConvertBehavior === 'keep' ? r.synapseConvertBehavior : 'ask',
@@ -575,6 +583,23 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
       r.miniDockChatCorner === 'top-left'
         ? r.miniDockChatCorner
         : 'bottom-right',
+    persistentMiniDock: r.persistentMiniDock !== false,
+    readerAutoMindStyle:
+      r.readerAutoMindStyle === 'underline' || r.readerAutoMindStyle === 'wavy' ? r.readerAutoMindStyle : 'highlight',
+    readerAutoMindColor:
+      r.readerAutoMindColor === 'yellow' ||
+      r.readerAutoMindColor === 'green' ||
+      r.readerAutoMindColor === 'blue' ||
+      r.readerAutoMindColor === 'purple' ||
+      r.readerAutoMindColor === 'red' ||
+      (typeof r.readerAutoMindColor === 'string' && /^c-#[0-9a-fA-F]{6}$/.test(r.readerAutoMindColor))
+        ? r.readerAutoMindColor
+        : 'yellow',
+    readerAutoMindGroupMode:
+      r.readerAutoMindGroupMode === 'toc-chapter' || r.readerAutoMindGroupMode === 'root'
+        ? r.readerAutoMindGroupMode
+        : 'selected-node',
+    readerAutoMindWriteAction: r.readerAutoMindWriteAction === 'merge' ? 'merge' : 'child',
     pomodoroSoundEnabled: r.pomodoroSoundEnabled !== false,
     colorLabels: normalizedLabels,
     highlightPalette: normalizedPalette,
@@ -1091,6 +1116,7 @@ export const rsApi = {
     callReadingSpaceApi<{ history: PomodoroHistoryEntry[]; overview: ReadingSpaceOverview }>('pomodoro.historyClear'),
 
   listHighlights: async (params?: {
+    id?: string
     query?: string
     archiveId?: string
     filePath?: string
@@ -1151,17 +1177,42 @@ export const rsApi = {
     endPosition?: number
     meta?: HighlightAnchorMeta
     comment?: string
+    commentImages?: string[]
+    images?: string[]
     tags?: string[]
   }) => callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.upsert', params),
 
-  addComment: (highlightId: string, comment: string, type: 'ai' | 'manual' | 'fusion' = 'manual') =>
-    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.comment', { highlightId, comment, type }),
+  uploadMediaAsset: (dataUrl: string, mimeType?: string) =>
+    callReadingSpaceApi<{ assetPath: string; mimeType: string; byteLength: number }>('media.upload', {
+      dataUrl,
+      mimeType,
+    }),
 
-  updateComment: (highlightId: string, commentId: string, comment: string) =>
+  updateHighlightImages: (highlightId: string, images: string[]) =>
+    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.updateImages', {
+      highlightId,
+      images,
+    }),
+
+  addComment: (
+    highlightId: string,
+    comment: string,
+    type: 'ai' | 'manual' | 'fusion' = 'manual',
+    images?: string[],
+  ) =>
+    callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.comment', {
+      highlightId,
+      comment,
+      type,
+      images,
+    }),
+
+  updateComment: (highlightId: string, commentId: string, comment: string, images?: string[]) =>
     callReadingSpaceApi<{ highlight: OptimizedHighlight }>('highlights.updateComment', {
       highlightId,
       commentId,
       comment,
+      images,
     }),
 
   restoreOriginalComment: (highlightId: string, commentId: string) =>
@@ -1327,6 +1378,7 @@ export const rsApi = {
     title?: string
     content: string
     tags?: string[]
+    images?: string[]
   }) => callReadingSpaceApi<{ clientNoteId: string; notePath: string }>('quicknotes.upsert', params),
 
   toggleTodo: (clientNoteId: string, reminderDueAt?: number) =>
@@ -1351,6 +1403,7 @@ export const rsApi = {
     pinnedAt?: number
     completedAt?: number
     tags?: string[]
+    images?: string[]
   }) => callReadingSpaceApi<{ item: SynapsePromptItem; synapsePrompts: SynapsePromptItem[] }>('synapse.upsert', params),
 
   reorderSynapse: (id: string, targetId: string) =>
@@ -1444,6 +1497,31 @@ export const rsApi = {
     }
   },
 
+  autoAttachHighlightToMindMap: async (params: {
+    highlightId: string
+    mindMapId?: string
+    newMindMapTitle?: string
+    groupMode?: 'selected-node' | 'toc-chapter' | 'root'
+    writeAction?: 'child' | 'merge'
+    targetNodeId?: string
+    sectionPath?: string[]
+  }) => {
+    const res = await callReadingSpaceApi<{
+      mindMap: MindMapDoc
+      highlight: OptimizedHighlight
+      alreadyAttached?: boolean
+      merged?: boolean
+      nodeId: string
+    }>('mindmaps.autoAttachHighlight', params)
+    return {
+      mindMap: res.mindMap,
+      highlight: res.highlight,
+      alreadyAttached: Boolean(res.alreadyAttached),
+      merged: Boolean(res.merged),
+      nodeId: res.nodeId || res.mindMap?.root?.id || 'root',
+    }
+  },
+
   lookupTerm: (term: string) => callReadingSpaceApi<LookupResult>('lookup.term', { term }),
 
   lookupOnlineDictionary: (term: string, source: OnlineDictionarySourceId, signal?: AbortSignal) =>
@@ -1453,6 +1531,24 @@ export const rsApi = {
     callReadingSpaceApi<{ deleted: boolean; removedId: string; mindMaps: MindMapDoc[]; overview: ReadingSpaceOverview }>(
       'mindmaps.delete',
       { mindMapId },
+    ),
+
+  attachItemToMindMapNode: (params: {
+    mindMapId?: string
+    newMapTitle?: string
+    targetNodeId?: string
+    mountAs?: 'child' | 'note' | 'replace'
+    text?: string
+    note?: string
+    imageUrl?: string
+    linkedHighlightId?: string
+    linkedArchiveId?: string
+    branches?: MindMapNode[]
+    replacementRoot?: MindMapNode
+  }) =>
+    callReadingSpaceApi<{ mindMap: MindMapDoc; nodeId: string; previousDoc?: MindMapDoc }>(
+      'mindmaps.attachNodeItem',
+      params,
     ),
 
   batchDeleteMindMaps: (ids: string[]) =>
@@ -1646,11 +1742,19 @@ export const rsApi = {
     archiveSortOrder?: 'asc' | 'desc'
     highlightSortBy?: HighlightSortBy
     highlightViewMode?: ArchiveViewMode
+    highlightCardLayout?: HighlightCardLayout
     highlightSortOrder?: 'asc' | 'desc'
     showCardTimestamp?: boolean
+    showCardTags?: boolean
+    readingStatusStyles?: Partial<ReadingStatusStylesConfig>
     homeWidgets?: HomeWidgetLayoutItem[]
     synapseConvertBehavior?: SynapseConvertBehavior
     miniDockChatCorner?: MiniDockChatCorner
+    persistentMiniDock?: boolean
+    readerAutoMindStyle?: AnnotationStyle
+    readerAutoMindColor?: HighlightColor
+    readerAutoMindGroupMode?: ExcerptAutoMindGroupMode
+    readerAutoMindWriteAction?: ExcerptAutoMindWriteAction
     pomodoroSoundEnabled?: boolean
     colorLabels?: ColorLabelsConfig
     highlightPalette?: HighlightPaletteItem[]

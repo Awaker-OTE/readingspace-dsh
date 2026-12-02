@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isLookupMarkDue } from '../../core/lookup-review.ts'
 import type {
   ArchiveItem,
@@ -1121,10 +1121,12 @@ export function VocabularyFlashcardDeck({
   uiStore,
   canDeleteInDsh,
   focusMarkId,
+  subViewSwitcher,
 }: {
   uiStore: ReadingSpaceUiStore
   canDeleteInDsh: boolean
   focusMarkId?: string | null
+  subViewSwitcher?: ReactNode
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [marks, setMarks] = useState<LookupMarkRecord[]>([])
@@ -1307,20 +1309,74 @@ export function VocabularyFlashcardDeck({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Filter & Flashcard Quiz Mode Bar */}
-      <div
-        className="rs-card"
-        style={{
-          padding: '12px 15px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* Unified Borderless Page Header: Row 1 Search & Primary Actions, Row 2 Sub-View & Mastery Filters */}
+      <div className="rs-page-header">
+        <div className="rs-toolbar-row">
+          <input
+            type="search"
+            className="rs-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索生词、专业术语、原句或书名…"
+            style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 320 }}
+          />
+
+          {canDeleteInDsh && (
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              aria-label={creatingCard ? '收起新建闪卡' : '新建闪卡'}
+              title="手动新建生词、概念或自测问答卡"
+              onClick={() => setCreatingCard((v) => !v)}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon={creatingCard ? 'close' : 'plus'}
+                label={creatingCard ? '收起新建' : '新建闪卡'}
+                size={12.5}
+              />
+            </button>
+          )}
+
+          {filtered.length > 1 && (
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              aria-label="随机洗牌"
+              title="随机打乱当前闪卡顺序"
+              onClick={handleShuffleDeck}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="洗牌" size={12.5} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={quizMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+            disabled={filtered.length === 0}
+            aria-label={quizMode ? '返回词表视图' : '开启闪卡自测'}
+            title={quizMode ? '返回生词词表列表视图' : '开启正反面翻转与多题型闪卡自测'}
+            onClick={() => {
+              setQuizMode((v) => !v)
+              setQuizIndex(0)
+              setQuizFlipped(false)
+            }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="dice"
+              label={quizMode ? '返回词表视图' : '开启闪卡自测'}
+              size={13}
+            />
+          </button>
+        </div>
+
+        <div className="rs-toolbar-row">
+          {subViewSwitcher}
+
           <div className="rs-segmented">
             {(
               [
@@ -1376,68 +1432,6 @@ export function VocabularyFlashcardDeck({
               ))}
             </div>
           )}
-
-          <input
-            type="text"
-            className="rs-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索生词、专业术语、原句或书名..."
-            style={{ width: 210 }}
-          />
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-          {canDeleteInDsh && (
-            <button
-              type="button"
-              className="rs-btn rs-btn-secondary"
-              aria-label={creatingCard ? '收起新建闪卡' : '新建闪卡'}
-              title="手动新建生词、概念或自测问答卡"
-              onClick={() => setCreatingCard((v) => !v)}
-            >
-              <RsBtnLabel
-                mode={ui.buttonDisplayMode}
-                iconStyle={ui.iconStyle}
-                icon={creatingCard ? 'close' : 'plus'}
-                label={creatingCard ? '收起新建' : '新建闪卡'}
-                size={12.5}
-              />
-            </button>
-          )}
-
-          {filtered.length > 1 && (
-            <button
-              type="button"
-              className="rs-btn rs-btn-secondary"
-              aria-label="随机洗牌"
-              title="随机打乱当前闪卡顺序"
-              onClick={handleShuffleDeck}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="洗牌" size={12.5} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            className={quizMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            disabled={filtered.length === 0}
-            aria-label={quizMode ? '返回词表视图' : '开启闪卡自测'}
-            title={quizMode ? '返回生词词表列表视图' : '开启正反面翻转与多题型闪卡自测'}
-            onClick={() => {
-              setQuizMode((v) => !v)
-              setQuizIndex(0)
-              setQuizFlipped(false)
-            }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="dice"
-              label={quizMode ? '返回词表视图' : '开启闪卡自测'}
-              size={13}
-            />
-          </button>
         </div>
       </div>
 

@@ -28,6 +28,8 @@ import { buildReadingSpaceIntentPrompt, CHAT_OPERATION_MENU_PROMPT, CHAT_SHORTCU
 import { isLookupMarkDue } from './lookup-review.ts'
 import { findGuideSections, readGuideSections } from './user-guide.ts'
 import { buildVisualReplySystemPrompt, extractStandaloneSvgFromWidget, sanitizeVisualWidgetHtml } from './visual-widget.ts'
+import { TOOLBAR_REGISTRY } from './toolbar-registry.ts'
+import { DEFAULT_READING_STATUS_STYLES, normalizeReadingStatusStyles } from './types.ts'
 import { normalizeHighlightColor, parseWeReadExportText, ReadingSpaceVaultStore } from './vault-store.ts'
 import type { OptimizedHighlight } from './types.ts'
 
@@ -446,10 +448,10 @@ test('a text-only PDF action imports only bytes explicitly submitted through its
   assert.equal((await store.listArchives()).length, countBeforeUpload + 1)
 })
 
-test('local guide mirrors the bundled guide and uses the agreed issue status format', () => {
+test('local guide, issue statuses and toolbar index pass maintainer checks', () => {
   const syncScript = fileURLToPath(new URL('../../local/scripts/sync-user-guide.mjs', import.meta.url))
   if (!existsSync(syncScript)) return
-  execFileSync(process.execPath, [syncScript, '--check', '--if-local'], { stdio: 'pipe' })
+  execFileSync(process.execPath, ['--experimental-strip-types', syncScript, '--check', '--if-local'], { stdio: 'pipe' })
 })
 
 test('bundled guide answers usage questions with matching steps and leaves unmatched questions unresolved', async () => {
@@ -4519,4 +4521,416 @@ test('a missing saved standalone directory stays missing until the user selects 
   assert.equal(restored.getConfig().highlightViewMode, 'list')
   assert.equal(restored.getStandaloneLibraryError(), undefined)
   assert.equal((await new WeReadSyncService().getSyncJob(next)).job, undefined)
+})
+
+test('toolbar registry stays in sync with client toolbars', async () => {
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const clientFiles = [
+    'src/client/ReadingSpaceWorkbench.tsx',
+    'src/client/reader/SelectionToolbar.tsx',
+    'src/client/mind/MindMapCanvas.tsx',
+    'src/client/spaces/ArchiveAndReaderViews.tsx',
+    'src/client/spaces/HighlightAndSynapseViews.tsx',
+  ]
+  const seenToolbarIds = new Set<string>()
+  for (const rel of clientFiles) {
+    const src = await readFile(join(repoRoot, rel), 'utf8')
+    for (const m of src.matchAll(/toolbarId="([^"]+)"/g)) {
+      const id = m[1]
+      seenToolbarIds.add(id)
+      assert.ok(id in TOOLBAR_REGISTRY, `Unregistered toolbarId "${id}" in ${rel}`)
+    }
+    for (const m of src.matchAll(/isToolbarItemVisible\(\s*\w+\s*,\s*'([^']+)'\s*,\s*'([^']+)'\s*\)/g)) {
+      const [, id, itemKey] = m
+      const reg = TOOLBAR_REGISTRY[id as keyof typeof TOOLBAR_REGISTRY]
+      assert.ok(reg, `Unknown toolbar "${id}" referenced in ${rel}`)
+      assert.ok(
+        reg.items.some((it) => it.key === itemKey),
+        `Toolbar "${id}" item "${itemKey}" in ${rel} is missing from TOOLBAR_REGISTRY`,
+      )
+    }
+  }
+  assert.deepEqual(
+    Array.from(seenToolbarIds).sort(),
+    Object.keys(TOOLBAR_REGISTRY).sort(),
+    'Every registered ToolbarId must correspond to an active ToolbarCustomizer in client views',
+  )
+})
+
+test('card layout, tag visibility and custom reading status styles normalize and persist across reloads', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-card-prefs-'))
+  const original = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (original === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = original
+    await rm(root, { recursive: true, force: true })
+  })
+
+  assert.deepEqual(normalizeReadingStatusStyles({ reading: { color: '#7c3aed', icon: 'flame' }, unread: { color: 'bad', icon: '../bad' } }), {
+    reading: { color: '#7C3AED', icon: 'flame' },
+    unread: DEFAULT_READING_STATUS_STYLES.unread,
+    finished: DEFAULT_READING_STATUS_STYLES.finished,
+  })
+
+  const cfg = new ReadingSpaceConfigManager()
+  await cfg.load()
+  assert.equal(cfg.getConfig().highlightCardLayout, 'grid')
+  assert.equal(cfg.getConfig().showCardTags, false)
+  assert.deepEqual(cfg.getConfig().readingStatusStyles, DEFAULT_READING_STATUS_STYLES)
+
+  await handleInternalPanelApi(cfg, new StandaloneBridgeController(cfg), 'config.update', {
+    highlightCardLayout: 'masonry',
+    showCardTags: true,
+    readingStatusStyles: {
+      reading: { color: '#4f46e5', icon: 'flame' },
+      unread: { color: '#ea580c', icon: 'bookMarked' },
+      finished: { color: '#0d9488', icon: 'star' },
+    },
+  })
+
+  const reloaded = new ReadingSpaceConfigManager()
+  await reloaded.load()
+  const pub = reloaded.getConfig()
+  assert.equal(pub.highlightCardLayout, 'masonry')
+  assert.equal(pub.showCardTags, true)
+  assert.deepEqual(pub.readingStatusStyles, {
+    reading: { color: '#4F46E5', icon: 'flame' },
+    unread: { color: '#EA580C', icon: 'bookMarked' },
+    finished: { color: '#0D9488', icon: 'star' },
+  })
+})
+
+test('exact highlight lookup by id, mindmap node image persistence and persistentMiniDock config work across reloads', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-batch3-prefs-'))
+  const original = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (original === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = original
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const cfg = new ReadingSpaceConfigManager()
+  await cfg.load()
+  const bridge = new StandaloneBridgeController(cfg)
+  assert.equal(cfg.getConfig().persistentMiniDock, true)
+
+  const h1 = await cfg.getStore().upsertHighlight({
+    filePath: 'Library/Inbox/独立摘录卡片盒.md',
+    content: '第一条用于按 ID 检索的摘录',
+    color: 'yellow',
+  })
+  const h2 = await cfg.getStore().upsertHighlight({
+    filePath: 'Library/Inbox/独立摘录卡片盒.md',
+    content: '第二条用于按 ID 检索的摘录',
+    color: 'blue',
+  })
+  const exactRes = (await handleInternalPanelApi(cfg, bridge, 'highlights.list', {
+    id: h1.id,
+    limit: 1,
+  })) as { highlights: Array<{ id: string; content: string }> }
+  assert.equal(exactRes.highlights.length, 1)
+  assert.equal(exactRes.highlights[0].id, h1.id)
+  assert.notEqual(exactRes.highlights[0].id, h2.id)
+
+  const sampleImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const savedMap = await cfg.getStore().saveMindMap({
+    title: '节点附图测试导图',
+    root: {
+      id: 'root',
+      text: '中心主题',
+      children: [{ id: 'n1', text: '带图分支', imageUrl: sampleImg, linkedHighlightId: h1.id, children: [] }],
+    },
+  })
+  assert.equal(savedMap.root.children[0].imageUrl, sampleImg)
+
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    persistentMiniDock: false,
+    miniDockChatCorner: 'bottom-left',
+  })
+
+  const reloaded = new ReadingSpaceConfigManager()
+  await reloaded.load()
+  assert.equal(reloaded.getConfig().persistentMiniDock, false)
+  assert.equal(reloaded.getConfig().miniDockChatCorner, 'bottom-left')
+})
+
+test('Batch 4: media asset deduplication & Obsidian safety boundary, multi-surface image CRUD + zip backup, and 3-mode MindMap targeted node mounting with replace undo snapshot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-batch4-media-mind-'))
+  const obsRoot = await mkdtemp(join(tmpdir(), 'rs-batch4-obsidian-'))
+  const restoreRoot = await mkdtemp(join(tmpdir(), 'rs-batch4-restore-'))
+  const original = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (original === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = original
+    await rm(root, { recursive: true, force: true })
+    await rm(obsRoot, { recursive: true, force: true })
+    await rm(restoreRoot, { recursive: true, force: true })
+  })
+
+  // 1. Verify `rs_propose_mindmap` obeys `toolsEnabled && panelsEnabled`
+  assert.equal(isReadingSpaceToolEnabled('rs_propose_mindmap', normalizeChatIntegration({ toolsEnabled: true, panelsEnabled: true })), true)
+  assert.equal(isReadingSpaceToolEnabled('rs_propose_mindmap', normalizeChatIntegration({ toolsEnabled: true, panelsEnabled: false })), false)
+  assert.equal(isReadingSpaceToolEnabled('rs_propose_mindmap', normalizeChatIntegration({ toolsEnabled: false, panelsEnabled: true })), false)
+
+  // 2. Verify external Obsidian vault safety boundary blocks `saveMediaAsset`
+  await mkdir(join(obsRoot, '.obsidian'), { recursive: true })
+  const obsStore = new ReadingSpaceVaultStore(obsRoot, { allowStandaloneSeed: false })
+  const tinyPngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  await assert.rejects(() => obsStore.saveMediaAsset(tinyPngDataUrl), /外部 Obsidian/)
+
+  // 3. Standalone library deduplicated media storage & multi-surface attachment persistence
+  const cfg = new ReadingSpaceConfigManager({ standaloneLibraryPath: root })
+  const bridge = new StandaloneBridgeController(cfg)
+  const store = cfg.getStore()
+
+  const up1 = (await handleInternalPanelApi(cfg, bridge, 'media.upload', {
+    dataUrl: tinyPngDataUrl,
+  })) as { assetPath: string; byteLength: number }
+  const up2 = await store.saveMediaAsset(tinyPngDataUrl)
+  assert.equal(up1.assetPath, up2.assetPath, 'Identical images must deduplicate by content hash')
+  assert.match(up1.assetPath, /^\.reading-space\/media-assets\/media-[0-9a-f]{16}\.png$/)
+  assert.equal(existsSync(join(root, up1.assetPath)), true)
+
+  // Highlight card images & pure-image / mixed comments
+  const hl = await store.upsertHighlight({
+    filePath: 'Library/Inbox/独立摘录卡片盒.md',
+    content: '跨空间图文流转测试原句',
+    images: [up1.assetPath],
+  })
+  assert.deepEqual(hl.images, [up1.assetPath])
+
+  const withImgComment = await store.addHighlightComment(hl.id, '', 'manual', [up1.assetPath])
+  assert.equal(withImgComment?.comments?.length, 1)
+  assert.deepEqual(withImgComment?.comments?.[0].images, [up1.assetPath])
+
+  const cmtId = withImgComment!.comments![0].id
+  const updatedCmt = await store.updateHighlightComment(hl.id, cmtId, '补充图示说明 #图解', [up1.assetPath])
+  assert.equal(updatedCmt?.comments?.[0].content, '补充图示说明 #图解')
+  assert.deepEqual(updatedCmt?.comments?.[0].images, [up1.assetPath])
+
+  // QuickNote & Synapse images + cross-conversion preservation
+  const qn = await store.upsertQuickNote({
+    clientNoteId: 'qn-b4-1',
+    kind: 'note',
+    title: '带图灵感闪念',
+    content: '架构草图记录',
+    tags: ['闪念'],
+    images: [up1.assetPath],
+  })
+  const qnList = await store.listQuickNotes()
+  const qnStored = qnList.find((x) => x.clientNoteId === qn.clientNoteId)!
+  assert.deepEqual(qnStored.images, [up1.assetPath])
+
+  const synSent = await store.sendQuickNoteToSynapse(qn.clientNoteId, false)
+  assert.deepEqual(synSent.item.images, [up1.assetPath])
+
+  const syn2 = await store.upsertSynapsePrompt({
+    title: '第二条速记',
+    content: '补充要点',
+    images: [up1.assetPath],
+  })
+  const merged = await store.mergeSynapsePrompts([synSent.item.id, syn2.id])
+  assert.deepEqual(merged.merged?.images, [up1.assetPath], 'Merged staging item deduplicates attached images')
+
+  const converted = await store.convertSynapseToQuickNote([merged.merged!.id], 'todo', false)
+  assert.deepEqual(converted.createdNotes[0].images, [up1.assetPath])
+
+  // 4. Targeted MindMap node mounting (`child` / `note` / `replace` with `previousDoc` Undo snapshot)
+  const baseMap = await store.saveMindMap({
+    title: '知识网络主图',
+    root: {
+      id: 'root',
+      text: '核心论点',
+      children: [{ id: 'ch-1', text: '第一章脉络', children: [] }],
+    },
+  })
+
+  const mountChildRes = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.attachNodeItem', {
+    mindMapId: baseMap.id,
+    targetNodeId: 'ch-1',
+    mountAs: 'child',
+    text: '挂载的子节点',
+    note: '附带图表的推导结论',
+    imageUrl: up1.assetPath,
+  })) as { mindMap: { id: string; root: { children: Array<{ id: string; children: Array<{ id: string; text: string; imageUrl?: string }> }> } }; nodeId: string; previousDoc?: unknown }
+  assert.equal(mountChildRes.mindMap.root.children[0].children.length, 1)
+  assert.equal(mountChildRes.mindMap.root.children[0].children[0].text, '挂载的子节点')
+  assert.equal(mountChildRes.mindMap.root.children[0].children[0].imageUrl, up1.assetPath)
+  assert.ok(mountChildRes.previousDoc)
+
+  const replaceRes = await store.attachItemToMindMapNode({
+    mindMapId: baseMap.id,
+    mountAs: 'replace',
+    replacementRoot: {
+      id: 'root',
+      text: 'AI 全新重构总纲',
+      children: [{ id: 'r-1', text: '重构分支一', children: [] }],
+    },
+  })
+  assert.equal(replaceRes.mindMap.root.text, 'AI 全新重构总纲')
+  assert.equal(replaceRes.previousDoc?.root.text, '核心论点', 'Replace mode must return pre-overwrite snapshot for 1-click Undo')
+
+  // Simulate 1-click Undo restore using `previousDoc`
+  const undoneMap = await store.saveMindMap(replaceRes.previousDoc!)
+  assert.equal(undoneMap.root.text, '核心论点')
+  assert.equal(undoneMap.root.children[0].children[0].imageUrl, up1.assetPath)
+
+  // 5. Full `.zip` archive export & restore preserves `.reading-space/media-assets/*` and all `images` arrays
+  const { zipBytes } = await store.exportFullLibraryArchiveZip()
+  const unzipped = unzipSync(zipBytes)
+  assert.ok(unzipped[`files/${up1.assetPath}`], 'Full .zip archive must bundle media-assets binary')
+
+  const restoreStore = new ReadingSpaceConfigManager({ standaloneLibraryPath: restoreRoot }).getStore()
+  await restoreStore.importFullLibraryArchiveZip(zipBytes)
+  assert.equal(existsSync(join(restoreRoot, up1.assetPath)), true)
+  const restoredHl = (await restoreStore.getAllHighlights({ id: hl.id }))[0]
+  assert.deepEqual(restoredHl.images, [up1.assetPath])
+})
+
+test('MarginNote-style continuous excerpt auto-mind: selected-card sibling children, merge-into-card deduplication, TOC chapter hierarchy auto-creation, and config persistence', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-auto-excerpt-mind-'))
+  const original = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (original === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = original
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const cfg = new ReadingSpaceConfigManager()
+  await cfg.load()
+  const bridge = new StandaloneBridgeController(cfg)
+  const store = cfg.getStore()
+
+  // 1. Default & persisted `readerAutoMind*` config fields
+  assert.equal(cfg.getConfig().readerAutoMindStyle, 'highlight')
+  assert.equal(cfg.getConfig().readerAutoMindColor, 'yellow')
+  assert.equal(cfg.getConfig().readerAutoMindGroupMode, 'selected-node')
+  assert.equal(cfg.getConfig().readerAutoMindWriteAction, 'child')
+
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    readerAutoMindStyle: 'wavy',
+    readerAutoMindColor: 'purple',
+    readerAutoMindGroupMode: 'toc-chapter',
+    readerAutoMindWriteAction: 'merge',
+  })
+  const reloadedCfg = new ReadingSpaceConfigManager()
+  await reloadedCfg.load()
+  assert.equal(reloadedCfg.getConfig().readerAutoMindStyle, 'wavy')
+  assert.equal(reloadedCfg.getConfig().readerAutoMindColor, 'purple')
+  assert.equal(reloadedCfg.getConfig().readerAutoMindGroupMode, 'toc-chapter')
+  assert.equal(reloadedCfg.getConfig().readerAutoMindWriteAction, 'merge')
+
+  // 2. Book-bound MindMap auto-creation + `selected-node` sibling children (`child`) & `merge` into card
+  const book = await store.createOrUpdateArchiveDocument({
+    title: '深度精读测试手册',
+    itemType: 'markdown',
+    content: '# 深度精读测试手册\n\n## 第一章 认知框架\n\n### 1.1 系统快慢\n\n第一句划词。\n\n第二句划词。',
+  })
+  const hlA = await store.upsertHighlight({
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '系统 1 依赖直觉启发式快速给出判断',
+    color: 'yellow',
+    style: 'highlight',
+  })
+  const hlB = await store.upsertHighlight({
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '系统 2 负责在遇到认知冲突时介入慢速核查',
+    color: 'green',
+    style: 'underline',
+  })
+  const hlC = await store.upsertHighlight({
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '补充合并进同一张导图卡片内部的反例论据',
+    color: 'purple',
+    style: 'wavy',
+  })
+
+  // First auto-attach creates book-bound MindMap and mounts `hlA` under root
+  const firstRes = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlA.id,
+    groupMode: 'selected-node',
+    writeAction: 'child',
+  })) as { mindMap: { id: string; linkedArchiveId?: string; root: { id: string; children: Array<{ id: string; text: string; note?: string; children: Array<{ id: string; text: string }> }> } }; nodeId: string; merged?: boolean }
+  assert.equal(firstRes.mindMap.linkedArchiveId, book.id)
+  assert.equal(firstRes.merged, false)
+  const parentCardId = firstRes.nodeId
+
+  // Selecting `parentCardId` and capturing `hlB` in `child` mode adds `hlB` under `parentCardId`
+  const secondRes = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlB.id,
+    mindMapId: firstRes.mindMap.id,
+    groupMode: 'selected-node',
+    writeAction: 'child',
+    targetNodeId: parentCardId,
+  })) as typeof firstRes
+  const parentCardAfterChild = secondRes.mindMap.root.children.find((c) => c.id === parentCardId)!
+  assert.equal(parentCardAfterChild.children.length, 1)
+  assert.match(parentCardAfterChild.children[0].text, /系统 2/)
+
+  // Capturing `hlC` in `merge` mode appends into `parentCardId`'s `note` without creating extra child nodes, and is idempotent!
+  const mergeRes = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlC.id,
+    mindMapId: firstRes.mindMap.id,
+    groupMode: 'selected-node',
+    writeAction: 'merge',
+    targetNodeId: parentCardId,
+  })) as typeof firstRes & { alreadyAttached?: boolean }
+  assert.equal(mergeRes.merged, true)
+  assert.equal(mergeRes.nodeId, parentCardId)
+  const parentAfterMerge = mergeRes.mindMap.root.children.find((c) => c.id === parentCardId)!
+  assert.equal(parentAfterMerge.children.length, 1)
+  assert.match(parentAfterMerge.note ?? '', /补充合并进同一张导图卡片内部的反例论据/)
+
+  const mergeDup = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlC.id,
+    mindMapId: firstRes.mindMap.id,
+    groupMode: 'selected-node',
+    writeAction: 'merge',
+    targetNodeId: parentCardId,
+  })) as typeof mergeRes
+  assert.equal(mergeDup.alreadyAttached, true)
+
+  // 3. `toc-chapter` mode strips duplicate root book title, builds nested chapter nodes, and reuses existing chapter path!
+  const hlToc1 = await store.upsertHighlight({
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '目录章节自动建树摘录一',
+  })
+  const hlToc2 = await store.upsertHighlight({
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '目录章节自动建树摘录二',
+  })
+  await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlToc1.id,
+    mindMapId: firstRes.mindMap.id,
+    groupMode: 'toc-chapter',
+    writeAction: 'child',
+    sectionPath: ['深度精读测试手册', '第一章 认知框架', '1.1 系统快慢'],
+  })
+  const tocRes2 = (await handleInternalPanelApi(cfg, bridge, 'mindmaps.autoAttachHighlight', {
+    highlightId: hlToc2.id,
+    mindMapId: firstRes.mindMap.id,
+    groupMode: 'toc-chapter',
+    writeAction: 'child',
+    sectionPath: ['深度精读测试手册', '第一章 认知框架', '1.1 系统快慢'],
+  })) as { mindMap: { root: { children: Array<{ text: string; children: Array<{ text: string; children: Array<{ text: string }> }> }> } } }
+  const ch1Node = tocRes2.mindMap.root.children.find((c) => c.text === '第一章 认知框架')
+  assert.ok(ch1Node, 'Chapter 1 node should be created directly under root without duplicating book title')
+  assert.equal(ch1Node.children.length, 1)
+  assert.equal(ch1Node.children[0].text, '1.1 系统快慢')
+  assert.equal(ch1Node.children[0].children.length, 2, 'Both excerpts in 1.1 should group under the same 1.1 sub-chapter node')
 })

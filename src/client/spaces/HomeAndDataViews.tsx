@@ -2243,19 +2243,35 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <SpaceIcon uiStore={uiStore} name="data" size={16} />
-              <span>全域检索与全库备份</span>
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-              一次搜索同时穿透藏书文献（书名/作者/摘要/标签及 Markdown·剪藏·EPUB·PDF 本地正文）、摘录卡片与批注、闪念待办及思维导图节点
-            </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="rs-page-header">
+        <div className="rs-toolbar-row" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flex: '1 1 320px', minWidth: 0 }}>
+            <input
+              type="search"
+              className="rs-input"
+              value={query}
+              onChange={(e) => void handleSearch(e.target.value)}
+              placeholder="输入关键词跨空间检索（书名、本地正文、摘录批注、闪念待办或导图节点）…"
+              style={{ flex: '1 1 240px', minWidth: 0 }}
+            />
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              aria-label="全域搜索"
+              title="执行跨空间全域检索"
+              onClick={() => void handleSearch(query)}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="search"
+                label={searching ? '检索中…' : '全域搜索'}
+                size={12.5}
+              />
+            </button>
           </div>
-          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
@@ -2269,7 +2285,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 iconStyle={ui.iconStyle}
                 icon="download"
                 label={exportingZip ? '正在打包…' : '导出完整库 (.zip 含书籍原件)'}
-                size={13}
+                size={12}
               />
             </button>
             <button
@@ -2284,7 +2300,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 iconStyle={ui.iconStyle}
                 icon="fileText"
                 label="轻量快照 (.json)"
-                size={13}
+                size={12}
               />
             </button>
             <button
@@ -2308,7 +2324,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 iconStyle={ui.iconStyle}
                 icon="archiveRestore"
                 label="导入全库备份"
-                size={13}
+                size={12}
               />
             </button>
             <button
@@ -2332,7 +2348,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 iconStyle={ui.iconStyle}
                 icon="refresh"
                 label="重置阅读统计"
-                size={13}
+                size={12}
               />
             </button>
           </div>
@@ -2508,32 +2524,6 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
             </div>
           </div>
         )}
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            className="rs-input"
-            value={query}
-            onChange={(e) => void handleSearch(e.target.value)}
-            placeholder="输入关键词跨空间检索（书名、本地正文、摘录批注、闪念待办或导图节点）…"
-            style={{ flex: '1 1 200px', minWidth: 0 }}
-          />
-          <button
-            type="button"
-            className="rs-btn rs-btn-primary"
-            aria-label="全域搜索"
-            title="执行跨空间全域检索"
-            onClick={() => void handleSearch(query)}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="search"
-              label={searching ? '检索中…' : '全域搜索'}
-              size={13}
-            />
-          </button>
-        </div>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>

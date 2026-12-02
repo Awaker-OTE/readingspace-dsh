@@ -32,6 +32,8 @@ import {
   type BridgeRuntimeStatus,
   type DiscoveredVault,
   type EpubBookSummary,
+  type ExcerptAutoMindGroupMode,
+  type ExcerptAutoMindWriteAction,
   type FileMappingData,
   type GlobalSearchResult,
   type HighlightColor,
@@ -79,6 +81,7 @@ const VISUAL_CHARTS_SUBDIR = `${STORAGE_DIR}/visual-charts`
 const AUDIO_CACHE_SUBDIR = `${STORAGE_DIR}/audio-cache`
 const COVERS_SUBDIR = `${STORAGE_DIR}/covers`
 const WEREAD_ASSETS_SUBDIR = `${STORAGE_DIR}/weread-assets`
+const MEDIA_ASSETS_SUBDIR = `${STORAGE_DIR}/media-assets`
 const POMODORO_SUBDIR = `${STORAGE_DIR}/pomodoro`
 const POMODORO_HISTORY_REL = `${POMODORO_SUBDIR}/history.json`
 const FILE_MAPPING_REL = `${METADATA_SUBDIR}/file-mapping.json`
@@ -1856,6 +1859,7 @@ export class ReadingSpaceVaultStore {
   }
 
   async getAllHighlights(options?: {
+    id?: string
     query?: string
     archiveId?: string
     filePath?: string
@@ -1895,6 +1899,11 @@ export class ReadingSpaceVaultStore {
       } catch {
         // Ignore broken shard
       }
+    }
+
+    if (options?.id) {
+      const exact = deduped.get(options.id)
+      return exact ? [exact] : []
     }
 
     const q = options?.query?.trim().toLowerCase() ?? ''
@@ -2459,13 +2468,72 @@ export class ReadingSpaceVaultStore {
     }
   }
 
+  async saveMediaAsset(
+    dataUrlOrBase64: string,
+    mimeHint?: string,
+  ): Promise<{ assetPath: string; mimeType: string; byteLength: number }> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库只读保护：禁止直接向原库写入媒体文件，请使用 DSH 独立空间')
+    }
+    await this.initialize()
+    const trimmed = String(dataUrlOrBase64 ?? '').trim()
+    if (!trimmed) throw new Error('图片数据不能为空')
+
+    let mimeType = (mimeHint || 'image/png').toLowerCase()
+    let rawPayload = trimmed
+    let isSvgUtf8 = false
+
+    const dataMatch = trimmed.match(/^data:([^;,]+)(;base64)?,([\s\S]+)$/i)
+    if (dataMatch) {
+      mimeType = dataMatch[1].trim().toLowerCase()
+      const isB64 = Boolean(dataMatch[2])
+      rawPayload = dataMatch[3]
+      if (!isB64 && mimeType.includes('svg')) {
+        isSvgUtf8 = true
+      }
+    }
+
+    const bytes = isSvgUtf8
+      ? Buffer.from(decodeURIComponent(rawPayload), 'utf8')
+      : Buffer.from(rawPayload.replace(/\s+/g, ''), 'base64')
+
+    if (bytes.byteLength === 0) throw new Error('图片解码后内容为空')
+    if (bytes.byteLength > 12 * 1024 * 1024) {
+      throw new Error('单张图片不能超过 12 MB')
+    }
+
+    const ext = mimeType.includes('svg')
+      ? 'svg'
+      : mimeType.includes('jpeg') || mimeType.includes('jpg')
+        ? 'jpg'
+        : mimeType.includes('webp')
+          ? 'webp'
+          : mimeType.includes('gif')
+            ? 'gif'
+            : 'png'
+
+    const hash16 = createHash('sha256').update(bytes).digest('hex').slice(0, 16)
+    const relPath = `${MEDIA_ASSETS_SUBDIR}/media-${hash16}.${ext}`
+    const absDest = this.resolveSafe(relPath)
+    if (!existsSync(absDest)) {
+      await mkdir(dirname(absDest), { recursive: true })
+      const tmp = `${absDest}.tmp.${process.pid}.${Date.now()}`
+      await writeFile(tmp, bytes)
+      await rename(tmp, absDest)
+    }
+    return { assetPath: relPath, mimeType, byteLength: bytes.byteLength }
+  }
+
   async addHighlightComment(
     highlightId: string,
     commentText: string,
     commentType: 'ai' | 'manual' | 'fusion' = 'manual',
+    images?: string[],
   ): Promise<OptimizedHighlight | null> {
-    const all = await this.getAllHighlights()
-    const target = all.find((h) => h.id === highlightId)
+    const cleanImages = Array.isArray(images) ? images.map((x) => String(x).trim()).filter(Boolean) : []
+    if (!commentText.trim() && cleanImages.length === 0) return null
+    const all = await this.getAllHighlights({ id: highlightId })
+    const target = all[0]
     if (!target) return null
     const now = Date.now()
     const comment: OptimizedComment = {
@@ -2475,6 +2543,7 @@ export class ReadingSpaceVaultStore {
       timestamp: new Date(now).toISOString(),
       created: now,
       updated: now,
+      ...(cleanImages.length > 0 ? { images: cleanImages } : {}),
     }
     return this.upsertHighlight({
       ...target,
@@ -2487,30 +2556,40 @@ export class ReadingSpaceVaultStore {
     highlightId: string,
     commentId: string,
     nextContent: string,
+    nextImages?: string[],
   ): Promise<OptimizedHighlight | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
       throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
     }
     const trimmed = nextContent.trim()
-    if (!trimmed) return this.deleteHighlightComment(highlightId, commentId)
-    const all = await this.getAllHighlights()
-    const target = all.find((h) => h.id === highlightId)
+    const all = await this.getAllHighlights({ id: highlightId })
+    const target = all[0]
     if (!target) return null
+    const existingCmt = (target.comments ?? []).find((c) => c.id === commentId)
+    const resolvedImages =
+      nextImages !== undefined
+        ? nextImages.map((x) => String(x).trim()).filter(Boolean)
+        : existingCmt?.images ?? []
+    if (!trimmed && resolvedImages.length === 0) {
+      return this.deleteHighlightComment(highlightId, commentId)
+    }
     const now = Date.now()
     const nextComments = (target.comments ?? []).map((c) => {
       if (c.id !== commentId) return c
+      const imgPatch = resolvedImages.length > 0 ? { images: resolvedImages } : { images: undefined }
       if (!isWeReadComment(c)) {
-        return { ...c, content: trimmed, updated: now }
+        return { ...c, content: trimmed, ...imgPatch, updated: now }
       }
       const orig = c.wereadOriginalContent ?? c.content
       const sourceId = c.wereadSourceId || c.id
-      if (trimmed === orig.trim()) {
-        const { localEdited: _le, wereadOriginalContent: _orig, ...rest } = c
+      if (trimmed === orig.trim() && resolvedImages.length === 0) {
+        const { localEdited: _le, wereadOriginalContent: _orig, images: _im, ...rest } = c
         return { ...rest, content: orig, wereadSourceId: sourceId, updated: now }
       }
       return {
         ...c,
         content: trimmed,
+        ...imgPatch,
         updated: now,
         wereadSourceId: sourceId,
         localEdited: true,
@@ -2521,6 +2600,21 @@ export class ReadingSpaceVaultStore {
       ...target,
       updated: now,
       comments: nextComments,
+    })
+  }
+
+  async updateHighlightImages(highlightId: string, images: string[]): Promise<OptimizedHighlight | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库卡片附图')
+    }
+    const all = await this.getAllHighlights({ id: highlightId })
+    const target = all[0]
+    if (!target) return null
+    const cleanImages = images.map((x) => String(x).trim()).filter(Boolean)
+    return this.upsertHighlight({
+      ...target,
+      images: cleanImages.length > 0 ? cleanImages : undefined,
+      updated: Date.now(),
     })
   }
 
@@ -2650,6 +2744,10 @@ export class ReadingSpaceVaultStore {
     const externalTaskId = payload.externalTaskId ?? existing?.externalTaskId
     const externalProjectId = payload.externalProjectId ?? existing?.externalProjectId
     const externalTaskUrl = payload.externalTaskUrl ?? existing?.externalTaskUrl
+    const images =
+      payload.images !== undefined
+        ? payload.images.map((x) => String(x).trim()).filter(Boolean)
+        : existing?.images
 
     const mdText = [
       '---',
@@ -2668,6 +2766,7 @@ export class ReadingSpaceVaultStore {
       `# ${kind === 'todo' ? (completed ? '[x] ' : '[ ] ') : ''}${payload.title || safeTitle}`,
       '',
       payload.content.trim(),
+      ...(images && images.length > 0 ? ['', ...images.map((img, idx) => `![附图 ${idx + 1}](${img})`)] : []),
       '',
     ].join('\n')
 
@@ -2691,6 +2790,7 @@ export class ReadingSpaceVaultStore {
       title: payload.title || safeTitle,
       content: payload.content.trim(),
       tags,
+      ...(images && images.length > 0 ? { images } : {}),
       sourceContext: payload.sourceContext ?? existing?.sourceContext,
       createdAt: existing?.createdAt || payload.createdAt || nowIso,
       updatedAt: nowIso,
@@ -2811,11 +2911,17 @@ export class ReadingSpaceVaultStore {
     const cleanedPrevTitle = prev?.title ? sanitizeSynapseTitleInput(prev.title) : ''
     const cleanedFallbackTitle = sanitizeSynapseTitleInput(item.content).slice(0, 30)
 
+    const resolvedImages =
+      item.images !== undefined
+        ? item.images.map((x) => String(x).trim()).filter(Boolean)
+        : prev?.images
+
     const next: SynapsePromptItem = {
       id,
       title: cleanedExplicitTitle || cleanedPrevTitle || cleanedFallbackTitle || '速记片段',
       content: item.content.trim(),
       tags: item.tags ?? prev?.tags ?? [],
+      ...(resolvedImages && resolvedImages.length > 0 ? { images: resolvedImages } : {}),
       sourceRef: item.sourceRef ?? prev?.sourceRef,
       sourceUrl: item.sourceUrl ?? prev?.sourceUrl,
       sourceTitle: item.sourceTitle ?? prev?.sourceTitle,
@@ -2898,11 +3004,13 @@ export class ReadingSpaceVaultStore {
       return { merged: null, synapsePrompts: list }
     }
     const nowIso = new Date().toISOString()
+    const mergedImages = Array.from(new Set(chosen.flatMap((c) => c.images ?? [])))
     const mergedItem: SynapsePromptItem = {
       id: `syn-${randomUUID().slice(0, 8)}`,
       title: `合并片段 (${chosen.length}) · ${chosen[0].title.slice(0, 18)}`,
       content: chosen.map((c) => c.content).join('\n\n'),
       tags: Array.from(new Set(chosen.flatMap((c) => c.tags))),
+      ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
       sourceTitle: chosen.map((c) => c.sourceTitle).filter(Boolean).join(' / ') || undefined,
       selected: true,
       createdAt: nowIso,
@@ -2958,6 +3066,7 @@ export class ReadingSpaceVaultStore {
           ? `${item.content}\n\n> 来源：《${item.sourceTitle}》`
           : item.content,
         tags: item.tags,
+        ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
         ...(item.sourceUrl || item.sourceTitle
           ? {
               sourceContext: {
@@ -2993,6 +3102,7 @@ export class ReadingSpaceVaultStore {
       title: qn.title,
       content: qn.content,
       tags: qn.tags,
+      ...(qn.images && qn.images.length > 0 ? { images: qn.images } : {}),
       sourceTitle: qn.sourceContext?.title || (qn.kind === 'todo' ? '阅读待办' : '灵感闪念'),
       sourceUrl: qn.sourceContext?.url,
       selected: true,
@@ -3439,6 +3549,11 @@ export class ReadingSpaceVaultStore {
     const finalNodeTitle =
       cleanedTitle || (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) || '摘录要点'
     const firstComment = hl.comments?.[0]?.content?.trim()
+    const firstImage =
+      hl.images?.[0] ||
+      hl.comments?.find((c) => (c.images?.length ?? 0) > 0)?.images?.[0] ||
+      hl.meta?.imageAssetPath ||
+      hl.meta?.cropImageDataUrl
 
     const newNodeId = `node-${randomUUID().slice(0, 6)}`
     const newNode: MindMapNode = {
@@ -3446,6 +3561,7 @@ export class ReadingSpaceVaultStore {
       text: finalNodeTitle,
       // Do NOT duplicate the highlight title/quote into `note`! Only carry over user's comment if present.
       ...(firstComment ? { note: firstComment } : {}),
+      ...(firstImage ? { imageUrl: firstImage } : {}),
       linkedHighlightId: hl.id,
       linkedArchiveId: hl.archiveId,
       color: '#6366f1',
@@ -3462,16 +3578,386 @@ export class ReadingSpaceVaultStore {
       }
       return false
     }
-    if (!insertInto(targetMap.root)) {
+    if (
+      !insertInto(targetMap.root) &&
+      !(targetMap.floatingTopics ?? []).some((ft) => insertInto(ft))
+    ) {
       targetMap.root.children.push(newNode)
     }
 
     const savedMap = await this.saveMindMap(targetMap)
+    const nextLinkedMapIds = Array.from(new Set([...(hl.linkedMindMapIds ?? []), savedMap.id]))
     const savedHl = await this.upsertHighlight({
       ...hl,
-      linkedMindMapIds: [...(hl.linkedMindMapIds ?? []), savedMap.id],
+      linkedMindMapIds: nextLinkedMapIds,
     })
     return { mindMap: savedMap, highlight: savedHl, alreadyAttached: false, nodeId: newNodeId }
+  }
+
+  /**
+   * MarginNote-style continuous excerpt -> MindMap auto-mounting:
+   * - `selected-node`: mounts under (or merges into) the currently selected node in MindMap canvas/mini-window;
+   * - `toc-chapter`: resolves or auto-creates nested TOC / heading nodes (`sectionPath`) under root;
+   * - `root`: mounts directly under the MindMap root (or explicit `targetNodeId` if provided).
+   */
+  async autoAttachHighlightToMindMap(params: {
+    highlightId: string
+    mindMapId?: string
+    newMindMapTitle?: string
+    groupMode?: ExcerptAutoMindGroupMode
+    writeAction?: ExcerptAutoMindWriteAction
+    targetNodeId?: string
+    sectionPath?: string[]
+  }): Promise<{
+    mindMap: MindMapDoc
+    highlight: OptimizedHighlight
+    alreadyAttached?: boolean
+    merged?: boolean
+    nodeId: string
+  }> {
+    const highlights = await this.getAllHighlights()
+    const hl = highlights.find((h) => h.id === params.highlightId)
+    if (!hl) throw new Error(`未找到高亮卡片: ${params.highlightId}`)
+
+    const cleanInlineText = (raw: string): string =>
+      raw
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^[#>*\-\s]+/, '')
+        .replace(/\*\*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+
+    const normalizeHeadingKey = (raw: string): string =>
+      cleanInlineText(raw)
+        .replace(/^[《「『【\s]+|[》」』】\s]+$/g, '')
+        .toLowerCase()
+
+    const groupMode: ExcerptAutoMindGroupMode =
+      params.groupMode === 'toc-chapter' || params.groupMode === 'root' ? params.groupMode : 'selected-node'
+    const writeAction: ExcerptAutoMindWriteAction = params.writeAction === 'merge' ? 'merge' : 'child'
+
+    const maps = await this.listMindMaps()
+    let targetMap: MindMapDoc | undefined
+    if (params.newMindMapTitle?.trim()) {
+      const title = params.newMindMapTitle.trim()
+      targetMap = await this.saveMindMap({
+        title,
+        linkedArchiveId: hl.archiveId,
+        connectorMode: 'rounded',
+        arrangeMode: 'both',
+        root: { id: 'root', text: title, children: [] },
+      })
+    } else if (params.mindMapId?.trim()) {
+      targetMap = maps.find((m) => m.id === params.mindMapId!.trim())
+    } else if (hl.archiveId) {
+      targetMap = maps.find((m) => m.linkedArchiveId === hl.archiveId)
+    } else {
+      targetMap = maps[0]
+    }
+
+    if (!targetMap) {
+      const autoTitle = `${hl.sourceTitle || '阅读摘录'} 思维导图`
+      targetMap = await this.saveMindMap({
+        title: autoTitle,
+        linkedArchiveId: hl.archiveId,
+        connectorMode: 'rounded',
+        arrangeMode: 'both',
+        root: { id: 'root', text: hl.sourceTitle || '核心主题', children: [] },
+      })
+    }
+
+    const findNodeById = (node: MindMapNode, id: string): MindMapNode | null => {
+      if (node.id === id) return node
+      for (const child of node.children) {
+        const hit = findNodeById(child, id)
+        if (hit) return hit
+      }
+      return null
+    }
+    const locateTargetNode = (id?: string): MindMapNode | null => {
+      if (!id || !targetMap) return null
+      const inMain = findNodeById(targetMap.root, id)
+      if (inMain) return inMain
+      for (const ft of targetMap.floatingTopics ?? []) {
+        const inFt = findNodeById(ft, id)
+        if (inFt) return inFt
+      }
+      return null
+    }
+
+    let containerNode: MindMapNode = targetMap.root
+    if (groupMode === 'toc-chapter') {
+      const rootKey = normalizeHeadingKey(targetMap.root.text)
+      const bookKey = normalizeHeadingKey(hl.sourceTitle || '')
+      const cleanedTrail = (params.sectionPath ?? [])
+        .map((s) => cleanInlineText(String(s || '')))
+        .filter(Boolean)
+        .filter((s, idx) => {
+          if (idx !== 0) return true
+          const k = normalizeHeadingKey(s)
+          return k.length > 0 && k !== rootKey && k !== bookKey
+        })
+        .slice(0, 4)
+
+      let cursor = targetMap.root
+      cursor.collapsed = false
+      for (const secTitle of cleanedTrail) {
+        const secKey = normalizeHeadingKey(secTitle)
+        let childHit = cursor.children.find((c) => normalizeHeadingKey(c.text) === secKey)
+        if (!childHit) {
+          childHit = {
+            id: `sec-${randomUUID().slice(0, 6)}`,
+            text: secTitle.length > 48 ? `${secTitle.slice(0, 48)}…` : secTitle,
+            color: '#0ea5e9',
+            collapsed: false,
+            children: [],
+          }
+          cursor.children.push(childHit)
+        } else {
+          childHit.collapsed = false
+        }
+        cursor = childHit
+      }
+      containerNode = cursor
+    } else if (groupMode === 'selected-node') {
+      containerNode = locateTargetNode(params.targetNodeId) ?? targetMap.root
+      containerNode.collapsed = false
+    } else {
+      containerNode = (params.targetNodeId ? locateTargetNode(params.targetNodeId) : null) ?? targetMap.root
+      containerNode.collapsed = false
+    }
+
+    const cleanedQuote = cleanInlineText(hl.content)
+    const cleanedTitle = cleanInlineText(hl.cardTitle || '')
+    const finalNodeTitle =
+      cleanedTitle || (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) || '摘录要点'
+    const firstComment = hl.comments?.[0]?.content?.trim()
+    const firstImage =
+      hl.images?.[0] ||
+      hl.comments?.find((c) => (c.images?.length ?? 0) > 0)?.images?.[0] ||
+      hl.meta?.imageAssetPath ||
+      hl.meta?.cropImageDataUrl
+
+    if (writeAction === 'merge') {
+      const existingNote = (containerNode.note ?? '').trim()
+      const alreadyMerged =
+        containerNode.linkedHighlightId === hl.id ||
+        (cleanedQuote.length > 0 &&
+          (containerNode.text.trim() === cleanedQuote || existingNote.includes(cleanedQuote)))
+      if (alreadyMerged) {
+        return {
+          mindMap: targetMap,
+          highlight: hl,
+          alreadyAttached: true,
+          merged: true,
+          nodeId: containerNode.id,
+        }
+      }
+      const mergeSegment = firstComment ? `${cleanedQuote}（批注：${firstComment}）` : cleanedQuote
+      if (mergeSegment) {
+        containerNode.note = existingNote ? `${existingNote}\n• ${mergeSegment}` : `• ${mergeSegment}`
+      }
+      if (!containerNode.linkedHighlightId) {
+        containerNode.linkedHighlightId = hl.id
+      }
+      if (!containerNode.linkedArchiveId && hl.archiveId) {
+        containerNode.linkedArchiveId = hl.archiveId
+      }
+      if (firstImage && !containerNode.imageUrl) {
+        containerNode.imageUrl = firstImage
+      }
+      const savedMap = await this.saveMindMap(targetMap)
+      const nextLinkedMapIds = Array.from(new Set([...(hl.linkedMindMapIds ?? []), savedMap.id]))
+      const savedHl = await this.upsertHighlight({
+        ...hl,
+        linkedMindMapIds: nextLinkedMapIds,
+      })
+      return {
+        mindMap: savedMap,
+        highlight: savedHl,
+        alreadyAttached: false,
+        merged: true,
+        nodeId: containerNode.id,
+      }
+    }
+
+    // `writeAction === 'child'` — check idempotent deduplication across full MindMap first
+    let existingNodeId: string | null = null
+    const findExisting = (node: MindMapNode): boolean => {
+      if (node.linkedHighlightId === hl.id) {
+        existingNodeId = node.id
+        return true
+      }
+      return node.children.some(findExisting)
+    }
+    if (
+      (findExisting(targetMap.root) || (targetMap.floatingTopics ?? []).some(findExisting)) &&
+      existingNodeId
+    ) {
+      return {
+        mindMap: targetMap,
+        highlight: hl,
+        alreadyAttached: true,
+        merged: false,
+        nodeId: existingNodeId,
+      }
+    }
+
+    const newNodeId = `node-${randomUUID().slice(0, 6)}`
+    const newNode: MindMapNode = {
+      id: newNodeId,
+      text: finalNodeTitle,
+      ...(firstComment ? { note: firstComment } : {}),
+      ...(firstImage ? { imageUrl: firstImage } : {}),
+      linkedHighlightId: hl.id,
+      linkedArchiveId: hl.archiveId,
+      color: '#6366f1',
+      children: [],
+    }
+    containerNode.children.push(newNode)
+
+    const savedMap = await this.saveMindMap(targetMap)
+    const nextLinkedMapIds = Array.from(new Set([...(hl.linkedMindMapIds ?? []), savedMap.id]))
+    const savedHl = await this.upsertHighlight({
+      ...hl,
+      linkedMindMapIds: nextLinkedMapIds,
+    })
+    return {
+      mindMap: savedMap,
+      highlight: savedHl,
+      alreadyAttached: false,
+      merged: false,
+      nodeId: newNodeId,
+    }
+  }
+
+  async attachItemToMindMapNode(params: {
+    mindMapId?: string
+    newMapTitle?: string
+    targetNodeId?: string
+    mountAs?: 'child' | 'note' | 'replace'
+    text?: string
+    note?: string
+    imageUrl?: string
+    linkedHighlightId?: string
+    linkedArchiveId?: string
+    branches?: MindMapNode[]
+    replacementRoot?: MindMapNode
+  }): Promise<{ mindMap: MindMapDoc; nodeId: string; previousDoc?: MindMapDoc }> {
+    const maps = await this.listMindMaps()
+    let targetMap = params.mindMapId ? maps.find((m) => m.id === params.mindMapId) : maps[0]
+
+    if (!targetMap || params.newMapTitle) {
+      const cleanMapTitle = (params.newMapTitle || params.text || '新建思维导图').trim().slice(0, 48)
+      if (params.replacementRoot) {
+        const created = await this.saveMindMap({
+          title: cleanMapTitle,
+          linkedArchiveId: params.linkedArchiveId,
+          root: this.normalizeMindMapNodeTree(params.replacementRoot, 'root'),
+        })
+        return { mindMap: created, nodeId: created.root.id }
+      }
+      targetMap = await this.saveMindMap({
+        title: cleanMapTitle,
+        linkedArchiveId: params.linkedArchiveId,
+        root: { id: 'root', text: cleanMapTitle, children: [] },
+      })
+    }
+
+    const previousSnapshot = structuredClone(targetMap)
+    const mountAs = params.mountAs ?? 'child'
+
+    if (mountAs === 'replace' && params.replacementRoot) {
+      const normRoot = this.normalizeMindMapNodeTree(params.replacementRoot, 'root')
+      const replaced = await this.saveMindMap({
+        ...targetMap,
+        title: normRoot.text || targetMap.title,
+        linkedArchiveId: params.linkedArchiveId ?? targetMap.linkedArchiveId,
+        root: normRoot,
+      })
+      return { mindMap: replaced, nodeId: replaced.root.id, previousDoc: previousSnapshot }
+    }
+
+    const targetNodeId = params.targetNodeId?.trim() || targetMap.root.id
+    let affectedNodeId = targetMap.root.id
+
+    const findNode = (cur: MindMapNode): MindMapNode | null => {
+      if (cur.id === targetNodeId) return cur
+      for (const ch of cur.children) {
+        const hit = findNode(ch)
+        if (hit) return hit
+      }
+      return null
+    }
+    let destNode = findNode(targetMap.root)
+    if (!destNode) {
+      for (const ft of targetMap.floatingTopics ?? []) {
+        const hit = findNode(ft)
+        if (hit) {
+          destNode = hit
+          break
+        }
+      }
+    }
+    if (!destNode) destNode = targetMap.root
+
+    if (mountAs === 'note') {
+      const addNote = [params.text?.trim(), params.note?.trim()].filter(Boolean).join('\n')
+      if (addNote) {
+        destNode.note = destNode.note ? `${destNode.note}\n${addNote}` : addNote
+      }
+      if (params.imageUrl) destNode.imageUrl = params.imageUrl
+      if (params.linkedHighlightId && !destNode.linkedHighlightId) {
+        destNode.linkedHighlightId = params.linkedHighlightId
+      }
+      if (params.linkedArchiveId && !destNode.linkedArchiveId) {
+        destNode.linkedArchiveId = params.linkedArchiveId
+      }
+      affectedNodeId = destNode.id
+    } else if (Array.isArray(params.branches) && params.branches.length > 0) {
+      const normalizedBranches = params.branches.map((b, idx) =>
+        this.normalizeMindMapNodeTree(b, `br-${Date.now().toString(36)}-${idx}`),
+      )
+      destNode.collapsed = false
+      destNode.children.push(...normalizedBranches)
+      affectedNodeId = normalizedBranches[0].id
+    } else {
+      const cleanTitle = (params.text || '新增节点')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/^[#>*\-\s]+/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const displayTitle = cleanTitle.length > 42 ? `${cleanTitle.slice(0, 42)}…` : cleanTitle
+      const newNodeId = `node-${randomUUID().slice(0, 6)}`
+      const extraNote =
+        params.note?.trim() || (cleanTitle.length > 42 ? cleanTitle : undefined)
+      const child: MindMapNode = {
+        id: newNodeId,
+        text: displayTitle || '新增节点',
+        ...(extraNote && extraNote !== displayTitle ? { note: extraNote } : {}),
+        ...(params.imageUrl ? { imageUrl: params.imageUrl } : {}),
+        ...(params.linkedHighlightId ? { linkedHighlightId: params.linkedHighlightId } : {}),
+        ...(params.linkedArchiveId ? { linkedArchiveId: params.linkedArchiveId } : {}),
+        children: [],
+      }
+      destNode.collapsed = false
+      destNode.children.push(child)
+      affectedNodeId = newNodeId
+    }
+
+    const saved = await this.saveMindMap(targetMap)
+    if (params.linkedHighlightId) {
+      const hls = await this.getAllHighlights({ id: params.linkedHighlightId })
+      if (hls[0]) {
+        await this.upsertHighlight({
+          ...hls[0],
+          linkedMindMapIds: Array.from(new Set([...(hls[0].linkedMindMapIds ?? []), saved.id])),
+        })
+      }
+    }
+    return { mindMap: saved, nodeId: affectedNodeId, previousDoc: previousSnapshot }
   }
 
   // ── Inline Lookup Marks Persistence (`.reading-space/metadata/lookup-marks.json`) ──
@@ -4025,6 +4511,30 @@ export class ReadingSpaceVaultStore {
       if (hl.meta?.imageAssetPath) {
         await tryIncludeRelPath(hl.meta.imageAssetPath)
       }
+      for (const img of hl.images ?? []) await tryIncludeRelPath(img)
+      for (const cmt of hl.comments ?? []) {
+        for (const img of cmt.images ?? []) await tryIncludeRelPath(img)
+      }
+    }
+    const allQuickNotes = (bundle.quickNotes as QuickNoteRecord[]) ?? []
+    for (const qn of allQuickNotes) {
+      for (const img of qn.images ?? []) await tryIncludeRelPath(img)
+    }
+    const allSynapse = (bundle.synapse as SynapsePromptItem[]) ?? []
+    for (const syn of allSynapse) {
+      for (const img of syn.images ?? []) await tryIncludeRelPath(img)
+    }
+    const allMindMaps = (bundle.mindMaps as MindMapDoc[]) ?? []
+    const collectMindImgs = async (node: MindMapNode | undefined) => {
+      if (!node) return
+      if (node.imageUrl && !node.imageUrl.startsWith('data:') && !/^https?:/i.test(node.imageUrl)) {
+        await tryIncludeRelPath(node.imageUrl)
+      }
+      for (const c of node.children ?? []) await collectMindImgs(c)
+    }
+    for (const mm of allMindMaps) {
+      await collectMindImgs(mm.root)
+      for (const ft of mm.floatingTopics ?? []) await collectMindImgs(ft)
     }
 
     ;(bundle.counts as Record<string, number>).bundledFiles = addedRelPaths.size
@@ -4076,6 +4586,7 @@ export class ReadingSpaceVaultStore {
         VISUAL_CHARTS_SUBDIR,
         COVERS_SUBDIR,
         WEREAD_ASSETS_SUBDIR,
+        MEDIA_ASSETS_SUBDIR,
         SYNAPSE_BUFFER_REL,
         'Library',
       ]) {
@@ -4093,6 +4604,7 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, WEREAD_ASSETS_SUBDIR), { recursive: true })
+    await mkdir(join(this.libraryRoot, MEDIA_ASSETS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Books'), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Articles'), { recursive: true })
     await mkdir(join(this.libraryRoot, 'Library/Inbox'), { recursive: true })

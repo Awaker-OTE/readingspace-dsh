@@ -59,6 +59,14 @@ export interface MarkdownReaderEngineProps {
   onReloadDoc: () => Promise<void>
   onReloadOverview: () => Promise<void>
   onInsertReference?: (text: string) => void
+  onSelectExistingHighlight?: (hl: OptimizedHighlight, forceExpandSidebar?: boolean) => void
+  onAutoCaptureSelection?: (input: {
+    selectedText: string
+    position?: number
+    endPosition?: number
+    meta?: HighlightAnchorMeta
+    sectionPath?: string[]
+  }) => Promise<OptimizedHighlight | null>
 }
 
 export function MarkdownReaderEngine({
@@ -79,8 +87,12 @@ export function MarkdownReaderEngine({
   onReloadDoc,
   onReloadOverview,
   onInsertReference,
+  onSelectExistingHighlight,
+  onAutoCaptureSelection,
 }: MarkdownReaderEngineProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const onSelectExistingRef = useRef(onSelectExistingHighlight)
+  onSelectExistingRef.current = onSelectExistingHighlight
   const scrollWrapRef = useRef<HTMLDivElement | null>(null)
   const proseRef = useRef<HTMLDivElement | null>(null)
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -169,6 +181,7 @@ export function MarkdownReaderEngine({
           selectedText: hl.content,
           existingHighlight: hl,
         })
+        onSelectExistingRef.current?.(hl, false)
       },
       onHoverLookup: (mark, rect) => {
         if (mark && rect) setHoveredLookup({ mark, rect })
@@ -291,7 +304,24 @@ export function MarkdownReaderEngine({
       filePath: notePath,
       meta: anchor.meta,
     })
-  }, [archive?.id, notePath, title, uiStore])
+
+    if (ui.readerAutoMindEnabled && onAutoCaptureSelection) {
+      void onAutoCaptureSelection({
+        selectedText: anchor.selectedText,
+        position: anchor.position,
+        endPosition: anchor.endPosition,
+        meta: anchor.meta,
+        sectionPath: anchor.sectionPath,
+      }).then((createdHl) => {
+        if (!createdHl) return
+        setToolbarState((prev) =>
+          prev && prev.selectedText === anchor.selectedText
+            ? { ...prev, mode: 'edit', existingHighlight: createdHl }
+            : prev,
+        )
+      })
+    }
+  }, [archive?.id, notePath, onAutoCaptureSelection, title, ui.readerAutoMindEnabled, uiStore])
 
   const handleScroll = () => {
     if (toolbarState?.mode === 'edit') setToolbarState(null)
@@ -541,6 +571,7 @@ export function MarkdownReaderEngine({
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
@@ -625,12 +656,18 @@ export function MarkdownReaderEngine({
             targetHlId = created.highlight.id
           }
           if (!targetHlId) return
-          const attached = await rsApi.attachHighlightToMindMap(targetHlId)
+          const selMind = ui.activeMindSelection
+          const attached = await rsApi.attachHighlightToMindMap(
+            targetHlId,
+            selMind?.mindMapId,
+            selMind?.nodeId,
+          )
           setToolbarState(null)
           window.getSelection()?.removeAllRanges()
           await onReloadDoc()
           await onReloadOverview()
           uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+          uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
               ? `该摘录已在导图《${attached.mindMap.title}》中，已为你闪烁定位`

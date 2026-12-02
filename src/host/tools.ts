@@ -705,6 +705,109 @@ export function registerReadingSpaceTools(
     ),
   )
 
+  // 9. rs_propose_mindmap (Inline Three-Mode Authorized MindMap Writeback Card)
+  disposers.push(
+    register(
+      defineTool({
+        name: 'rs_propose_mindmap',
+        description:
+          'Render an inline Three-Mode MindMap Writeback Authorization Card in the chat reply so the user can review the proposed MindMap branches and authorize writing them back in one click (1. Append to a chosen node via tree picker, 2. Replace entire MindMap with 1-click Undo snapshot, or 3. Save as a new MindMap) without manual copy-paste.',
+        parameters: {
+          title: { type: 'string', required: true, description: 'Proposed MindMap or branch collection title.' },
+          targetMindMapId: {
+            type: 'string',
+            description: 'Optional existing MindMap ID when collaborating on an active MindMap.',
+          },
+          targetNodeId: {
+            type: 'string',
+            description: 'Optional target parent node ID when expanding a specific subtree.',
+          },
+          linkedArchiveId: {
+            type: 'string',
+            description: 'Optional linked book/article archiveId.',
+          },
+          defaultMode: {
+            type: 'string',
+            enum: ['append', 'replace', 'create_new'],
+            description: 'Default selected authorization mode on the card (defaults to "append").',
+          },
+          rootJson: {
+            type: 'string',
+            required: true,
+            description:
+              'JSON string of root MindMapNode: {"id":"root","text":"Central Topic","children":[{"id":"n1","text":"Branch","note":"Optional detail","children":[]}]}',
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string', required: true },
+              title: { type: 'string', required: true },
+              branchCount: { type: 'number', required: true },
+              rootJson: { type: 'string', required: true },
+              targetMindMapId: { type: 'string' },
+              targetNodeId: { type: 'string' },
+              linkedArchiveId: { type: 'string' },
+              defaultMode: { type: 'string', required: true },
+              createdAt: { type: 'number', required: true },
+            },
+          },
+          presentationMeta: (_args: unknown, v: Record<string, unknown>) => ({
+            readingSpaceMindMapProposal: {
+              id: v.id,
+              title: v.title,
+              rootJson: v.rootJson,
+              defaultMode: v.defaultMode,
+              createdAt: v.createdAt,
+              ...(typeof v.targetMindMapId === 'string' && v.targetMindMapId ? { targetMindMapId: v.targetMindMapId } : {}),
+              ...(typeof v.targetNodeId === 'string' && v.targetNodeId ? { targetNodeId: v.targetNodeId } : {}),
+              ...(typeof v.linkedArchiveId === 'string' && v.linkedArchiveId ? { linkedArchiveId: v.linkedArchiveId } : {}),
+            },
+          }),
+          render: (_args: unknown, v: Record<string, unknown>): ContentTextBlock[] => [
+            {
+              type: 'text',
+              text: `已在回答下方生成思维导图三模式授权写回卡片《${String(v.title)}》（共 ${String(v.branchCount)} 个主分支），用户可选择「追加到指定节点 / 覆盖整张导图（支持一键撤回） / 另存为新导图」直接落盘。`,
+            },
+          ],
+        },
+        execute: async (
+          args: {
+            title: string
+            targetMindMapId?: string
+            targetNodeId?: string
+            linkedArchiveId?: string
+            defaultMode?: 'append' | 'replace' | 'create_new'
+            rootJson: string
+          },
+          exec: ToolRunContext,
+        ) => {
+          exec.signal.throwIfAborted()
+          const rawRoot = parseMindMapJsonResilient<MindMapNode>(args.rootJson, '工具 rs_propose_mindmap 解析 rootJson')
+          if (!rawRoot || typeof rawRoot !== 'object' || typeof rawRoot.text !== 'string') {
+            throw new Error('rootJson 格式无效：必须为包含字符串 `text` 与数组 `children` 的根节点对象')
+          }
+          rawRoot.id ||= 'root'
+          rawRoot.children = Array.isArray(rawRoot.children) ? rawRoot.children : []
+          const proposalId = `mmprop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+          return {
+            id: proposalId,
+            title: args.title.trim() || rawRoot.text,
+            branchCount: rawRoot.children.length,
+            rootJson: JSON.stringify(rawRoot),
+            ...(args.targetMindMapId ? { targetMindMapId: args.targetMindMapId } : {}),
+            ...(args.targetNodeId ? { targetNodeId: args.targetNodeId } : {}),
+            ...(args.linkedArchiveId ? { linkedArchiveId: args.linkedArchiveId } : {}),
+            defaultMode: args.defaultMode ?? 'append',
+            createdAt: Date.now(),
+          }
+        },
+      }),
+    ),
+  )
+
   return () => {
     for (const d of disposers) {
       try { d() } catch { /* ignore */ }

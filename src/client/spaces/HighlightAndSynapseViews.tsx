@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type {
   AnnotationStyle,
   ArchiveItem,
@@ -16,23 +16,29 @@ import type {
 import { resolveHighlightInChapterOffset } from '../../core/book-order.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon, SpaceIcon, type RsIconName } from '../icons.tsx'
-import { ReorderArrows, ReorderHandle, useListReorder } from '../ListReorder.tsx'
+import { ReorderHandle, useListReorder } from '../ListReorder.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
 import {
   annotationQuoteStyle,
+  closeContainingDetails,
   DEFAULT_HIGHLIGHT_PALETTE,
   primaryModifierLabel,
   resolveColorToken,
   resolveStyleLabel,
   resolveSwatchDisplayColor,
 } from './shared-styles.ts'
-import { TagDisclosure, TagFilterSection } from './TagSections.tsx'
+import { TagFilterSection } from './TagSections.tsx'
+import { ArchivePickerPopover } from './ArchivePickerPopover.tsx'
 import {
+  extractClipboardImageFiles,
   HighlightImageLightbox,
   isWeReadDoodleHighlight,
+  MediaAttachmentStrip,
+  MediaUploadButton,
   resolveHighlightImageSrc,
+  uploadClientImageFile,
   type HighlightImagePreviewData,
 } from './HighlightImageLightbox.tsx'
 import { VocabularyFlashcardDeck } from './VocabDeckAndHomeWidgets.tsx'
@@ -281,8 +287,13 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
 
   const [commentingId, setCommentingId] = useState<string | null>(null)
   const [commentDraft, setCommentDraft] = useState('')
+  const [commentImages, setCommentImages] = useState<string[]>([])
+  const [uploadingHlImg, setUploadingHlImg] = useState(false)
+  const hlCardImgInputRef = useRef<HTMLInputElement | null>(null)
+  const [hlCardImgTargetId, setHlCardImgTargetId] = useState<string | null>(null)
   const [addingTagForId, setAddingTagForId] = useState<string | null>(null)
   const [singleTagDraft, setSingleTagDraft] = useState('')
+  const [restyleCardId, setRestyleCardId] = useState<string | null>(null)
 
   // Multi-Select Batch Card Editing Mode
   const [batchMode, setBatchMode] = useState(false)
@@ -476,14 +487,32 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
     hlId: string
     cmtId: string
     text: string
+    images: string[]
   } | null>(null)
   const [expandedOrigCommentIds, setExpandedOrigCommentIds] = useState<Record<string, boolean>>({})
 
+  const handleUploadFilesForHl = async (files: File[], appendFn: (urls: string[]) => void) => {
+    if (files.length === 0) return
+    setUploadingHlImg(true)
+    try {
+      const uploaded: string[] = []
+      for (const f of files) {
+        uploaded.push(await uploadClientImageFile(f))
+      }
+      appendFn(uploaded)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUploadingHlImg(false)
+    }
+  }
+
   const handleSaveComment = async (id: string) => {
-    if (!commentDraft.trim()) return
-    await rsApi.addComment(id, commentDraft.trim(), 'manual')
+    if (!commentDraft.trim() && commentImages.length === 0) return
+    await rsApi.addComment(id, commentDraft.trim(), 'manual', commentImages)
     setCommentingId(null)
     setCommentDraft('')
+    setCommentImages([])
     uiStore.showToast('已保存卡片批注（批注中的 #标签 已自动归集）')
     await loadCards()
     await onReloadOverview()
@@ -492,7 +521,12 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
   const handleUpdateCardComment = async () => {
     if (!editingCardComment) return
     try {
-      await rsApi.updateComment(editingCardComment.hlId, editingCardComment.cmtId, editingCardComment.text)
+      await rsApi.updateComment(
+        editingCardComment.hlId,
+        editingCardComment.cmtId,
+        editingCardComment.text,
+        editingCardComment.images,
+      )
       setEditingCardComment(null)
       uiStore.showToast('已保存批注修改（微信读书原版想法已自动留底保护）')
       await loadCards()
@@ -540,6 +574,15 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
   const handleRemoveSingleCardTag = async (id: string, tag: string) => {
     await rsApi.batchUpdateHighlights({ ids: [id], removeTags: [tag] })
     await loadCards()
+  }
+
+  const handleUpdateSingleCardAppearance = async (
+    id: string,
+    patch: { color?: HighlightColor; style?: AnnotationStyle },
+  ) => {
+    await rsApi.batchUpdateHighlights({ ids: [id], ...patch })
+    await loadCards()
+    await onReloadOverview()
   }
 
   const handleBatchAddTags = async () => {
@@ -701,54 +744,61 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
   }
 
   const paletteItems = ui.highlightPalette?.length ? ui.highlightPalette : DEFAULT_HIGHLIGHT_PALETTE
+  const archivePickerList = allArchives.length > 0 ? allArchives : (overview?.recentArchives ?? [])
+
+  const subViewSwitcher = (
+    <div className="rs-segmented" role="tablist" aria-label="摘录与生词本切换">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={subView === 'cards'}
+        className="rs-segmented-item"
+        data-active={subView === 'cards' ? 'true' : 'false'}
+        aria-label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
+        title="查看摘录卡片与批注"
+        onClick={() => setSubView('cards')}
+      >
+        <RsBtnLabel
+          mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+          iconStyle={ui.iconStyle}
+          icon="highlights"
+          label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
+          size={12}
+        />
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={subView === 'vocab'}
+        className="rs-segmented-item"
+        data-active={subView === 'vocab' ? 'true' : 'false'}
+        aria-label="生词与术语本 (闪卡自测)"
+        title="查看生词与术语本并开启闪卡自测"
+        onClick={() => {
+          setFocusMarkId(null)
+          setSubView('vocab')
+        }}
+      >
+        <RsBtnLabel
+          mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
+          iconStyle={ui.iconStyle}
+          icon="vocab"
+          label="生词与术语本"
+          size={12}
+        />
+      </button>
+    </div>
+  )
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Top Sub-View Switcher: Excerpt Cards vs Vocabulary & Terminology Flashcard Deck */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-        <div className="rs-segmented" style={{ padding: 3 }}>
-          <button
-            type="button"
-            className="rs-segmented-item"
-            data-active={subView === 'cards' ? 'true' : 'false'}
-            aria-label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
-            title="查看摘录卡片与批注"
-            onClick={() => setSubView('cards')}
-            style={{ padding: '5px 14px', fontSize: 12.5 }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
-              iconStyle={ui.iconStyle}
-              icon="highlights"
-              label={`摘录卡片 (${overview?.totalHighlights ?? highlights.length})`}
-              size={13.5}
-            />
-          </button>
-          <button
-            type="button"
-            className="rs-segmented-item"
-            data-active={subView === 'vocab' ? 'true' : 'false'}
-            aria-label="生词与术语本 (闪卡自测)"
-            title="查看生词与术语本并开启闪卡自测"
-            onClick={() => {
-              setFocusMarkId(null)
-              setSubView('vocab')
-            }}
-            style={{ padding: '5px 14px', fontSize: 12.5 }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'}
-              iconStyle={ui.iconStyle}
-              icon="vocab"
-              label="生词与术语本 (闪卡自测)"
-              size={13.5}
-            />
-          </button>
-        </div>
-      </div>
-
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {subView === 'vocab' ? (
-        <VocabularyFlashcardDeck uiStore={uiStore} canDeleteInDsh={canDeleteInDsh} focusMarkId={focusMarkId} />
+        <VocabularyFlashcardDeck
+          uiStore={uiStore}
+          canDeleteInDsh={canDeleteInDsh}
+          focusMarkId={focusMarkId}
+          subViewSwitcher={subViewSwitcher}
+        />
       ) : (
         <>
           <datalist id="rs-highlight-tag-suggestions">
@@ -757,154 +807,161 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
             ))}
           </datalist>
 
-          {/* Clean Filter & Batch Mode Header */}
-      <div className="rs-card" style={{ padding: '12px 15px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input
-            type="text"
-            className="rs-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索卡片标题、摘录原句、#标签或批注思考..."
-            style={{ flex: '1 1 200px', minWidth: 0 }}
-          />
-          <select
-            className="rs-input"
-            aria-label="按书籍或文章筛选卡片"
-            value={ui.highlightArchiveFilter ?? ''}
-            onChange={(e) => {
-              const val = e.target.value || null
-              setSingleBookSortOverride(null)
-              uiStore.navigateToBookHighlights(val)
-            }}
-            style={{ maxWidth: 235 }}
-          >
-            <option value="">全部书籍与文章 ({overview?.totalHighlights ?? highlights.length})</option>
-            {(allArchives.length > 0 ? allArchives : (overview?.recentArchives ?? [])).map((a) => {
-              const cnt = archiveCardCounts[a.id] ?? 0
-              return (
-                <option key={a.id} value={a.id}>
-                  《{a.title}》{cnt > 0 ? ` (${cnt})` : ''}
-                </option>
-              )
-            })}
-          </select>
-
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <select
-              className="rs-input"
-              aria-label="摘录卡片排序方式"
-              value={effectiveSortBy}
-              onChange={(e) => handleSelectHighlightSort(e.target.value as HighlightSortBy, effectiveSortOrder)}
-              style={{ fontSize: 12, padding: '5px 8px' }}
-            >
-              <option value="bookOrder">排序：原书章节位置</option>
-              <option value="updated">排序：最近更新</option>
-              <option value="created">排序：划线与涂鸦时间</option>
-              <option value="commentCount">排序：批注数量</option>
-            </select>
-            <button
-              type="button"
-              className="rs-btn rs-btn-pill"
-              aria-label={effectiveSortOrder === 'asc' ? '当前升序，点击切为降序' : '当前降序，点击切为升序'}
-              title={
-                effectiveSortBy === 'bookOrder'
-                  ? effectiveSortOrder === 'asc'
-                    ? '按原书从前到后（点击切换从后往前）'
-                    : '按原书从后往前（点击切换从前到后）'
-                  : effectiveSortOrder === 'asc'
-                    ? '升序排列（点击切换降序）'
-                    : '降序排列（点击切换升序）'
-              }
-              onClick={() => handleSelectHighlightSort(effectiveSortBy, effectiveSortOrder === 'asc' ? 'desc' : 'asc')}
-            >
-              <RsBtnLabel
-                mode={ui.buttonDisplayMode}
-                iconStyle={ui.iconStyle}
-                icon={effectiveSortOrder === 'asc' ? 'arrowUp' : 'arrowDown'}
-                label={effectiveSortOrder === 'asc' ? '升序' : '降序'}
-                size={11.5}
+          {/* Unified Borderless Page Header (Aligned with Archive 2-Row Slot Formula) */}
+          <div className="rs-page-header">
+            <div className="rs-toolbar-row">
+              <input
+                type="search"
+                className="rs-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索卡片标题、摘录原句、#标签或批注思考…"
+                style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 290 }}
               />
-            </button>
-          </div>
 
-          <div className="rs-segmented" role="group" aria-label="摘录视图模式">
-            {(['card', 'list'] as const).map((mode) => {
-              const label = mode === 'card' ? '卡片' : '列表'
-              return (
-                <button key={mode} type="button" className="rs-segmented-item" aria-label={label + '视图'} title={label + '视图'}
-                  aria-pressed={ui.highlightViewMode === mode} data-active={ui.highlightViewMode === mode}
-                  onClick={() => uiStore.setHighlightViewMode(mode)}>
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle}
-                    icon={mode === 'card' ? 'layout' : 'listOrdered'} label={label} />
+              <ArchivePickerPopover
+                ui={ui}
+                archives={archivePickerList}
+                value={ui.highlightArchiveFilter ?? ''}
+                allowAll
+                allLabel={`全部书籍与文章 (${overview?.totalHighlights ?? highlights.length})`}
+                cardCounts={archiveCardCounts}
+                ariaLabel="按书籍或文章筛选卡片"
+                maxTriggerWidth={240}
+                onChange={(val) => {
+                  setSingleBookSortOverride(null)
+                  uiStore.navigateToBookHighlights(val || null)
+                }}
+              />
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <select
+                  className="rs-input"
+                  aria-label="摘录卡片排序方式"
+                  value={effectiveSortBy}
+                  onChange={(e) => handleSelectHighlightSort(e.target.value as HighlightSortBy, effectiveSortOrder)}
+                >
+                  <option value="bookOrder">排序：原书章节位置</option>
+                  <option value="updated">排序：最近更新</option>
+                  <option value="created">排序：划线与涂鸦时间</option>
+                  <option value="commentCount">排序：批注数量</option>
+                </select>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label={effectiveSortOrder === 'asc' ? '当前升序，点击切为降序' : '当前降序，点击切为升序'}
+                  title={
+                    effectiveSortBy === 'bookOrder'
+                      ? effectiveSortOrder === 'asc'
+                        ? '按原书从前到后（点击切换从后往前）'
+                        : '按原书从后往前（点击切换从前到后）'
+                      : effectiveSortOrder === 'asc'
+                        ? '升序排列（点击切换降序）'
+                        : '降序排列（点击切换升序）'
+                  }
+                  onClick={() => handleSelectHighlightSort(effectiveSortBy, effectiveSortOrder === 'asc' ? 'desc' : 'asc')}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon={effectiveSortOrder === 'asc' ? 'arrowUp' : 'arrowDown'}
+                    label={effectiveSortOrder === 'asc' ? '升序' : '降序'}
+                    size={11.5}
+                  />
                 </button>
-              )
-            })}
-          </div>
-          <button
-            type="button"
-            className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            aria-label={batchMode ? '退出批量编辑' : '批量管理'}
-            title={batchMode ? '退出卡片批量管理' : '多选卡片进行批量加标签、改色、导出或删除'}
-            onClick={() => {
-              setBatchMode((v) => !v)
-              setSelectedCardIds([])
-              setConfirmBatchDelete(false)
-            }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="checkSquare"
-              label={batchMode ? '退出批量编辑' : '批量管理'}
-              size={13}
-            />
-          </button>
-        </div>
+              </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div className="rs-segmented">
-            {(
-              [
-                ['all', 'layout', '全部样式'],
-                ['highlight', 'highlighter', '高亮'],
-                ['underline', 'underline', '下划线'],
-                ['wavy', 'wavy', '波浪存疑'],
-              ] as Array<[AnnotationStyle | 'all', RsIconName, string]>
-            ).map(([st, ic, label]) => (
+              <div className="rs-segmented" role="group" aria-label="摘录视图模式">
+                {(['card', 'list'] as const).map((mode) => {
+                  const label = mode === 'card' ? '卡片' : '列表'
+                  return (
+                    <button key={mode} type="button" className="rs-segmented-item" aria-label={label + '视图'} title={label + '视图'}
+                      aria-pressed={ui.highlightViewMode === mode} data-active={ui.highlightViewMode === mode}
+                      onClick={() => uiStore.setHighlightViewMode(mode)}>
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle}
+                        icon={mode === 'card' ? 'layout' : 'listOrdered'} label={label} />
+                    </button>
+                  )
+                })}
+              </div>
+
+              {ui.highlightViewMode === 'card' && (
+                <div className="rs-segmented" role="group" aria-label="摘录卡片布局">
+                  {(
+                    [
+                      ['grid', 'layoutGrid', '网格'],
+                      ['masonry', 'columns', '瀑布流'],
+                    ] as const
+                  ).map(([layoutKey, ic, lb]) => {
+                    const active = ui.highlightCardLayout === layoutKey
+                    return (
+                      <button
+                        key={layoutKey}
+                        type="button"
+                        className="rs-segmented-item"
+                        data-active={active ? 'true' : 'false'}
+                        aria-pressed={active}
+                        aria-label={`${lb}卡片版式`}
+                        title={
+                          layoutKey === 'masonry'
+                            ? '多列紧凑瀑布流排布（消除长短不等卡片间的纵向留白）'
+                            : '等宽同行网格排布'
+                        }
+                        onClick={() => uiStore.setHighlightCardLayout(layoutKey)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               <button
-                key={st}
                 type="button"
-                className="rs-segmented-item"
-                data-active={styleFilter === st ? 'true' : 'false'}
-                aria-label={label}
-                title={`按样式筛选：${label}`}
-                onClick={() => setStyleFilter(st)}
+                className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+                aria-label={batchMode ? '退出批量编辑' : '批量管理'}
+                title={batchMode ? '退出卡片批量管理' : '多选卡片进行批量加标签、改色、导出或删除'}
+                onClick={() => {
+                  setBatchMode((v) => !v)
+                  setSelectedCardIds([])
+                  setConfirmBatchDelete(false)
+                }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={12} />
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="checkSquare"
+                  label={batchMode ? '退出批量编辑' : '批量管理'}
+                  size={13}
+                />
               </button>
-            ))}
-          </div>
+            </div>
 
+            <div className="rs-toolbar-row">
+              {subViewSwitcher}
 
-          <TagFilterSection ui={ui} name="摘录标签筛选" tags={allTagStats} activeTag={tagFilter} onChange={setTagFilter} />
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            data-active={ui.showCardTimestamp ? 'true' : 'false'}
-            aria-pressed={ui.showCardTimestamp}
-            aria-label={ui.showCardTimestamp ? '隐藏卡片时间' : '显示卡片时间'}
-            title="在卡片角落显示或隐藏划线/涂鸦时间戳（自动同步设置）"
-            onClick={() => uiStore.setShowCardTimestamp(!ui.showCardTimestamp)}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="clock"
-              label="显示时间"
-              size={11.5}
-            />
-          </button>
+              <div className="rs-segmented">
+                {(
+                  [
+                    ['all', 'layout', '全部样式'],
+                    ['highlight', 'highlighter', '高亮'],
+                    ['underline', 'underline', '下划线'],
+                    ['wavy', 'wavy', '波浪存疑'],
+                  ] as Array<[AnnotationStyle | 'all', RsIconName, string]>
+                ).map(([st, ic, label]) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className="rs-segmented-item"
+                    data-active={styleFilter === st ? 'true' : 'false'}
+                    aria-label={label}
+                    title={`按样式筛选：${label}`}
+                    onClick={() => setStyleFilter(st)}
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={12} />
+                  </button>
+                ))}
+              </div>
+
           {(() => {
             const activeAdvChips: Array<{ key: string; label: string; onClear: () => void }> = []
             if (colorFilter !== 'all') {
@@ -1152,6 +1209,30 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
               </>
             )
           })()}
+
+          <TagFilterSection ui={ui} name="摘录标签筛选" tags={allTagStats} activeTag={tagFilter} onChange={setTagFilter} />
+
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
+            data-active={ui.showCardTimestamp ? 'true' : 'false'}
+            aria-pressed={ui.showCardTimestamp}
+            aria-label={ui.showCardTimestamp ? '隐藏卡片时间' : '显示卡片时间'}
+            title="在卡片角落显示或隐藏划线/涂鸦时间戳（自动同步设置）"
+            onClick={() => uiStore.setShowCardTimestamp(!ui.showCardTimestamp)}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="clock"
+              label="显示时间"
+              size={11.5}
+            />
+          </button>
+
+          <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+            共 {highlights.length} 张卡片
+          </span>
         </div>
       </div>
 
@@ -1387,7 +1468,16 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
         </div>
       )}
 
-      <div className="rs-highlight-items" data-view={ui.highlightViewMode}>
+      <div
+        className="rs-highlight-items"
+        data-view={
+          ui.highlightViewMode === 'list'
+            ? 'list'
+            : ui.highlightCardLayout === 'masonry'
+              ? 'masonry'
+              : 'card'
+        }
+      >
         {highlights.map((h) => {
           const cToken = resolveColorToken(h.color, ui.colorLabels)
           const cardImageSrc = resolveHighlightImageSrc(h)
@@ -1895,70 +1985,123 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   </button>
                 )}
 
-                <div onClick={(event) => event.stopPropagation()} style={{ marginBottom: 8 }}>
-                  <TagDisclosure ui={ui} count={cleanTags.length} editing={addingTagForId === h.id}
-                    actions={addingTagForId === h.id ? (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <input
-                          type="text"
-                          list="rs-highlight-tag-suggestions"
-                          className="rs-input"
-                          value={singleTagDraft}
-                          onChange={(e) => setSingleTagDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void handleAddSingleCardTags(h.id)
-                            if (e.key === 'Escape') setAddingTagForId(null)
-                          }}
-                          placeholder="#标签 回车保存"
-                          autoFocus
-                          style={{ width: 116, fontSize: 11, padding: '2px 6px' }}
-                        />
+                {(h.images ?? []).length > 0 && !batchMode && (
+                  <div style={{ marginTop: 6, marginBottom: 6 }}>
+                    <MediaAttachmentStrip
+                      images={h.images}
+                      title={`《${docLabel}》卡片附图`}
+                      subtitle={h.meta?.chapterTitle}
+                      editable={canDeleteInDsh}
+                      buttonDisplayMode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      onRemoveAt={
+                        canDeleteInDsh
+                          ? async (idx: number) => {
+                              const nextImgs = (h.images ?? []).filter((_, i) => i !== idx)
+                              await rsApi.updateHighlightImages(h.id, nextImgs)
+                              await loadCards()
+                              await onReloadOverview()
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
+
+                {restyleCardId === h.id && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      padding: '6px 8px',
+                      marginBottom: 8,
+                      borderRadius: 'var(--rs-radius-ctrl)',
+                      background: 'var(--rs-surface-subtle)',
+                      border: '1px solid var(--rs-border)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      {paletteItems.map((p) => (
                         <button
+                          key={p.id}
                           type="button"
-                          className="rs-btn rs-btn-primary"
-                          aria-label="确定添加标签"
-                          title="确定添加标签"
-                          onClick={() => void handleAddSingleCardTags(h.id)}
-                          style={{ padding: '2px 6px', fontSize: 10.5 }}
+                          aria-label={p.label}
+                          title={p.label}
+                          onClick={() => void handleUpdateSingleCardAppearance(h.id, { color: p.id })}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            width: ui.buttonDisplayMode === 'icon' ? 16 : undefined,
+                            height: ui.buttonDisplayMode === 'icon' ? 16 : 22,
+                            borderRadius: 999,
+                            padding: ui.buttonDisplayMode === 'icon' ? 0 : '0 7px',
+                            border:
+                              (h.color ?? 'yellow') === p.id
+                                ? '2px solid var(--rs-ink-1)'
+                                : '1px solid rgba(0,0,0,0.18)',
+                            background:
+                              ui.buttonDisplayMode === 'icon'
+                                ? resolveSwatchDisplayColor(p.id, p.hex)
+                                : 'var(--rs-surface)',
+                            fontSize: 10.5,
+                            cursor: 'pointer',
+                          }}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确定" size={10.5} />
+                          {ui.buttonDisplayMode === 'both' && (
+                            <span
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: '50%',
+                                background: resolveSwatchDisplayColor(p.id, p.hex),
+                              }}
+                            />
+                          )}
+                          {ui.buttonDisplayMode !== 'icon' && <span>{p.label}</span>}
                         </button>
-                      </span>
-                    ) : (
+                      ))}
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <div className="rs-segmented" style={{ padding: 2 }}>
+                        {(
+                          [
+                            ['highlight', 'highlighter', '高亮'],
+                            ['underline', 'underline', '下划'],
+                            ['wavy', 'wavy', '波浪'],
+                          ] as const
+                        ).map(([st, ic, lb]) => (
+                          <button
+                            key={st}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={(h.style ?? 'highlight') === st ? 'true' : 'false'}
+                            aria-label={lb}
+                            title={lb}
+                            onClick={() => void handleUpdateSingleCardAppearance(h.id, { style: st })}
+                            style={{ padding: '2px 6px', fontSize: 10.5 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={10.5} />
+                          </button>
+                        ))}
+                      </div>
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        aria-label="添加标签"
-                        title="为此卡片添加 #标签"
-                        onClick={() => {
-                          setAddingTagForId(h.id)
-                          setSingleTagDraft('')
-                        }}
-                        style={{ padding: '1px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
+                        aria-label="收起换色面板"
+                        title="关闭"
+                        onClick={() => setRestyleCardId(null)}
+                        style={{ padding: '2px 4px' }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="添加标签" size={10.5} />
+                        <RsIcon name="close" mode={ui.iconStyle} size={11} />
                       </button>
-                    )}>
-                    <div className="rs-tag-list">
-                      {cleanTags.map((tag) => (
-                        <span key={tag} className="rs-tag-chip">
-                          <button type="button" className="rs-btn rs-btn-pill" data-active={tagFilter === tag}
-                            aria-label={`按 #${tag} 筛选卡片`} aria-pressed={tagFilter === tag} title={`按 #${tag} 筛选卡片`}
-                            onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}>
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} />
-                          </button>
-                          {canDeleteInDsh && (
-                            <button type="button" className="rs-btn rs-btn-ghost"
-                              aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
-                              onClick={() => void handleRemoveSingleCardTag(h.id, tag)}>
-                              <RsIcon name="close" mode={ui.iconStyle} size={10} />
-                            </button>
-                          )}
-                        </span>
-                      ))}
                     </div>
-                  </TagDisclosure>
-                </div>
+                  </div>
+                )}
 
                 {h.comments && h.comments.length > 0 && (
                   <div
@@ -2003,29 +2146,68 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                                 onChange={(e) =>
                                   setEditingCardComment({ ...editingCardComment, text: e.target.value })
                                 }
+                                onPaste={(e) => {
+                                  const files = extractClipboardImageFiles(e)
+                                  if (files.length > 0) {
+                                    e.preventDefault()
+                                    void handleUploadFilesForHl(files, (urls) =>
+                                      setEditingCardComment((prev) =>
+                                        prev ? { ...prev, images: [...prev.images, ...urls] } : prev,
+                                      ),
+                                    )
+                                  }
+                                }}
                                 style={{ width: '100%', fontSize: 12, resize: 'vertical' }}
                               />
-                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
-                                <button
-                                  type="button"
-                                  className="rs-btn rs-btn-pill"
-                                  aria-label="取消编辑批注"
-                                  title="取消编辑"
-                                  onClick={() => setEditingCardComment(null)}
-                                  style={{ padding: '2px 8px', fontSize: 11 }}
-                                >
-                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="rs-btn rs-btn-primary"
-                                  aria-label="保存批注修改"
-                                  title="保存批注修改"
-                                  onClick={() => void handleUpdateCardComment()}
-                                  style={{ padding: '2px 9px', fontSize: 11 }}
-                                >
-                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11} />
-                                </button>
+                              {editingCardComment.images.length > 0 && (
+                                <MediaAttachmentStrip
+                                  images={editingCardComment.images}
+                                  title="批注附图预览"
+                                  editable
+                                  buttonDisplayMode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  onRemoveAt={(idx: number) =>
+                                    setEditingCardComment((prev) =>
+                                      prev ? { ...prev, images: prev.images.filter((_, i) => i !== idx) } : prev,
+                                    )
+                                  }
+                                />
+                              )}
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
+                                <MediaUploadButton
+                                  compact
+                                  buttonDisplayMode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  label="附图"
+                                  onUploaded={(urls) =>
+                                    setEditingCardComment((prev) =>
+                                      prev ? { ...prev, images: [...prev.images, ...urls] } : prev,
+                                    )
+                                  }
+                                  onError={(msg) => uiStore.showToast(msg)}
+                                />
+                                <div style={{ display: 'inline-flex', gap: 5 }}>
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-pill"
+                                    aria-label="取消编辑批注"
+                                    title="取消编辑"
+                                    onClick={() => setEditingCardComment(null)}
+                                    style={{ padding: '2px 8px', fontSize: 11 }}
+                                  >
+                                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-primary"
+                                    aria-label="保存批注修改"
+                                    title="保存批注修改"
+                                    onClick={() => void handleUpdateCardComment()}
+                                    style={{ padding: '2px 9px', fontSize: 11 }}
+                                  >
+                                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11} />
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           ) : (
@@ -2086,7 +2268,12 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                                       aria-label="编辑此条批注"
                                       title="编辑此条批注"
                                       onClick={() =>
-                                        setEditingCardComment({ hlId: h.id, cmtId: c.id, text: c.content })
+                                        setEditingCardComment({
+                                          hlId: h.id,
+                                          cmtId: c.id,
+                                          text: c.content,
+                                          images: [...(c.images ?? [])],
+                                        })
                                       }
                                       style={{ padding: '1px 5px', fontSize: 10.5, color: 'var(--rs-ink-3)' }}
                                     >
@@ -2117,7 +2304,16 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                                   </div>
                                 )}
                               </div>
-                              <div>{renderFormattedCommentText(c.content, (tg) => setTagFilter(tg))}</div>
+                              {c.content ? <div>{renderFormattedCommentText(c.content, (tg) => setTagFilter(tg))}</div> : null}
+                              {(c.images ?? []).length > 0 && (
+                                <MediaAttachmentStrip
+                                  images={c.images}
+                                  title={`《${docLabel}》批注附图`}
+                                  subtitle={typeLabel}
+                                  buttonDisplayMode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                />
+                              )}
                               {c.localEdited && c.wereadOriginalContent && expandedOrigCommentIds[c.id] && (
                                 <div
                                   style={{
@@ -2168,27 +2364,174 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                 )}
 
                 {commentingId === h.id && (
-                  <div onClick={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                    <input
-                      type="text"
-                      className="rs-input"
-                      value={commentDraft}
-                      onChange={(e) => setCommentDraft(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && void handleSaveComment(h.id)}
-                      placeholder="输入批注（可带 #标签 自动提取）..."
-                      style={{ flex: 1 }}
-                    />
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-primary"
-                      aria-label="保存批注"
-                      title="保存批注"
-                      onClick={() => void handleSaveComment(h.id)}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={12} />
-                    </button>
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}
+                  >
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        className="rs-input"
+                        value={commentDraft}
+                        onChange={(e) => setCommentDraft(e.target.value)}
+                        onPaste={(e) => {
+                          const files = extractClipboardImageFiles(e)
+                          if (files.length > 0) {
+                            e.preventDefault()
+                            void handleUploadFilesForHl(files, (urls) =>
+                              setCommentImages((prev) => [...prev, ...urls]),
+                            )
+                          }
+                        }}
+                        onKeyDown={(e) => e.key === 'Enter' && void handleSaveComment(h.id)}
+                        placeholder="输入批注（支持粘贴图片、带 #标签 自动提取）..."
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                      <MediaUploadButton
+                        compact
+                        buttonDisplayMode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        label="附图"
+                        onUploaded={(urls) => setCommentImages((prev) => [...prev, ...urls])}
+                        onError={(msg) => uiStore.showToast(msg)}
+                      />
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-primary"
+                        disabled={!commentDraft.trim() && commentImages.length === 0}
+                        aria-label="保存批注"
+                        title="保存批注"
+                        onClick={() => void handleSaveComment(h.id)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={12} />
+                      </button>
+                    </div>
+                    {commentImages.length > 0 && (
+                      <MediaAttachmentStrip
+                        images={commentImages}
+                        title="待存批注附图"
+                        editable
+                        buttonDisplayMode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        onRemoveAt={(idx: number) =>
+                          setCommentImages((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                      />
+                    )}
                   </div>
                 )}
+
+                {addingTagForId === h.id ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: '7px 9px',
+                      marginBottom: 4,
+                      borderRadius: 'var(--rs-radius-ctrl)',
+                      background: 'var(--rs-surface-subtle)',
+                      border: '1px solid var(--rs-border)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
+                        卡片标签管理 ({cleanTags.length})
+                      </span>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="收起卡片标签面板"
+                        title="关闭"
+                        onClick={() => setAddingTagForId(null)}
+                        style={{ padding: '2px 4px' }}
+                      >
+                        <RsIcon name="close" mode={ui.iconStyle} size={11} />
+                      </button>
+                    </div>
+                    {cleanTags.length > 0 && (
+                      <div className="rs-tag-list">
+                        {cleanTags.map((tag) => (
+                          <span key={tag} className="rs-tag-chip">
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-pill"
+                              data-active={tagFilter === tag}
+                              aria-label={`按 #${tag} 筛选卡片`}
+                              aria-pressed={tagFilter === tag}
+                              title={`按 #${tag} 筛选卡片`}
+                              onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} size={10.5} />
+                            </button>
+                            {canDeleteInDsh && (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label={`移除标签 #${tag}`}
+                                title={`移除标签 #${tag}`}
+                                onClick={() => void handleRemoveSingleCardTag(h.id, tag)}
+                              >
+                                <RsIcon name="close" mode={ui.iconStyle} size={10} />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {canDeleteInDsh && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <input
+                          type="text"
+                          list="rs-highlight-tag-suggestions"
+                          className="rs-input"
+                          value={singleTagDraft}
+                          onChange={(e) => setSingleTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleAddSingleCardTags(h.id)
+                            if (e.key === 'Escape') setAddingTagForId(null)
+                          }}
+                          placeholder="输入 #标签 回车添加…"
+                          autoFocus
+                          style={{ flex: 1, minWidth: 0, fontSize: 11.5, padding: '3px 7px' }}
+                        />
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-primary"
+                          aria-label="确定添加标签"
+                          title="确定添加标签"
+                          onClick={() => void handleAddSingleCardTags(h.id)}
+                          style={{ padding: '3px 8px', fontSize: 11 }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="添加" size={11} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : ui.showCardTags && cleanTags.length > 0 ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="rs-tag-list"
+                    style={{ marginTop: 2 }}
+                  >
+                    {cleanTags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className="rs-btn rs-btn-pill"
+                        data-active={tagFilter === tag}
+                        aria-label={`按 #${tag} 筛选卡片`}
+                        aria-pressed={tagFilter === tag}
+                        title={`按 #${tag} 筛选卡片`}
+                        onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}
+                        style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} size={10} />
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
 
               <div className="rs-highlight-actions" onClick={(event) => event.stopPropagation()}>
@@ -2200,6 +2543,7 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   onClick={() => {
                     setCommentingId(commentingId === h.id ? null : h.id)
                     setCommentDraft('')
+                    setCommentImages([])
                   }}
                 >
                   <RsBtnLabel
@@ -2214,181 +2558,322 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
                   {renderQuoteBtn('rs-hl-direct-quote')}
                   {renderStagingBtn('rs-hl-direct-staging')}
                 </div>
-                <details className="rs-highlight-more" onKeyDown={(event) => {
-                  if (event.key === 'Escape' && event.currentTarget.open) {
-                    event.currentTarget.open = false
-                    event.currentTarget.querySelector('summary')?.focus()
-                  }
-                }}>
+                <details
+                  className="rs-highlight-more"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && event.currentTarget.open) {
+                      event.currentTarget.open = false
+                      event.currentTarget.querySelector('summary')?.focus()
+                    }
+                  }}
+                >
                   <summary className="rs-btn rs-btn-ghost" aria-label="更多操作" title="更多操作">
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" size={11.5} />
                   </summary>
                   <div className="rs-highlight-more-items">
                     {renderQuoteBtn('rs-hl-overflow-quote')}
                     {renderStagingBtn('rs-hl-overflow-staging')}
 
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label={cleanTags.length > 0 ? `管理标签 (${cleanTags.length})` : '添加标签'}
+                      title="查看或添加卡片 #标签"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        closeContainingDetails(e.currentTarget)
+                        setAddingTagForId((prev) => (prev === h.id ? null : h.id))
+                        setSingleTagDraft('')
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="tag"
+                        label={cleanTags.length > 0 ? `标签 (${cleanTags.length})` : '添加标签'}
+                        size={11.5}
+                      />
+                    </button>
+
+                    {canDeleteInDsh && (
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        data-active={detailCardId === h.id ? 'true' : 'false'}
-                        aria-label="查看卡片元数据详情"
-                        title="查看章节偏移、远端/本地时间戳与同步档案"
+                        aria-label="修改颜色与线型"
+                        title="修改此卡片高亮颜色与线型"
                         onClick={(e) => {
                           e.stopPropagation()
-                          setDetailCardId((prev) => (prev === h.id ? null : h.id))
+                          closeContainingDetails(e.currentTarget)
+                          setRestyleCardId((prev) => (prev === h.id ? null : h.id))
                         }}
-                        style={{ padding: '1px 5px', fontSize: 10.5, flexShrink: 0 }}
-                      >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={10.5} />
-                      </button>
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-pill"
-                  aria-label="加入思维导图"
-                  title="加入思维导图"
-                  onClick={() => {
-                    void rsApi.attachHighlightToMindMap(h.id).then(({ mindMap, alreadyAttached, nodeId }) => {
-                      uiStore.revealMindMapSmart(mindMap.id, nodeId)
-                      uiStore.showToast(
-                        alreadyAttached
-                          ? `已在导图《${mindMap.title}》中，已为你闪烁定位`
-                          : `已加入导图《${mindMap.title}》`,
-                      )
-                    })
-                  }}
-                >
-                  <RsBtnLabel
-                    mode={ui.buttonDisplayMode}
-                    iconStyle={ui.iconStyle}
-                    icon="mind"
-                    label="导图"
-                    size={11.5}
-                  />
-                </button>
-                {canDeleteInDsh && (
-                  <button
-                    type="button"
-                    className="rs-btn rs-btn-pill"
-                    aria-label="加入闪卡自测"
-                    title="将此摘录卡片加入生词与闪卡自测问答队列"
-                    onClick={() => {
-                      void rsApi.enrollHighlightAsFlashcard(h.id).then((res) => {
-                        uiStore.bumpRefresh()
-                        uiStore.showToast(
-                          res.alreadyExists ? '该摘录卡片已在闪卡自测队列中' : '已加入闪卡自测！可在生词与术语本或主页闪卡速测复习',
-                        )
-                        void onReloadOverview()
-                      })
-                    }}
-                  >
-                    <RsBtnLabel
-                      mode={ui.buttonDisplayMode}
-                      iconStyle={ui.iconStyle}
-                      icon="vocab"
-                      label="加入闪卡"
-                      size={11.5}
-                    />
-                  </button>
-                )}
-                {canDeleteInDsh && (
-                  <button
-                    type="button"
-                    className="rs-btn rs-btn-pill"
-                    aria-label="加入闪卡自测"
-                    title="将此摘录卡片加入生词与闪卡自测问答队列"
-                    onClick={() => {
-                      void rsApi.enrollHighlightAsFlashcard(h.id).then((res) => {
-                        uiStore.bumpRefresh()
-                        uiStore.showToast(
-                          res.alreadyExists ? '该摘录卡片已在闪卡自测队列中' : '已加入闪卡自测！可在生词与术语本或主页闪卡速测复习',
-                        )
-                        void onReloadOverview()
-                      })
-                    }}
-                  >
-                    <RsBtnLabel
-                      mode={ui.buttonDisplayMode}
-                      iconStyle={ui.iconStyle}
-                      icon="vocab"
-                      label="加入闪卡"
-                      size={11.5}
-                    />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-pill"
-                  aria-label="添加批注"
-                  title="添加批注"
-                  onClick={() => {
-                    setCommentingId(commentingId === h.id ? null : h.id)
-                    setCommentDraft('')
-                  }}
-                >
-                  <RsBtnLabel
-                    mode={ui.buttonDisplayMode}
-                    iconStyle={ui.iconStyle}
-                    icon="pencil"
-                    label="批注"
-                    size={11.5}
-                  />
-                </button>
-
-                {canDeleteInDsh && (
-                  <div
-                    style={{
-                      marginLeft: 'auto',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {confirmDeleteId === h.id ? (
-                      <>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-danger-solid"
-                          disabled={busyAction}
-                          aria-label="确认删除此卡片"
-                          title="确认仅从 DSH 独立空间删除此卡片"
-                          onClick={() => void handleDeleteCard(h.id)}
-                          style={{ fontSize: 11.5, padding: '4px 9px', whiteSpace: 'nowrap' }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11.5} />
-                        </button>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          disabled={busyAction}
-                          aria-label="取消删除"
-                          title="取消删除"
-                          onClick={() => setConfirmDeleteId(null)}
-                          style={{ fontSize: 11.5, padding: '4px 8px', whiteSpace: 'nowrap' }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rs-btn rs-btn-ghost"
-                        aria-label="删除卡片"
-                        onClick={() => setConfirmDeleteId(h.id)}
-                        title="仅从 DSH 独立空间删除此卡片（不影响外部原库）"
-                        style={{ fontSize: 11.5, padding: '4px 8px', color: 'var(--rs-danger)', whiteSpace: 'nowrap' }}
                       >
                         <RsBtnLabel
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
-                          icon="trash"
-                          label="删除"
-                          size={12}
+                          icon="palette"
+                          label="换色与线型"
+                          size={11.5}
                         />
                       </button>
                     )}
-                  </div>
-                )}
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="加入思维导图"
+                      title="加入关联思维导图"
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        void rsApi.attachHighlightToMindMap(h.id).then(({ mindMap, alreadyAttached, nodeId }) => {
+                          uiStore.revealMindMapSmart(mindMap.id, nodeId)
+                          uiStore.showToast(
+                            alreadyAttached
+                              ? `已在导图《${mindMap.title}》中，已为你闪烁定位`
+                              : `已加入导图《${mindMap.title}》`,
+                          )
+                        })
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="mind"
+                        label="加入导图"
+                        size={11.5}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="定点加入导图指定节点"
+                      title="展开导图节点树，定点挂载至指定节点下"
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        uiStore.openTransferModal(
+                          {
+                            title: h.cardTitle || h.content.slice(0, 48),
+                            content: h.content,
+                            note: (h.comments ?? []).map((c) => c.content).filter(Boolean).join('\n'),
+                            sourceTitle: h.sourceTitle || docLabel,
+                            archiveId: h.archiveId,
+                            highlightId: h.id,
+                            images: [
+                              ...(h.images ?? []),
+                              ...(h.comments ?? []).flatMap((c) => c.images ?? []),
+                            ],
+                            tags: cleanTags,
+                          },
+                          'mind',
+                        )
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="gitMerge"
+                        label="定点入导图"
+                        size={11.5}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="流转到其他空间"
+                      title="流转至导图节点、闪念待办、速记板或其他文献批注"
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        uiStore.openTransferModal(
+                          {
+                            title: h.cardTitle || h.content.slice(0, 48),
+                            content: h.content,
+                            note: (h.comments ?? []).map((c) => c.content).filter(Boolean).join('\n'),
+                            sourceTitle: h.sourceTitle || docLabel,
+                            archiveId: h.archiveId,
+                            highlightId: h.id,
+                            images: [
+                              ...(h.images ?? []),
+                              ...(h.comments ?? []).flatMap((c) => c.images ?? []),
+                            ],
+                            tags: cleanTags,
+                          },
+                          'quicknote',
+                        )
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="arrowUpRight"
+                        label="流转到空间"
+                        size={11.5}
+                      />
+                    </button>
+
+                    {canDeleteInDsh && (
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="为卡片添加图片"
+                        title="为当前摘录卡片上传附图"
+                        onClick={(e) => {
+                          closeContainingDetails(e.currentTarget)
+                          setHlCardImgTargetId(h.id)
+                          hlCardImgInputRef.current?.click()
+                        }}
+                      >
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="crop"
+                          label="添加图片"
+                          size={11.5}
+                        />
+                      </button>
+                    )}
+
+                    {canDeleteInDsh && (
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        aria-label="加入闪卡自测"
+                        title="将此摘录卡片加入生词与闪卡自测问答队列"
+                        onClick={(e) => {
+                          closeContainingDetails(e.currentTarget)
+                          void rsApi.enrollHighlightAsFlashcard(h.id).then((res) => {
+                            uiStore.bumpRefresh()
+                            uiStore.showToast(
+                              res.alreadyExists
+                                ? '该摘录卡片已在闪卡自测队列中'
+                                : '已加入闪卡自测，可在生词与术语本或主页闪卡速测复习',
+                            )
+                            void onReloadOverview()
+                          })
+                        }}
+                      >
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="vocab"
+                          label="加入闪卡"
+                          size={11.5}
+                        />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="朗读此卡片"
+                      title="使用语音朗读此摘录"
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        uiStore.playTrackNow({
+                          id: `hl-audio:${h.id}`,
+                          title: `卡片朗读 · ${(h.cardTitle || h.content).slice(0, 14)}`,
+                          sourceTitle: h.sourceTitle || docLabel,
+                          archiveId: h.archiveId,
+                          text: h.content,
+                        })
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={11.5} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="复制摘录原文"
+                      title="复制摘录原文到剪贴板"
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        void navigator.clipboard?.writeText(h.content)
+                        uiStore.showToast('已复制摘录文本')
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      data-active={detailCardId === h.id ? 'true' : 'false'}
+                      aria-label="查看卡片元数据详情"
+                      title="查看章节偏移、远端/本地时间戳与同步档案"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        closeContainingDetails(e.currentTarget)
+                        setDetailCardId((prev) => (prev === h.id ? null : h.id))
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11.5} />
+                    </button>
+
+                    {canDeleteInDsh && (
+                      <div
+                        style={{
+                          paddingTop: 4,
+                          marginTop: 2,
+                          borderTop: '1px solid var(--rs-border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        {confirmDeleteId === h.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-danger-solid"
+                              disabled={busyAction}
+                              aria-label="确认删除此卡片"
+                              title="确认仅从 DSH 独立空间删除此卡片"
+                              onClick={() => void handleDeleteCard(h.id)}
+                              style={{ flex: 1, fontSize: 11, padding: '3px 7px', whiteSpace: 'nowrap' }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-pill"
+                              disabled={busyAction}
+                              aria-label="取消删除"
+                              title="取消删除"
+                              onClick={() => setConfirmDeleteId(null)}
+                              style={{ fontSize: 11, padding: '3px 7px', whiteSpace: 'nowrap' }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="删除卡片"
+                            onClick={() => setConfirmDeleteId(h.id)}
+                            title="仅从 DSH 独立空间删除此卡片（不影响外部原库）"
+                            style={{
+                              width: '100%',
+                              justifyContent: 'flex-start',
+                              height: 26,
+                              padding: '0 8px',
+                              fontSize: 11.5,
+                              color: 'var(--rs-danger)',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <RsBtnLabel
+                              mode={ui.buttonDisplayMode}
+                              iconStyle={ui.iconStyle}
+                              icon="trash"
+                              label="删除"
+                              size={11.5}
+                            />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </details>
               </div>
@@ -2398,6 +2883,37 @@ export function HighlightSpaceView({ overview, uiStore, onReloadOverview, onInse
       </div>
         </>
       )}
+      <input
+        ref={hlCardImgInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const files = Array.from(e.target.files ?? [])
+          e.target.value = ''
+          const targetId = hlCardImgTargetId
+          if (!targetId || files.length === 0) return
+          const targetHl = highlights.find((x) => x.id === targetId)
+          if (!targetHl) return
+          setUploadingHlImg(true)
+          try {
+            const uploaded: string[] = []
+            for (const f of files) {
+              uploaded.push(await uploadClientImageFile(f))
+            }
+            await rsApi.updateHighlightImages(targetId, [...(targetHl.images ?? []), ...uploaded])
+            await loadCards()
+            await onReloadOverview()
+            uiStore.showToast(`已添加 ${uploaded.length} 张卡片附图`)
+          } catch (err) {
+            uiStore.showToast(err instanceof Error ? err.message : String(err))
+          } finally {
+            setUploadingHlImg(false)
+            setHlCardImgTargetId(null)
+          }
+        }}
+      />
       <HighlightImageLightbox
         preview={lightboxPreview}
         onClose={() => setLightboxPreview(null)}
@@ -2433,6 +2949,7 @@ export function SynapsePromptBoard({
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [staging, setStaging] = useState<SynapsePromptItem[]>([])
   const [stagingInput, setStagingInput] = useState('')
+  const [stagingImages, setStagingImages] = useState<string[]>([])
   const [customInstruction, setCustomInstruction] = useState('')
 
   const [multiSelectMode, setMultiSelectMode] = useState(false)
@@ -2447,6 +2964,9 @@ export function SynapsePromptBoard({
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
   const [editItemTitle, setEditItemTitle] = useState('')
   const [editItemContent, setEditItemContent] = useState('')
+  const [editItemImages, setEditItemImages] = useState<string[]>([])
+  const [uploadingStagingImg, setUploadingStagingImg] = useState(false)
+  const [stagingLightbox, setStagingLightbox] = useState<HighlightImagePreviewData | null>(null)
 
   const reloadStaging = useCallback(async () => {
     const res = await rsApi.listQuickNotes()
@@ -2480,15 +3000,34 @@ export function SynapsePromptBoard({
     }
   }, reordering || editingItemId !== null)
 
+  const handleUploadFilesForStaging = async (files: File[], appendFn: (urls: string[]) => void) => {
+    if (files.length === 0) return
+    setUploadingStagingImg(true)
+    try {
+      const uploaded: string[] = []
+      for (const f of files) {
+        uploaded.push(await uploadClientImageFile(f))
+      }
+      appendFn(uploaded)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUploadingStagingImg(false)
+    }
+  }
+
   const handleAddStaging = async () => {
-    if (!stagingInput.trim()) return
+    if (!stagingInput.trim() && stagingImages.length === 0) return
+    const textVal = stagingInput.trim() || '（附图速记）'
     const res = await rsApi.upsertSynapse({
-      title: stagingInput.trim().slice(0, 24),
-      content: stagingInput.trim(),
+      title: stagingInput.trim().slice(0, 24) || '附图速记',
+      content: textVal,
+      images: stagingImages.length > 0 ? stagingImages : undefined,
       selected: true,
     })
     setStaging(res.synapsePrompts)
     setStagingInput('')
+    setStagingImages([])
     await onReloadOverview()
   }
 
@@ -2533,11 +3072,13 @@ export function SynapsePromptBoard({
   }
 
   const handleSaveInlineEdit = async () => {
-    if (!editingItemId || !editItemContent.trim()) return
+    if (!editingItemId || (!editItemContent.trim() && editItemImages.length === 0)) return
+    const nextBody = editItemContent.trim() || '（附图速记）'
     const res = await rsApi.upsertSynapse({
       id: editingItemId,
-      title: editItemTitle.trim() || editItemContent.trim().slice(0, 24),
-      content: editItemContent.trim(),
+      title: editItemTitle.trim() || nextBody.slice(0, 24),
+      content: nextBody,
+      images: editItemImages,
     })
     setStaging(res.synapsePrompts)
     setEditingItemId(null)
@@ -2686,6 +3227,7 @@ export function SynapsePromptBoard({
     return (
       <div
         key={item.id}
+        data-rs-card-shell="true"
         {...row.target}
         style={{
           padding: compact ? '8px 9px' : '9px 11px',
@@ -2715,29 +3257,60 @@ export function SynapsePromptBoard({
               className="rs-input"
               value={editItemContent}
               onChange={(e) => setEditItemContent(e.target.value)}
+              onPaste={(e) => {
+                const files = extractClipboardImageFiles(e)
+                if (files.length > 0) {
+                  e.preventDefault()
+                  void handleUploadFilesForStaging(files, (urls) =>
+                    setEditItemImages((prev) => [...prev, ...urls]),
+                  )
+                }
+              }}
               style={{ fontSize: 12, padding: '5px 8px', resize: 'vertical', lineHeight: 1.5 }}
             />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-              <button
-                type="button"
-                className="rs-btn rs-btn-pill"
-                aria-label="取消编辑"
-                title="取消编辑"
-                onClick={() => setEditingItemId(null)}
-                style={{ fontSize: 11, padding: '3px 8px' }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-              </button>
-              <button
-                type="button"
-                className="rs-btn rs-btn-primary"
-                aria-label="保存速记"
-                title="保存速记修改"
-                onClick={() => void handleSaveInlineEdit()}
-                style={{ fontSize: 11, padding: '3px 9px' }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11} />
-              </button>
+            {editItemImages.length > 0 && (
+              <MediaAttachmentStrip
+                images={editItemImages}
+                title="速记附图预览"
+                editable
+                buttonDisplayMode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                onRemoveAt={(idx: number) =>
+                  setEditItemImages((prev) => prev.filter((_, i) => i !== idx))
+                }
+              />
+            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <MediaUploadButton
+                compact
+                buttonDisplayMode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                label="附图"
+                onUploaded={(urls) => setEditItemImages((prev) => [...prev, ...urls])}
+                onError={(msg) => uiStore.showToast(msg)}
+              />
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="取消编辑"
+                  title="取消编辑"
+                  onClick={() => setEditingItemId(null)}
+                  style={{ fontSize: 11, padding: '3px 8px' }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-primary"
+                  aria-label="保存速记"
+                  title="保存速记修改"
+                  onClick={() => void handleSaveInlineEdit()}
+                  style={{ fontSize: 11, padding: '3px 9px' }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11} />
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -2809,112 +3382,7 @@ export function SynapsePromptBoard({
               </button>
             </div>
 
-            {/* Compact Multi-Row Wrapping Action Toolbar (#29: Zero Right-Edge Overflow in `both` Mode!) */}
-            <div
-              className="rs-controls-compact"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-                flexWrap: 'wrap',
-                minWidth: 0,
-                width: '100%',
-              }}
-            >
-              {onInsertToComposer && (
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-primary"
-                  aria-label="填入对话框"
-                  onClick={() => handleSendSingleItem(item)}
-                  title="仅将当前这一条直接填入 DSH 对话输入框（不捆绑其他条目）"
-                  style={{ padding: '2px 7px', fontSize: 11 }}
-                >
-                  <RsBtnLabel
-                    mode={ui.buttonDisplayMode}
-                    iconStyle={ui.iconStyle}
-                    icon="arrowUpRight"
-                    label="填入"
-                    size={10.5}
-                    iconPosition="right"
-                  />
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="转为灵感闪念"
-                onClick={() => requestConvertSynapse([item.id], 'note')}
-                title="将此条速记转为长期沉淀的灵感闪念"
-                style={{ padding: '2px 5px', fontSize: 10.5 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="转闪念" size={11} />
-              </button>
-
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="转为阅读待办"
-                onClick={() => requestConvertSynapse([item.id], 'todo')}
-                title="将此条速记转为阅读待办清单项"
-                style={{ padding: '2px 5px', fontSize: 10.5 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="转待办" size={11} />
-              </button>
-
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="复制此条文本"
-                onClick={() => handleCopyItem(item)}
-                title="复制此条文本"
-                style={{ padding: '2px 5px', fontSize: 10.5 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11} />
-              </button>
-
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="编辑此条内容"
-                onClick={() => {
-                  setEditingItemId(item.id)
-                  setEditItemTitle(displayTitle)
-                  setEditItemContent(item.content)
-                }}
-                title="编辑此条内容"
-                style={{ padding: '2px 5px', fontSize: 10.5 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="编辑" size={11} />
-              </button>
-
-              {!isCompletedSection && (
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-ghost"
-                  aria-label={item.pinnedAt ? '取消置顶' : '置顶此条'}
-                  onClick={() => void handleTogglePin(item)}
-                  title={item.pinnedAt ? '取消置顶' : '置顶此条'}
-                  style={{
-                    padding: '2px 5px',
-                    fontSize: 10.5,
-                    color: item.pinnedAt ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
-                  }}
-                >
-                  <RsBtnLabel
-                    mode={ui.buttonDisplayMode}
-                    iconStyle={ui.iconStyle}
-                    icon="pin"
-                    label={item.pinnedAt ? '取消置顶' : '置顶'}
-                    size={11}
-                  />
-                </button>
-              )}
-
-              {canReorder && <ReorderArrows {...reorderProps} />}
-            </div>
-
+            {/* Middle Body: Clean Uninterrupted Staging Content */}
             <div
               className="rs-reading"
               style={{
@@ -2965,6 +3433,210 @@ export function SynapsePromptBoard({
                 </button>
               </div>
             )}
+
+            {(item.images ?? []).length > 0 && (
+              <MediaAttachmentStrip
+                images={item.images}
+                title={displayTitle}
+                subtitle="速记附图"
+                buttonDisplayMode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+              />
+            )}
+
+            {/* Unified Card Footer: `填入` -> `编辑` -> `转闪念` + Right `更多` */}
+            <div className="rs-card-footer">
+              {onInsertToComposer && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="填入对话框"
+                  onClick={() => handleSendSingleItem(item)}
+                  title="仅将当前这一条直接填入 DSH 对话输入框（不捆绑其他条目）"
+                  style={{ color: 'var(--rs-ink-1)', fontWeight: 600 }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="arrowUpRight"
+                    label="填入"
+                    size={11}
+                    iconPosition="right"
+                  />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="编辑此条内容"
+                onClick={() => {
+                  setEditingItemId(item.id)
+                  setEditItemTitle(displayTitle)
+                  setEditItemContent(item.content)
+                  setEditItemImages([...(item.images ?? [])])
+                }}
+                title="编辑此条内容与附图"
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="编辑" size={11} />
+              </button>
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="转为灵感闪念"
+                onClick={() => requestConvertSynapse([item.id], 'note')}
+                title="将此条速记转为长期沉淀的灵感闪念"
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="转闪念" size={11} />
+              </button>
+
+              <details
+                className="rs-highlight-more"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && event.currentTarget.open) {
+                    event.currentTarget.open = false
+                    event.currentTarget.querySelector('summary')?.focus()
+                  }
+                }}
+              >
+                <summary className="rs-btn rs-btn-ghost" aria-label="更多速记操作" title="更多速记操作">
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" size={11} />
+                </summary>
+                <div className="rs-highlight-more-items">
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label="转为阅读待办"
+                    onClick={(e) => {
+                      closeContainingDetails(e.currentTarget)
+                      requestConvertSynapse([item.id], 'todo')
+                    }}
+                    title="将此条速记转为阅读待办清单项"
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="转待办" size={11.5} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label="定点加入导图指定节点"
+                    onClick={(e) => {
+                      closeContainingDetails(e.currentTarget)
+                      uiStore.openTransferModal(
+                        {
+                          title: displayTitle,
+                          content: item.content,
+                          sourceTitle: item.sourceTitle,
+                          images: item.images,
+                        },
+                        'mind',
+                      )
+                    }}
+                    title="展开导图节点树，定点挂载至指定节点下"
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="定点入导图" size={11.5} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label="流转到其他空间"
+                    onClick={(e) => {
+                      closeContainingDetails(e.currentTarget)
+                      uiStore.openTransferModal(
+                        {
+                          title: displayTitle,
+                          content: item.content,
+                          sourceTitle: item.sourceTitle,
+                          images: item.images,
+                        },
+                        'archiveComment',
+                      )
+                    }}
+                    title="流转至导图节点、文献批注或独立卡片"
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="流转到空间" size={11.5} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label="复制此条文本"
+                    onClick={(e) => {
+                      closeContainingDetails(e.currentTarget)
+                      handleCopyItem(item)
+                    }}
+                    title="复制此条文本"
+                  >
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                  </button>
+
+                  {!isCompletedSection && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label={item.pinnedAt ? '取消置顶' : '置顶此条'}
+                      onClick={(e) => {
+                        closeContainingDetails(e.currentTarget)
+                        void handleTogglePin(item)
+                      }}
+                      title={item.pinnedAt ? '取消置顶' : '置顶此条'}
+                      style={item.pinnedAt ? { color: 'var(--rs-accent)' } : undefined}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="pin"
+                        label={item.pinnedAt ? '取消置顶' : '置顶'}
+                        size={11.5}
+                      />
+                    </button>
+                  )}
+
+                  {canReorder && (row.up || row.down) && (
+                    <div
+                      style={{
+                        paddingTop: 3,
+                        marginTop: 2,
+                        borderTop: '1px solid var(--rs-border)',
+                        display: 'grid',
+                        gap: 2,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        disabled={!row.up}
+                        aria-label={`上移 ${displayTitle}`}
+                        title={`上移「${displayTitle}」`}
+                        onClick={(e) => {
+                          closeContainingDetails(e.currentTarget)
+                          row.up?.()
+                        }}
+                        style={{ width: '100%', justifyContent: 'flex-start', height: 25, padding: '0 8px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUp" label="上移" size={11.5} />
+                      </button>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        disabled={!row.down}
+                        aria-label={`下移 ${displayTitle}`}
+                        title={`下移「${displayTitle}」`}
+                        onClick={(e) => {
+                          closeContainingDetails(e.currentTarget)
+                          row.down?.()
+                        }}
+                        style={{ width: '100%', justifyContent: 'flex-start', height: 25, padding: '0 8px', fontSize: 11.5 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowDown" label="下移" size={11.5} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
           </>
         )}
       </div>
@@ -3114,33 +3786,62 @@ export function SynapsePromptBoard({
           </div>
         </div>
       )}
-      <div style={{ display: 'flex', gap: 6, flexShrink: 0, minWidth: 0 }}>
-        <input
-          type="text"
-          className="rs-input"
-          value={stagingInput}
-          onChange={(e) => setStagingInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void handleAddStaging()}
-          placeholder="新增速记片段或追问要点（回车添加）..."
-          style={{ flex: 1, minWidth: 0, fontSize: 12, padding: compact ? '5px 9px' : undefined }}
-        />
-        <button
-          type="button"
-          className="rs-btn rs-btn-primary"
-          disabled={!stagingInput.trim()}
-          aria-label="添加速记"
-          title="添加到速记板"
-          onClick={() => void handleAddStaging()}
-          style={{ padding: compact ? '5px 9px' : '6px 11px', fontSize: 12, flexShrink: 0 }}
-        >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="添加" size={12} />
-        </button>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, minWidth: 0 }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
+          <input
+            type="text"
+            className="rs-input"
+            value={stagingInput}
+            onChange={(e) => setStagingInput(e.target.value)}
+            onPaste={(e) => {
+              const files = extractClipboardImageFiles(e)
+              if (files.length > 0) {
+                e.preventDefault()
+                void handleUploadFilesForStaging(files, (urls) =>
+                  setStagingImages((prev) => [...prev, ...urls]),
+                )
+              }
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && void handleAddStaging()}
+            placeholder="新增速记片段或粘贴图片（回车添加）..."
+            style={{ flex: 1, minWidth: 0, fontSize: 12, padding: compact ? '5px 9px' : undefined }}
+          />
+          <MediaUploadButton
+            compact
+            buttonDisplayMode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            label="附图"
+            onUploaded={(urls) => setStagingImages((prev) => [...prev, ...urls])}
+            onError={(msg) => uiStore.showToast(msg)}
+          />
+          <button
+            type="button"
+            className="rs-btn rs-btn-primary"
+            disabled={!stagingInput.trim() && stagingImages.length === 0}
+            aria-label="添加速记"
+            title="添加到速记板"
+            onClick={() => void handleAddStaging()}
+            style={{ padding: compact ? '5px 9px' : '6px 11px', fontSize: 12, flexShrink: 0 }}
+          >
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="添加" size={12} />
+          </button>
+        </div>
+        {stagingImages.length > 0 && (
+          <MediaAttachmentStrip
+            images={stagingImages}
+            title="待添加速记附图"
+            editable
+            buttonDisplayMode={ui.buttonDisplayMode}
+            iconStyle={ui.iconStyle}
+            onRemoveAt={(idx: number) => setStagingImages((prev) => prev.filter((_, i) => i !== idx))}
+          />
+        )}
       </div>
 
-      {/* Batch, Sort & Customizable Utility Bar */}
+      {/* Batch, Sort & Customizable Utility Bar (Uniform 28px Compact Toolbar Row) */}
       {staging.length > 0 && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 5, flexShrink: 0, minWidth: 0 }}>
-          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="rs-toolbar-row rs-toolbar-compact" style={{ justifyContent: 'space-between', flexShrink: 0 }}>
+          <div className="rs-toolbar-row rs-toolbar-compact">
             {isToolbarItemVisible(ui, 'synapse-toolbar', 'multiSelect') && (
               <button
                 type="button"
@@ -3152,14 +3853,13 @@ export function SynapsePromptBoard({
                   setMultiSelectMode((v) => !v)
                   setCheckedIds([])
                 }}
-                style={{ padding: '2px 8px', fontSize: 11 }}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="checkSquare"
                   label={multiSelectMode ? '退出多选' : '多选/合并'}
-                  size={10.5}
+                  size={11}
                 />
               </button>
             )}
@@ -3171,14 +3871,13 @@ export function SynapsePromptBoard({
                 aria-label={sortOrder === 'desc' ? '最新在前' : '最早在前'}
                 onClick={() => void handleToggleSortByTime()}
                 title="按创建时间正序/倒序排列"
-                style={{ padding: '2px 8px', fontSize: 11 }}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="arrowUpDown"
                   label={sortOrder === 'desc' ? '最新在前' : '最早在前'}
-                  size={10.5}
+                  size={11}
                 />
               </button>
             )}
@@ -3410,6 +4109,12 @@ export function SynapsePromptBoard({
           />
         </button>
       )}
+      <HighlightImageLightbox
+        preview={stagingLightbox}
+        onClose={() => setStagingLightbox(null)}
+        buttonDisplayMode={ui.buttonDisplayMode}
+        iconStyle={ui.iconStyle}
+      />
     </div>
   )
 }
@@ -3420,6 +4125,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
   const [archives, setArchives] = useState<ArchiveItem[]>([])
   const [noteTitle, setNoteTitle] = useState('')
   const [noteBody, setNoteBody] = useState('')
+  const [noteImages, setNoteImages] = useState<string[]>([])
   const [kind, setKind] = useState<'note' | 'todo'>('note')
 
   const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
@@ -3431,6 +4137,9 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editContent, setEditContent] = useState('')
+  const [editNoteImages, setEditNoteImages] = useState<string[]>([])
+  const [uploadingNoteImg, setUploadingNoteImg] = useState(false)
+  const [noteLightbox, setNoteLightbox] = useState<HighlightImagePreviewData | null>(null)
   const [editDueAt, setEditDueAt] = useState<number | null>(null)
   const [editPriority, setEditPriority] = useState<TodoPriorityLevel>('none')
   const [editRecurrence, setEditRecurrence] = useState<TodoRecurrenceRule>('none')
@@ -3486,21 +4195,40 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
     }
   }, [ui.didaEnabled, ui.didaSyncUpdates, onReloadOverview])
 
+  const handleUploadFilesForQuickNote = async (files: File[], appendFn: (urls: string[]) => void) => {
+    if (files.length === 0) return
+    setUploadingNoteImg(true)
+    try {
+      const uploaded: string[] = []
+      for (const f of files) {
+        uploaded.push(await uploadClientImageFile(f))
+      }
+      appendFn(uploaded)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUploadingNoteImg(false)
+    }
+  }
+
   const handleCreateQuick = async () => {
-    if (!noteBody.trim()) return
+    if (!noteBody.trim() && noteImages.length === 0) return
     if (kind === 'todo' && reminder.dueAt && typeof Notification !== 'undefined' && Notification.permission === 'default') {
       void Notification.requestPermission().catch(() => {})
     }
+    const cleanBody = noteBody.trim() || '（附图笔记）'
     const created = await rsApi.upsertQuickNote({
       kind,
-      title: noteTitle.trim() || noteBody.trim().slice(0, 26),
-      content: noteBody.trim(),
+      title: noteTitle.trim() || cleanBody.slice(0, 26),
+      content: cleanBody,
+      images: noteImages.length > 0 ? noteImages : undefined,
       ...(kind === 'todo' ? reminder : {}),
       linkedArchiveId: kind === 'todo' && linkedArchiveId ? linkedArchiveId : undefined,
       tags: [kind === 'todo' ? '待办' : '闪念'],
     })
     setNoteTitle('')
     setNoteBody('')
+    setNoteImages([])
     setReminder(DEFAULT_TODO_REMINDER)
     uiStore.showToast(
       kind === 'todo'
@@ -3518,13 +4246,15 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
     setEditingNoteId(qn.clientNoteId)
     setEditTitle(qn.title)
     setEditContent(qn.content)
+    setEditNoteImages([...(qn.images ?? [])])
     setEditDueAt(qn.dueAt ?? null)
     setEditPriority(qn.priority ?? 'none')
     setEditRecurrence(qn.recurrence ?? 'none')
   }
 
   const handleSaveEditedNote = async (qn: QuickNoteRecord) => {
-    if (!editContent.trim()) return
+    if (!editContent.trim() && editNoteImages.length === 0) return
+    const cleanBody = editContent.trim() || '（附图笔记）'
     await rsApi.upsertQuickNote({
       clientNoteId: qn.clientNoteId,
       kind: qn.kind,
@@ -3537,8 +4267,9 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
       externalTaskId: qn.externalTaskId,
       externalProjectId: qn.externalProjectId,
       externalTaskUrl: qn.externalTaskUrl,
-      title: editTitle.trim() || editContent.trim().slice(0, 26),
-      content: editContent.trim(),
+      title: editTitle.trim() || cleanBody.slice(0, 26),
+      content: cleanBody,
+      images: editNoteImages,
       tags: qn.tags,
     })
     setEditingNoteId(null)
@@ -3696,6 +4427,15 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
               className="rs-composer-textarea"
               value={noteBody}
               onChange={(e) => setNoteBody(e.target.value)}
+              onPaste={(e) => {
+                const files = extractClipboardImageFiles(e)
+                if (files.length > 0) {
+                  e.preventDefault()
+                  void handleUploadFilesForQuickNote(files, (urls) =>
+                    setNoteImages((prev) => [...prev, ...urls]),
+                  )
+                }
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault()
@@ -3704,15 +4444,35 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
               }}
               placeholder={
                 kind === 'todo'
-                  ? `输入具体阅读计划、章节目标或思考问题（${primaryModifierLabel()} + Enter 速存）...`
-                  : `记录一闪而过的读书念头、写作提纲或待查问题（${primaryModifierLabel()} + Enter 速存）...`
+                  ? `输入具体阅读计划、章节目标或粘贴截图（${primaryModifierLabel()} + Enter 速存）...`
+                  : `记录一闪而过的读书念头、粘贴截图或待查问题（${primaryModifierLabel()} + Enter 速存）...`
               }
             />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+            {noteImages.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                <MediaAttachmentStrip
+                  images={noteImages}
+                  title="待存附图预览"
+                  editable
+                  buttonDisplayMode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  onRemoveAt={(idx: number) => setNoteImages((prev) => prev.filter((_, i) => i !== idx))}
+                />
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+              <MediaUploadButton
+                compact
+                buttonDisplayMode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                label="附图"
+                onUploaded={(urls) => setNoteImages((prev) => [...prev, ...urls])}
+                onError={(msg) => uiStore.showToast(msg)}
+              />
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                disabled={!noteBody.trim()}
+                disabled={!noteBody.trim() && noteImages.length === 0}
                 aria-label={kind === 'todo' ? '保存待办' : '保存闪念'}
                 title={kind === 'todo' ? '保存阅读待办' : '保存灵感闪念'}
                 onClick={() => void handleCreateQuick()}
@@ -3811,27 +4571,58 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     className="rs-input"
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
+                    onPaste={(e) => {
+                      const files = extractClipboardImageFiles(e)
+                      if (files.length > 0) {
+                        e.preventDefault()
+                        void handleUploadFilesForQuickNote(files, (urls) =>
+                          setEditNoteImages((prev) => [...prev, ...urls]),
+                        )
+                      }
+                    }}
                     style={{ width: '100%', minWidth: 0, resize: 'vertical', lineHeight: 1.55 }}
                   />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-pill"
-                      aria-label="取消修改"
-                      title="取消修改"
-                      onClick={() => setEditingNoteId(null)}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
-                    </button>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-primary"
-                      aria-label="保存修改"
-                      title="保存修改"
-                      onClick={() => void handleSaveEditedNote(qn)}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存修改" size={11.5} />
-                    </button>
+                  {editNoteImages.length > 0 && (
+                    <MediaAttachmentStrip
+                      images={editNoteImages}
+                      title="编辑附图预览"
+                      editable
+                      buttonDisplayMode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      onRemoveAt={(idx: number) =>
+                        setEditNoteImages((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    />
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <MediaUploadButton
+                      compact
+                      buttonDisplayMode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      label="附图"
+                      onUploaded={(urls) => setEditNoteImages((prev) => [...prev, ...urls])}
+                      onError={(msg) => uiStore.showToast(msg)}
+                    />
+                    <div style={{ display: 'inline-flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-pill"
+                        aria-label="取消修改"
+                        title="取消修改"
+                        onClick={() => setEditingNoteId(null)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                      </button>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-primary"
+                        aria-label="保存修改"
+                        title="保存修改"
+                        onClick={() => void handleSaveEditedNote(qn)}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存修改" size={11.5} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -3949,10 +4740,20 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     {qn.content}
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  {(qn.images ?? []).length > 0 && (
+                    <MediaAttachmentStrip
+                      images={qn.images}
+                      title={qn.title}
+                      subtitle={qn.kind === 'todo' ? '阅读待办附图' : '灵感闪念附图'}
+                      buttonDisplayMode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                    />
+                  )}
+
+                  <div className="rs-card-footer">
                     <button
                       type="button"
-                      className="rs-btn rs-btn-pill"
+                      className="rs-btn rs-btn-ghost"
                       aria-label="编辑"
                       onClick={() => startEditNote(qn)}
                       title="编辑内容与提醒设置"
@@ -3967,28 +4768,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                     </button>
                     <button
                       type="button"
-                      className="rs-btn rs-btn-pill"
-                      aria-label="加入速记"
-                      title="将此条闪念/待办加入速记板组装区"
-                      onClick={() => {
-                        void rsApi.sendQuickNoteToSynapse(qn.clientNoteId, false).then(() => {
-                          uiStore.bumpRefresh()
-                          uiStore.showToast('已加入速记，可在速记板或对话页组装发给 AI')
-                          void onReloadOverview()
-                        })
-                      }}
-                    >
-                      <RsBtnLabel
-                        mode={ui.buttonDisplayMode}
-                        iconStyle={ui.iconStyle}
-                        icon="synapse"
-                        label="加入速记"
-                        size={11.5}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      className="rs-btn rs-btn-pill"
+                      className="rs-btn rs-btn-ghost"
                       aria-label="引用至对话框"
                       title="作为引用填入对话输入框"
                       onClick={() => {
@@ -3996,7 +4776,7 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                         const suffix = rawPrefix ? `\n\n${rawPrefix}` : ''
                         onInsertToComposer({
                           id: `qn:${qn.clientNoteId}`,
-                          label: `闪念 · ${qn.title.slice(0, 14)}`,
+                          label: `${qn.kind === 'todo' ? '待办' : '闪念'} · ${qn.title.slice(0, 14)}`,
                           serializedBlock: `<readingspace-note title="${qn.title}">\n${qn.content}\n</readingspace-note>${suffix}`,
                         })
                       }}
@@ -4009,105 +4789,252 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
                         size={11.5}
                       />
                     </button>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="加入速记"
+                      title="将此条闪念/待办加入速记板组装区"
+                      onClick={() => {
+                        void rsApi.sendQuickNoteToSynapse(qn.clientNoteId, false).then(() => {
+                          uiStore.bumpRefresh()
+                          uiStore.showToast('已加入速记')
+                          void onReloadOverview()
+                        })
+                      }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="synapse"
+                        label="加入速记"
+                        size={11.5}
+                      />
+                    </button>
 
-                    {qn.kind === 'todo' && (
-                      <button
-                        type="button"
-                        className="rs-btn rs-btn-pill"
-                        aria-label="导出日历"
-                        onClick={() => downloadTodoAsIcs(qn)}
-                        title="导出通用 .ics 日历文件"
-                      >
-                        <RsBtnLabel
-                          mode={ui.buttonDisplayMode}
-                          iconStyle={ui.iconStyle}
-                          icon="calendar"
-                          label="导出日历"
-                          size={11.5}
-                        />
-                      </button>
-                    )}
-
-                    {qn.kind === 'todo' && ui.didaEnabled && (
-                      <button
-                        type="button"
-                        className="rs-btn rs-btn-pill"
-                        disabled={syncingDidaId === qn.clientNoteId}
-                        aria-label={qn.externalTaskUrl ? '打开滴答' : '同步至滴答'}
-                        onClick={() => {
-                          if (qn.externalTaskUrl && typeof window !== 'undefined') {
-                            window.open(qn.externalTaskUrl, '_blank', 'noopener,noreferrer')
-                          } else {
-                            void handleSyncToDida(qn)
-                          }
-                        }}
-                        title={
-                          qn.externalTaskUrl
-                            ? '已同步至滴答清单，点击在浏览器打开'
-                            : '同步至你的滴答清单 / TickTick 账号'
+                    <details
+                      className="rs-highlight-more"
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && event.currentTarget.open) {
+                          event.currentTarget.open = false
+                          event.currentTarget.querySelector('summary')?.focus()
                         }
-                      >
-                        <RsBtnLabel
-                          mode={ui.buttonDisplayMode}
-                          iconStyle={ui.iconStyle}
-                          icon={qn.externalTaskUrl ? 'check' : 'arrowUpRight'}
-                          label={
-                            syncingDidaId === qn.clientNoteId
-                              ? '同步中…'
-                              : qn.externalTaskUrl
-                                ? '打开滴答'
-                                : '同步至滴答'
-                          }
-                          size={11.5}
-                        />
-                      </button>
-                    )}
+                      }}
+                    >
+                      <summary className="rs-btn rs-btn-ghost" aria-label="更多操作" title="更多操作">
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" size={11.5} />
+                      </summary>
+                      <div className="rs-highlight-more-items">
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-ghost"
+                          aria-label="定点加入导图指定节点"
+                          title="展开导图节点树，定点挂载至指定节点下"
+                          onClick={(e) => {
+                            closeContainingDetails(e.currentTarget)
+                            uiStore.openTransferModal(
+                              {
+                                title: qn.title,
+                                content: qn.content,
+                                sourceTitle: linkedArc?.title,
+                                archiveId: qn.linkedArchiveId,
+                                highlightId: qn.linkedHighlightId,
+                                images: qn.images,
+                                tags: qn.tags,
+                              },
+                              'mind',
+                            )
+                          }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="定点入导图" size={11.5} />
+                        </button>
 
-                    {canDeleteInDsh && (
-                      <div style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4, flexShrink: 0 }}>
-                        {confirmDeleteNoteId === qn.clientNoteId ? (
-                          <>
-                            <button
-                              type="button"
-                              className="rs-btn rs-btn-danger-solid"
-                              aria-label="确认删除记录"
-                              title="确认删除此条记录"
-                              onClick={() => void handleDeleteNote(qn.clientNoteId)}
-                              style={{ fontSize: 11, padding: '3px 8px' }}
-                            >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              className="rs-btn rs-btn-pill"
-                              aria-label="取消删除"
-                              title="取消删除"
-                              onClick={() => setConfirmDeleteNoteId(null)}
-                              style={{ fontSize: 11, padding: '3px 7px' }}
-                            >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-                            </button>
-                          </>
-                        ) : (
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-ghost"
+                          aria-label="流转到其他空间"
+                          title="流转至导图节点、文献批注或独立卡片"
+                          onClick={(e) => {
+                            closeContainingDetails(e.currentTarget)
+                            uiStore.openTransferModal(
+                              {
+                                title: qn.title,
+                                content: qn.content,
+                                sourceTitle: linkedArc?.title,
+                                archiveId: qn.linkedArchiveId,
+                                highlightId: qn.linkedHighlightId,
+                                images: qn.images,
+                                tags: qn.tags,
+                              },
+                              'archiveComment',
+                            )
+                          }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="流转到空间" size={11.5} />
+                        </button>
+
+                        {canDeleteInDsh && (
                           <button
                             type="button"
                             className="rs-btn rs-btn-ghost"
-                            aria-label="删除此条记录"
-                            onClick={() => setConfirmDeleteNoteId(qn.clientNoteId)}
-                            style={{ padding: '3px 6px', color: 'var(--rs-danger)', fontSize: 11.5 }}
-                            title="删除此条记录"
+                            aria-label={qn.kind === 'todo' ? '转为灵感闪念' : '转为阅读待办'}
+                            title={qn.kind === 'todo' ? '切换为普通灵感闪念' : '转为可勾选提醒的阅读待办'}
+                            onClick={(e) => {
+                              closeContainingDetails(e.currentTarget)
+                              const nextKind = qn.kind === 'todo' ? 'note' : 'todo'
+                              void rsApi
+                                .upsertQuickNote({
+                                  clientNoteId: qn.clientNoteId,
+                                  kind: nextKind,
+                                  completed: nextKind === 'todo' ? qn.completed : false,
+                                  linkedArchiveId: qn.linkedArchiveId,
+                                  linkedHighlightId: qn.linkedHighlightId,
+                                  dueAt: nextKind === 'todo' ? (qn.dueAt ?? null) : null,
+                                  priority: nextKind === 'todo' ? qn.priority : undefined,
+                                  recurrence: nextKind === 'todo' ? qn.recurrence : undefined,
+                                  externalTaskId: qn.externalTaskId,
+                                  externalProjectId: qn.externalProjectId,
+                                  externalTaskUrl: qn.externalTaskUrl,
+                                  title: qn.title,
+                                  content: qn.content,
+                                  tags: qn.tags,
+                                })
+                                .then(async () => {
+                                  await reload()
+                                  await onReloadOverview()
+                                  uiStore.showToast(nextKind === 'todo' ? '已转为阅读待办' : '已转为灵感闪念')
+                                })
+                            }}
                           >
                             <RsBtnLabel
                               mode={ui.buttonDisplayMode}
                               iconStyle={ui.iconStyle}
-                              icon="trash"
-                              label="删除"
+                              icon={qn.kind === 'todo' ? 'lightbulb' : 'checkSquare'}
+                              label={qn.kind === 'todo' ? '转为闪念' : '转为待办'}
                               size={11.5}
                             />
                           </button>
                         )}
+
+                        {qn.kind === 'todo' && (
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="导出日历"
+                            onClick={(e) => {
+                              closeContainingDetails(e.currentTarget)
+                              downloadTodoAsIcs(qn)
+                            }}
+                            title="导出通用 .ics 日历文件"
+                          >
+                            <RsBtnLabel
+                              mode={ui.buttonDisplayMode}
+                              iconStyle={ui.iconStyle}
+                              icon="calendar"
+                              label="导出日历"
+                              size={11.5}
+                            />
+                          </button>
+                        )}
+
+                        {qn.kind === 'todo' && ui.didaEnabled && (
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            disabled={syncingDidaId === qn.clientNoteId}
+                            aria-label={qn.externalTaskUrl ? '打开滴答' : '同步至滴答'}
+                            onClick={(e) => {
+                              closeContainingDetails(e.currentTarget)
+                              if (qn.externalTaskUrl && typeof window !== 'undefined') {
+                                window.open(qn.externalTaskUrl, '_blank', 'noopener,noreferrer')
+                              } else {
+                                void handleSyncToDida(qn)
+                              }
+                            }}
+                            title={
+                              qn.externalTaskUrl
+                                ? '已同步至滴答清单，点击在浏览器打开'
+                                : '同步至你的滴答清单 / TickTick 账号'
+                            }
+                          >
+                            <RsBtnLabel
+                              mode={ui.buttonDisplayMode}
+                              iconStyle={ui.iconStyle}
+                              icon={qn.externalTaskUrl ? 'check' : 'arrowUpRight'}
+                              label={
+                                syncingDidaId === qn.clientNoteId
+                                  ? '同步中…'
+                                  : qn.externalTaskUrl
+                                    ? '打开滴答'
+                                    : '同步至滴答'
+                              }
+                              size={11.5}
+                            />
+                          </button>
+                        )}
+
+                        {canDeleteInDsh && (
+                          <div
+                            style={{
+                              paddingTop: 4,
+                              marginTop: 2,
+                              borderTop: '1px solid var(--rs-border)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            {confirmDeleteNoteId === qn.clientNoteId ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="rs-btn rs-btn-danger-solid"
+                                  aria-label="确认删除记录"
+                                  title="确认删除此条记录"
+                                  onClick={() => void handleDeleteNote(qn.clientNoteId)}
+                                  style={{ flex: 1, fontSize: 11, padding: '3px 8px' }}
+                                >
+                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="rs-btn rs-btn-pill"
+                                  aria-label="取消删除"
+                                  title="取消删除"
+                                  onClick={() => setConfirmDeleteNoteId(null)}
+                                  style={{ fontSize: 11, padding: '3px 7px' }}
+                                >
+                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label="删除此条记录"
+                                onClick={() => setConfirmDeleteNoteId(qn.clientNoteId)}
+                                style={{
+                                  width: '100%',
+                                  justifyContent: 'flex-start',
+                                  height: 26,
+                                  padding: '0 8px',
+                                  color: 'var(--rs-danger)',
+                                  fontSize: 11.5,
+                                }}
+                                title="删除此条记录"
+                              >
+                                <RsBtnLabel
+                                  mode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  icon="trash"
+                                  label="删除"
+                                  size={11.5}
+                                />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </details>
                   </div>
                 </>
               )}
@@ -4136,6 +5063,12 @@ export function SynapseSpaceView({ overview, uiStore, onReloadOverview, onInsert
           />
         </div>
       </div>
+      <HighlightImageLightbox
+        preview={noteLightbox}
+        onClose={() => setNoteLightbox(null)}
+        buttonDisplayMode={ui.buttonDisplayMode}
+        iconStyle={ui.iconStyle}
+      />
     </div>
   )
 }

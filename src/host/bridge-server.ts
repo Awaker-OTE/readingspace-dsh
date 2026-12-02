@@ -16,8 +16,11 @@ import {
   type BridgeRuntimeStatus,
   type BuiltinHighlightColor,
   type DshModelRoute,
+  type ExcerptAutoMindGroupMode,
+  type ExcerptAutoMindWriteAction,
   type HeatmapPaletteId,
   type HighlightAnchorMeta,
+  type HighlightCardLayout,
   type HighlightColor,
   type HighlightPaletteItem,
   type HighlightSortBy,
@@ -40,6 +43,7 @@ import {
   type ReadingSpaceOverview,
   type ReadingSpacePluginConfig,
   type ReadingStatus,
+  type ReadingStatusStylesConfig,
   type RsColorMode,
   type RsSkinId,
   type RsThemeId,
@@ -831,6 +835,7 @@ export async function handleInternalPanelApi(
     case 'highlights.list':
       return {
         highlights: await store.getAllHighlights({
+          id: typeof payload.id === 'string' && payload.id.trim() !== '' ? payload.id.trim() : undefined,
           query: typeof payload.query === 'string' ? payload.query : undefined,
           archiveId: typeof payload.archiveId === 'string' ? payload.archiveId : undefined,
           filePath: typeof payload.filePath === 'string' ? payload.filePath : undefined,
@@ -925,16 +930,21 @@ export async function handleInternalPanelApi(
         endPosition: typeof payload.endPosition === 'number' ? payload.endPosition : undefined,
         meta: payload.meta as HighlightAnchorMeta | undefined,
         tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        images: Array.isArray(payload.images) ? payload.images.map(String).filter(Boolean) : undefined,
         comments:
-          typeof payload.comment === 'string' && payload.comment.trim() !== ''
+          (typeof payload.comment === 'string' && payload.comment.trim() !== '') ||
+          (Array.isArray(payload.commentImages) && payload.commentImages.length > 0)
             ? [
                 {
                   id: `cmt-${Date.now()}`,
-                  content: payload.comment.trim(),
+                  content: typeof payload.comment === 'string' ? payload.comment.trim() : '',
                   type: 'manual',
                   timestamp: new Date().toISOString(),
                   created: Date.now(),
                   updated: Date.now(),
+                  ...(Array.isArray(payload.commentImages) && payload.commentImages.length > 0
+                    ? { images: payload.commentImages.map(String).filter(Boolean) }
+                    : {}),
                 },
               ]
             : undefined,
@@ -942,12 +952,31 @@ export async function handleInternalPanelApi(
       return { highlight }
     }
 
+    case 'media.upload': {
+      const dataUrl = String(payload.dataUrl ?? '').trim()
+      const mimeHint = typeof payload.mimeType === 'string' ? payload.mimeType : undefined
+      const targetStore = configMgr.isStandaloneMode() ? store : configMgr.getStandaloneStore()
+      return targetStore.saveMediaAsset(dataUrl, mimeHint)
+    }
+
+    case 'highlights.updateImages': {
+      if (!configMgr.isStandaloneMode()) {
+        throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库卡片附图')
+      }
+      const highlightId = String(payload.highlightId ?? '').trim()
+      const images = Array.isArray(payload.images) ? payload.images.map(String) : []
+      const updated = await store.updateHighlightImages(highlightId, images)
+      if (!updated) throw new Error('未找到目标卡片')
+      return { highlight: updated }
+    }
+
     case 'highlights.comment': {
       const highlightId = String(payload.highlightId ?? '').trim()
       const comment = String(payload.comment ?? '').trim()
+      const images = Array.isArray(payload.images) ? payload.images.map(String).filter(Boolean) : undefined
       const commentType =
         payload.type === 'ai' ? 'ai' : payload.type === 'fusion' ? 'fusion' : 'manual'
-      const updated = await store.addHighlightComment(highlightId, comment, commentType)
+      const updated = await store.addHighlightComment(highlightId, comment, commentType, images)
       if (!updated) throw new Error('未找到目标卡片')
       return { highlight: updated }
     }
@@ -959,7 +988,8 @@ export async function handleInternalPanelApi(
       const highlightId = String(payload.highlightId ?? '').trim()
       const commentId = String(payload.commentId ?? '').trim()
       const comment = String(payload.comment ?? '')
-      const updated = await store.updateHighlightComment(highlightId, commentId, comment)
+      const images = Array.isArray(payload.images) ? payload.images.map(String).filter(Boolean) : undefined
+      const updated = await store.updateHighlightComment(highlightId, commentId, comment, images)
       if (!updated) throw new Error('未找到目标卡片')
       return { highlight: updated }
     }
@@ -1280,6 +1310,7 @@ export async function handleInternalPanelApi(
         title: typeof payload.title === 'string' && payload.title.trim() !== '' ? payload.title.trim() : content.slice(0, 28),
         content,
         tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        images: Array.isArray(payload.images) ? payload.images.map(String).filter(Boolean) : undefined,
       })
 
       // Full-lifecycle Dida365 / TickTick auto-sync (auto-create on new todo OR auto-update on edited todo)
@@ -1358,6 +1389,7 @@ export async function handleInternalPanelApi(
         pinnedAt: typeof payload.pinnedAt === 'number' ? payload.pinnedAt : undefined,
         completedAt: typeof payload.completedAt === 'number' ? payload.completedAt : undefined,
         tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        images: Array.isArray(payload.images) ? payload.images.map(String).filter(Boolean) : undefined,
       })
       return { item, synapsePrompts: await store.listSynapsePrompts() }
     }
@@ -1548,10 +1580,52 @@ export async function handleInternalPanelApi(
       )
     }
 
+    case 'mindmaps.autoAttachHighlight': {
+      return store.autoAttachHighlightToMindMap({
+        highlightId: String(payload.highlightId ?? ''),
+        mindMapId: typeof payload.mindMapId === 'string' ? payload.mindMapId : undefined,
+        newMindMapTitle: typeof payload.newMindMapTitle === 'string' ? payload.newMindMapTitle : undefined,
+        groupMode:
+          payload.groupMode === 'toc-chapter' || payload.groupMode === 'root' || payload.groupMode === 'selected-node'
+            ? payload.groupMode
+            : undefined,
+        writeAction: payload.writeAction === 'merge' || payload.writeAction === 'child' ? payload.writeAction : undefined,
+        targetNodeId: typeof payload.targetNodeId === 'string' ? payload.targetNodeId : undefined,
+        sectionPath: Array.isArray(payload.sectionPath)
+          ? payload.sectionPath.map((s) => String(s ?? '')).filter(Boolean)
+          : undefined,
+      })
+    }
+
     case 'mindmaps.mermaid': {
       const maps = await store.listMindMaps()
       const found = maps.find((m) => m.id === payload.id) ?? maps[0]
       return { mermaid: found ? store.exportMindMapAsMermaid(found) : '' }
+    }
+
+    case 'mindmaps.attachNodeItem': {
+      const res = await store.attachItemToMindMapNode({
+        mindMapId: typeof payload.mindMapId === 'string' ? payload.mindMapId : undefined,
+        newMapTitle: typeof payload.newMapTitle === 'string' ? payload.newMapTitle : undefined,
+        targetNodeId: typeof payload.targetNodeId === 'string' ? payload.targetNodeId : undefined,
+        mountAs:
+          payload.mountAs === 'note' || payload.mountAs === 'replace' ? payload.mountAs : 'child',
+        text: typeof payload.text === 'string' ? payload.text : undefined,
+        note: typeof payload.note === 'string' ? payload.note : undefined,
+        imageUrl: typeof payload.imageUrl === 'string' ? payload.imageUrl : undefined,
+        linkedHighlightId:
+          typeof payload.linkedHighlightId === 'string' ? payload.linkedHighlightId : undefined,
+        linkedArchiveId:
+          typeof payload.linkedArchiveId === 'string' ? payload.linkedArchiveId : undefined,
+        branches: Array.isArray(payload.branches)
+          ? (payload.branches as MindMapNode[])
+          : undefined,
+        replacementRoot:
+          payload.replacementRoot && typeof payload.replacementRoot === 'object'
+            ? (payload.replacementRoot as MindMapNode)
+            : undefined,
+      })
+      return res
     }
 
     case 'mindmaps.delete': {
@@ -1934,6 +2008,10 @@ export async function handleInternalPanelApi(
             ? (payload.archiveSortOrder as SortDirection)
             : undefined,
         highlightViewMode: payload.highlightViewMode === 'card' || payload.highlightViewMode === 'list' ? payload.highlightViewMode : undefined,
+        highlightCardLayout:
+          payload.highlightCardLayout === 'grid' || payload.highlightCardLayout === 'masonry'
+            ? (payload.highlightCardLayout as HighlightCardLayout)
+            : undefined,
         highlightSortBy:
           typeof payload.highlightSortBy === 'string'
             ? (payload.highlightSortBy as HighlightSortBy)
@@ -1944,6 +2022,12 @@ export async function handleInternalPanelApi(
             : undefined,
         showCardTimestamp:
           typeof payload.showCardTimestamp === 'boolean' ? payload.showCardTimestamp : undefined,
+        showCardTags:
+          typeof payload.showCardTags === 'boolean' ? payload.showCardTags : undefined,
+        readingStatusStyles:
+          payload.readingStatusStyles && typeof payload.readingStatusStyles === 'object'
+            ? (payload.readingStatusStyles as Partial<ReadingStatusStylesConfig>)
+            : undefined,
         homeWidgets: Array.isArray(payload.homeWidgets)
           ? (payload.homeWidgets as HomeWidgetLayoutItem[])
           : undefined,
@@ -1959,6 +2043,28 @@ export async function handleInternalPanelApi(
           payload.miniDockChatCorner === 'bottom-left' ||
           payload.miniDockChatCorner === 'top-left'
             ? (payload.miniDockChatCorner as MiniDockChatCorner)
+            : undefined,
+        persistentMiniDock:
+          typeof payload.persistentMiniDock === 'boolean' ? payload.persistentMiniDock : undefined,
+        readerAutoMindStyle:
+          payload.readerAutoMindStyle === 'highlight' ||
+          payload.readerAutoMindStyle === 'underline' ||
+          payload.readerAutoMindStyle === 'wavy'
+            ? (payload.readerAutoMindStyle as AnnotationStyle)
+            : undefined,
+        readerAutoMindColor:
+          typeof payload.readerAutoMindColor === 'string' && payload.readerAutoMindColor.trim()
+            ? (payload.readerAutoMindColor.trim() as HighlightColor)
+            : undefined,
+        readerAutoMindGroupMode:
+          payload.readerAutoMindGroupMode === 'selected-node' ||
+          payload.readerAutoMindGroupMode === 'toc-chapter' ||
+          payload.readerAutoMindGroupMode === 'root'
+            ? (payload.readerAutoMindGroupMode as ExcerptAutoMindGroupMode)
+            : undefined,
+        readerAutoMindWriteAction:
+          payload.readerAutoMindWriteAction === 'child' || payload.readerAutoMindWriteAction === 'merge'
+            ? (payload.readerAutoMindWriteAction as ExcerptAutoMindWriteAction)
             : undefined,
         pomodoroSoundEnabled:
           typeof payload.pomodoroSoundEnabled === 'boolean' ? payload.pomodoroSoundEnabled : undefined,

@@ -440,6 +440,35 @@ export function VisualReplyCard({
               />
             </button>
 
+            <button
+              type="button"
+              className="rs-btn rs-btn-ghost"
+              aria-label="定点加入导图或跨空间流转"
+              title="将可视化图表（含高清图表快照）定点挂入思维导图节点、文献批注或闪念待办"
+              onClick={() =>
+                uiStore.openTransferModal(
+                  {
+                    title: widget.title,
+                    content: widget.summary ? `${widget.title}\n${widget.summary}` : widget.title,
+                    sourceTitle: widget.sessionId ? `DSH 对话 #${widget.turn ?? 1}` : '可视画布',
+                    widgetCode: widget.widgetCode,
+                    widgetKind: widget.kind,
+                    tags: ['可视画布', ...(widget.tags ?? [])].slice(0, 6),
+                  },
+                  'mind',
+                )
+              }
+              style={{ padding: '3px 7px', fontSize: 11.5 }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="mind"
+                label="入导图"
+                size={12}
+              />
+            </button>
+
             {(surface === 'turn_tail' || surface === 'rs_panel' || surface === 'quick_hub') && (
               <button
                 type="button"
@@ -1181,17 +1210,133 @@ export function VisualChartSpaceView({
 
   const contentBody = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: standaloneSidebarTab ? 12 : 0 }}>
-      <div
-        className="rs-card"
-        style={{
-          padding: '10px 12px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 9,
-        }}
-      >
-        {/* Module H1: Three-Tier Lifecycle Tabs (`当前对话` | `全部历史` | `收藏图表库`) */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+      <div className="rs-page-header">
+        {/* Row 1 (Fixed Slot Formula): Search -> Kind Filter -> Import -> Batch/Clear -> Settings */}
+        <div className="rs-toolbar-row">
+          <input
+            type="search"
+            className="rs-input"
+            value={query}
+            placeholder={
+              subTab === 'session'
+                ? '搜索本对话图表标题或要点…'
+                : subTab === 'history'
+                  ? '搜索全部历史图表标题、要点或标签…'
+                  : '搜索收藏图表标题、要点或 #标签…'
+            }
+            aria-label="搜索可视画布"
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ flex: '1 1 190px', minWidth: 0, maxWidth: 320 }}
+          />
+          <select
+            className="rs-input"
+            aria-label="按图表类型筛选"
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value as VisualChartKind | 'all')}
+            style={{ width: 'auto', minWidth: 112 }}
+          >
+            <option value="all">全部类型</option>
+            {(Object.entries(KIND_LABELS) as Array<[VisualChartKind, string]>).map(([k, lbl]) => (
+              <option key={k} value={k}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className={importModalOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+            aria-label="导入外部图表"
+            title="选择本地 .svg / .html 文件或直接粘贴代码导入收藏图表库"
+            onClick={() => setImportModalOpen((v) => !v)}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="upload"
+              label="导入图表"
+              size={12}
+            />
+          </button>
+
+          {currentSelectableIds.length > 0 && (
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              aria-label="全选当前列表图表"
+              title="勾选当前筛选结果中的全部图表"
+              onClick={() => setSelectedIds(currentSelectableIds)}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="全选" size={11.5} />
+            </button>
+          )}
+
+          {subTab === 'history' && unstarredHistoryCount > 0 && (
+            confirmClearUnstarred ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-danger-solid"
+                  aria-label={`确认清理 ${unstarredHistoryCount} 张未收藏历史图表`}
+                  title="仅清理未收藏的历史记录，已标星收藏的图表完整保留"
+                  onClick={() => void handleClearUnstarredHistory()}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="check"
+                    label={`确认清理 (${unstarredHistoryCount})`}
+                    size={11.5}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="取消清理历史图表"
+                  title="取消"
+                  onClick={() => setConfirmClearUnstarred(false)}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="rs-btn rs-btn-danger-outline"
+                aria-label="清理未收藏历史"
+                title="清空全部未收藏的过渡历史图表（已收藏至收藏图表库的条目完整保留）"
+                onClick={() => setConfirmClearUnstarred(true)}
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="trash"
+                  label={`清理未收藏历史 (${unstarredHistoryCount})`}
+                  size={11.5}
+                />
+              </button>
+            )
+          )}
+
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="可视化回复设置"
+            title="前往设置面板调整可视化回复生成模式、自动保存历史与展示位置"
+            onClick={handleJumpToSettings}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="sliders"
+              label="回复设置"
+              size={12}
+            />
+          </button>
+        </div>
+
+        {/* Row 2 (Compact Left-Aligned): Three-Tier Lifecycle Tabs + Live Mode Status + Tag Pills */}
+        <div className="rs-toolbar-row">
           <div className="rs-segmented" role="tablist" aria-label="可视画布范围切换">
             <button
               type="button"
@@ -1249,188 +1394,61 @@ export function VisualChartSpaceView({
             </button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              height: 30,
+              boxSizing: 'border-box',
+              gap: 5,
+              padding: '0 9px',
+              borderRadius: 'var(--rs-radius-ctrl)',
+              fontSize: 11.5,
+              background: 'var(--rs-surface-subtle)',
+              border: '1px solid var(--rs-border)',
+            }}
+            title={modeTokenTooltip}
+          >
             <span
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '3px 8px',
-                borderRadius: 999,
-                fontSize: 11.5,
-                background: 'var(--rs-surface-subtle)',
-                border: '1px solid var(--rs-border)',
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: chatSettings.visualReplyMode === 'off' ? '#9ca3af' : '#10b981',
+                flexShrink: 0,
               }}
-              title={modeTokenTooltip}
-            >
-              <span
-                style={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: '50%',
-                  background: chatSettings.visualReplyMode === 'off' ? '#9ca3af' : '#10b981',
-                  flexShrink: 0,
-                }}
-              />
-              <span>{modeBadgeLabel}</span>
-            </span>
+            />
+            <span>{modeBadgeLabel}</span>
+          </span>
 
-            {/* Module H4: External SVG / HTML Chart Import Entry */}
-            <button
-              type="button"
-              className={importModalOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-              aria-label="导入外部图表"
-              title="选择本地 .svg / .html 文件或直接粘贴代码导入收藏图表库"
-              onClick={() => setImportModalOpen((v) => !v)}
-            >
-              <RsBtnLabel
-                mode={ui.buttonDisplayMode}
-                iconStyle={ui.iconStyle}
-                icon="upload"
-                label="导入图表"
-                size={12}
-              />
-            </button>
-
-            <button
-              type="button"
-              className="rs-btn rs-btn-secondary"
-              aria-label="可视化回复设置"
-              title="前往设置面板调整可视化回复生成模式、自动保存历史与展示位置"
-              onClick={handleJumpToSettings}
-            >
-              <RsBtnLabel
-                mode={ui.buttonDisplayMode}
-                iconStyle={ui.iconStyle}
-                icon="sliders"
-                label="回复设置"
-                size={12}
-              />
-            </button>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <input
-            type="search"
-            className="rs-input"
-            value={query}
-            placeholder={
-              subTab === 'session'
-                ? '搜索本对话图表标题或要点'
-                : subTab === 'history'
-                  ? '搜索全部历史图表标题、要点或标签'
-                  : '搜索收藏图表标题、要点或 #标签'
-            }
-            aria-label="搜索可视画布"
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ flex: '1 1 180px', minWidth: 0 }}
-          />
-          <select
-            className="rs-input"
-            aria-label="按图表类型筛选"
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value as VisualChartKind | 'all')}
-            style={{ width: 'auto', minWidth: 112 }}
-          >
-            <option value="all">全部类型</option>
-            {(Object.entries(KIND_LABELS) as Array<[VisualChartKind, string]>).map(([k, lbl]) => (
-              <option key={k} value={k}>
-                {lbl}
-              </option>
-            ))}
-          </select>
-
-          {currentSelectableIds.length > 0 && (
-            <button
-              type="button"
-              className="rs-btn rs-btn-pill"
-              aria-label="全选当前列表图表"
-              title="勾选当前筛选结果中的全部图表"
-              onClick={() => setSelectedIds(currentSelectableIds)}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="全选" size={11.5} />
-            </button>
-          )}
-
-          {subTab === 'history' && unstarredHistoryCount > 0 && (
-            confirmClearUnstarred ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-danger-solid"
-                  aria-label={`确认清理 ${unstarredHistoryCount} 张未收藏历史图表`}
-                  title="仅清理未收藏的历史记录，已标星收藏的图表完整保留"
-                  onClick={() => void handleClearUnstarredHistory()}
-                  style={{ fontSize: 11.5, padding: '4px 9px' }}
-                >
-                  <RsBtnLabel
-                    mode={ui.buttonDisplayMode}
-                    iconStyle={ui.iconStyle}
-                    icon="check"
-                    label={`确认清理 (${unstarredHistoryCount})`}
-                    size={11.5}
-                  />
-                </button>
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-ghost"
-                  aria-label="取消清理历史图表"
-                  title="取消"
-                  onClick={() => setConfirmClearUnstarred(false)}
-                  style={{ fontSize: 11.5, padding: '4px 8px' }}
-                >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
-                </button>
-              </span>
-            ) : (
+          {subTab === 'saved' && allStarredTags.length > 0 && (
+            <>
               <button
                 type="button"
-                className="rs-btn rs-btn-danger-outline"
-                aria-label="清理未收藏历史"
-                title="清空全部未收藏的过渡历史图表（已收藏至收藏图表库的条目完整保留）"
-                onClick={() => setConfirmClearUnstarred(true)}
-                style={{ fontSize: 11.5, padding: '4px 9px' }}
+                className="rs-btn rs-btn-pill"
+                data-active={tagFilter === '' ? 'true' : 'false'}
+                aria-label="全部标签"
+                title="显示全部标签"
+                onClick={() => setTagFilter('')}
               >
-                <RsBtnLabel
-                  mode={ui.buttonDisplayMode}
-                  iconStyle={ui.iconStyle}
-                  icon="trash"
-                  label={`清理未收藏历史 (${unstarredHistoryCount})`}
-                  size={11.5}
-                />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="全部标签" size={11.5} />
               </button>
-            )
+              {allStarredTags.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={tagFilter === t ? 'true' : 'false'}
+                  aria-label={`筛选标签 ${t}`}
+                  title={`按标签 #${t} 筛选`}
+                  onClick={() => setTagFilter(tagFilter === t ? '' : t)}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${t}`} size={11.5} />
+                </button>
+              ))}
+            </>
           )}
         </div>
-
-        {subTab === 'saved' && allStarredTags.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
-            <button
-              type="button"
-              className={`rs-btn ${tagFilter === '' ? 'rs-btn-primary' : 'rs-btn-ghost'}`}
-              aria-label="全部标签"
-              title="显示全部标签"
-              onClick={() => setTagFilter('')}
-              style={{ padding: '2px 8px', fontSize: 11.5 }}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="全部" size={11} />
-            </button>
-            {allStarredTags.map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`rs-btn ${tagFilter === t ? 'rs-btn-primary' : 'rs-btn-ghost'}`}
-                aria-label={`筛选标签 ${t}`}
-                title={`按标签 #${t} 筛选`}
-                onClick={() => setTagFilter(tagFilter === t ? '' : t)}
-                style={{ padding: '2px 8px', fontSize: 11.5 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${t}`} size={11} />
-              </button>
-            ))}
-          </div>
-        )}
 
         {selectedIds.length > 0 && (
           <div

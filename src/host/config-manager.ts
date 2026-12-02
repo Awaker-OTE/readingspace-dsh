@@ -6,7 +6,9 @@ import { join, resolve } from 'node:path'
 import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
+  normalizeReadingStatusStyles,
   type AiPromptsConfig,
+  type AnnotationStyle,
   type ArchiveCardStyle,
   type ArchiveSortBy,
   type ArchiveViewMode,
@@ -14,7 +16,11 @@ import {
   type ButtonDisplayMode,
   type ColorLabelsConfig,
   type DshModelRoute,
+  type ExcerptAutoMindGroupMode,
+  type ExcerptAutoMindWriteAction,
   type HeatmapPaletteId,
+  type HighlightCardLayout,
+  type HighlightColor,
   type HighlightPaletteItem,
   type HighlightSortBy,
   type HomeWidgetId,
@@ -26,6 +32,7 @@ import {
   type MiniDockChatCorner,
   type QuickQueryTemplate,
   type ReadingSpacePluginConfig,
+  type ReadingStatusStylesConfig,
   type RsColorMode,
   type RsSkinId,
   type RsThemeId,
@@ -220,6 +227,32 @@ export function normalizeMiniDockChatCorner(raw: unknown): MiniDockChatCorner {
   return raw === 'top-right' || raw === 'bottom-left' || raw === 'top-left' || raw === 'bottom-right'
     ? raw
     : 'bottom-right'
+}
+
+export function normalizeAutoMindStyle(raw: unknown): AnnotationStyle {
+  return raw === 'underline' || raw === 'wavy' || raw === 'highlight' ? raw : 'highlight'
+}
+
+export function normalizeAutoMindColor(raw: unknown): HighlightColor {
+  if (
+    raw === 'yellow' ||
+    raw === 'green' ||
+    raw === 'blue' ||
+    raw === 'purple' ||
+    raw === 'red' ||
+    (typeof raw === 'string' && /^c-#[0-9a-fA-F]{6}$/.test(raw))
+  ) {
+    return raw as HighlightColor
+  }
+  return 'yellow'
+}
+
+export function normalizeAutoMindGroupMode(raw: unknown): ExcerptAutoMindGroupMode {
+  return raw === 'toc-chapter' || raw === 'root' || raw === 'selected-node' ? raw : 'selected-node'
+}
+
+export function normalizeAutoMindWriteAction(raw: unknown): ExcerptAutoMindWriteAction {
+  return raw === 'merge' || raw === 'child' ? raw : 'child'
 }
 
 /**
@@ -505,6 +538,7 @@ export class ReadingSpaceConfigManager {
           ? overrides.archiveSortOrder
           : 'desc',
       highlightViewMode: overrides?.highlightViewMode === 'list' ? 'list' : 'card',
+      highlightCardLayout: overrides?.highlightCardLayout === 'masonry' ? 'masonry' : 'grid',
       highlightSortBy:
         overrides?.highlightSortBy && VALID_HIGHLIGHT_SORT_BY.has(overrides.highlightSortBy)
           ? overrides.highlightSortBy
@@ -514,9 +548,16 @@ export class ReadingSpaceConfigManager {
           ? overrides.highlightSortOrder
           : 'desc',
       showCardTimestamp: Boolean(overrides?.showCardTimestamp),
+      showCardTags: Boolean(overrides?.showCardTags),
+      readingStatusStyles: normalizeReadingStatusStyles(overrides?.readingStatusStyles),
       homeWidgets: normalizeHomeWidgets(overrides?.homeWidgets),
       synapseConvertBehavior: normalizeSynapseConvertBehavior(overrides?.synapseConvertBehavior),
       miniDockChatCorner: normalizeMiniDockChatCorner(overrides?.miniDockChatCorner),
+      persistentMiniDock: overrides?.persistentMiniDock !== false,
+      readerAutoMindStyle: normalizeAutoMindStyle(overrides?.readerAutoMindStyle),
+      readerAutoMindColor: normalizeAutoMindColor(overrides?.readerAutoMindColor),
+      readerAutoMindGroupMode: normalizeAutoMindGroupMode(overrides?.readerAutoMindGroupMode),
+      readerAutoMindWriteAction: normalizeAutoMindWriteAction(overrides?.readerAutoMindWriteAction),
       pomodoroSoundEnabled: overrides?.pomodoroSoundEnabled !== false,
       colorLabels: normalizeColorLabels(overrides?.colorLabels),
       highlightPalette: normalizeHighlightPalette(
@@ -597,6 +638,8 @@ export class ReadingSpaceConfigManager {
         this.config.archiveSortOrder && VALID_SORT_DIRECTIONS.has(this.config.archiveSortOrder)
           ? this.config.archiveSortOrder
           : 'desc',
+      highlightViewMode: this.config.highlightViewMode === 'list' ? 'list' : 'card',
+      highlightCardLayout: this.config.highlightCardLayout === 'masonry' ? 'masonry' : 'grid',
       highlightSortBy:
         this.config.highlightSortBy && VALID_HIGHLIGHT_SORT_BY.has(this.config.highlightSortBy)
           ? this.config.highlightSortBy
@@ -606,9 +649,16 @@ export class ReadingSpaceConfigManager {
           ? this.config.highlightSortOrder
           : 'desc',
       showCardTimestamp: Boolean(this.config.showCardTimestamp),
+      showCardTags: Boolean(this.config.showCardTags),
+      readingStatusStyles: normalizeReadingStatusStyles(this.config.readingStatusStyles),
       homeWidgets: normalizeHomeWidgets(this.config.homeWidgets),
       synapseConvertBehavior: normalizeSynapseConvertBehavior(this.config.synapseConvertBehavior),
       miniDockChatCorner: normalizeMiniDockChatCorner(this.config.miniDockChatCorner),
+      persistentMiniDock: this.config.persistentMiniDock !== false,
+      readerAutoMindStyle: normalizeAutoMindStyle(this.config.readerAutoMindStyle),
+      readerAutoMindColor: normalizeAutoMindColor(this.config.readerAutoMindColor),
+      readerAutoMindGroupMode: normalizeAutoMindGroupMode(this.config.readerAutoMindGroupMode),
+      readerAutoMindWriteAction: normalizeAutoMindWriteAction(this.config.readerAutoMindWriteAction),
       pomodoroSoundEnabled: this.config.pomodoroSoundEnabled !== false,
       colorLabels: { ...this.config.colorLabels },
       highlightPalette: (
@@ -754,11 +804,19 @@ export class ReadingSpaceConfigManager {
     archiveSortOrder?: SortDirection
     highlightSortBy?: HighlightSortBy
     highlightViewMode?: ArchiveViewMode
+    highlightCardLayout?: HighlightCardLayout
     highlightSortOrder?: SortDirection
     showCardTimestamp?: boolean
+    showCardTags?: boolean
+    readingStatusStyles?: Partial<ReadingStatusStylesConfig>
     homeWidgets?: HomeWidgetLayoutItem[]
     synapseConvertBehavior?: SynapseConvertBehavior
     miniDockChatCorner?: MiniDockChatCorner
+    persistentMiniDock?: boolean
+    readerAutoMindStyle?: AnnotationStyle
+    readerAutoMindColor?: HighlightColor
+    readerAutoMindGroupMode?: ExcerptAutoMindGroupMode
+    readerAutoMindWriteAction?: ExcerptAutoMindWriteAction
     pomodoroSoundEnabled?: boolean
     colorLabels?: Partial<ColorLabelsConfig>
     highlightPalette?: HighlightPaletteItem[]
@@ -863,11 +921,23 @@ export class ReadingSpaceConfigManager {
     if (patch.highlightViewMode === 'card' || patch.highlightViewMode === 'list') {
       this.config.highlightViewMode = patch.highlightViewMode
     }
+    if (patch.highlightCardLayout === 'grid' || patch.highlightCardLayout === 'masonry') {
+      this.config.highlightCardLayout = patch.highlightCardLayout
+    }
     if (patch.highlightSortOrder !== undefined && VALID_SORT_DIRECTIONS.has(patch.highlightSortOrder)) {
       this.config.highlightSortOrder = patch.highlightSortOrder
     }
     if (typeof patch.showCardTimestamp === 'boolean') {
       this.config.showCardTimestamp = patch.showCardTimestamp
+    }
+    if (typeof patch.showCardTags === 'boolean') {
+      this.config.showCardTags = patch.showCardTags
+    }
+    if (patch.readingStatusStyles !== undefined) {
+      this.config.readingStatusStyles = normalizeReadingStatusStyles({
+        ...normalizeReadingStatusStyles(this.config.readingStatusStyles),
+        ...patch.readingStatusStyles,
+      })
     }
     if (patch.homeWidgets !== undefined) {
       this.config.homeWidgets = normalizeHomeWidgets(patch.homeWidgets)
@@ -877,6 +947,21 @@ export class ReadingSpaceConfigManager {
     }
     if (patch.miniDockChatCorner !== undefined) {
       this.config.miniDockChatCorner = normalizeMiniDockChatCorner(patch.miniDockChatCorner)
+    }
+    if (typeof patch.persistentMiniDock === 'boolean') {
+      this.config.persistentMiniDock = patch.persistentMiniDock
+    }
+    if (patch.readerAutoMindStyle !== undefined) {
+      this.config.readerAutoMindStyle = normalizeAutoMindStyle(patch.readerAutoMindStyle)
+    }
+    if (patch.readerAutoMindColor !== undefined) {
+      this.config.readerAutoMindColor = normalizeAutoMindColor(patch.readerAutoMindColor)
+    }
+    if (patch.readerAutoMindGroupMode !== undefined) {
+      this.config.readerAutoMindGroupMode = normalizeAutoMindGroupMode(patch.readerAutoMindGroupMode)
+    }
+    if (patch.readerAutoMindWriteAction !== undefined) {
+      this.config.readerAutoMindWriteAction = normalizeAutoMindWriteAction(patch.readerAutoMindWriteAction)
     }
     if (typeof patch.pomodoroSoundEnabled === 'boolean') {
       this.config.pomodoroSoundEnabled = patch.pomodoroSoundEnabled

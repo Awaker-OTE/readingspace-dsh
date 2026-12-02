@@ -8,6 +8,9 @@ import type {
   ArchiveSortBy,
   ArchiveViewMode,
   EpubBookSummary,
+  ExcerptAutoMindGroupMode,
+  ExcerptAutoMindWriteAction,
+  HighlightAnchorMeta,
   HighlightColor,
   LookupMarkRecord,
   MindMapDoc,
@@ -46,18 +49,29 @@ import { BookCoverThumb } from '../theme.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.tsx'
 import type { SpaceCommonProps } from './HomeAndDataViews.tsx'
-import { TagDisclosure, TagFilterSection } from './TagSections.tsx'
+import { TagFilterSection } from './TagSections.tsx'
 import {
+  ArchivePickerPopover,
+  classifyArchiveSource,
+  classifyClipTag,
+} from './ArchivePickerPopover.tsx'
+import {
+  extractClipboardImageFiles,
   HighlightImageLightbox,
   isWeReadDoodleHighlight,
+  MediaAttachmentStrip,
+  MediaUploadButton,
   resolveHighlightImageSrc,
+  uploadClientImageFile,
   type HighlightImagePreviewData,
 } from './HighlightImageLightbox.tsx'
 import {
   annotationQuoteStyle,
+  closeContainingDetails,
   DEFAULT_HIGHLIGHT_PALETTE,
   primaryModifierLabel,
   resolveColorToken,
+  resolveReadingStatusVisual,
   resolveStyleLabel,
   resolveSwatchDisplayColor,
   useWeReadRetryTime,
@@ -74,19 +88,8 @@ function formatItemBadge(itemType: ArchiveItemType, sourceUrl?: string): string 
 
 const CLIP_TAGS = ['DSH对话', '网页精读', '微信公众号', '小红书'] as const
 
-function getArchiveSource(archive: ArchiveItem): 'weread' | 'local' | 'clip' {
-  if (archive.sourceUrl?.startsWith('weread://') || archive.tags.includes('微信读书')) return 'weread'
-  if (archive.itemType === 'article' || archive.sourceUrl?.startsWith('dsh://session/') ||
-    archive.tags.some((tag) => tag.startsWith('DSH') && tag !== 'DSH')) return 'clip'
-  return 'local'
-}
-
-function getClipTag(archive: ArchiveItem): typeof CLIP_TAGS[number] {
-  if (archive.sourceUrl?.startsWith('dsh://session/') || archive.tags.some((tag) => tag.startsWith('DSH'))) return 'DSH对话'
-  if (archive.tags.includes('微信公众号') || /^https?:\/\/mp\.weixin\.qq\.com\//.test(archive.sourceUrl ?? '')) return '微信公众号'
-  if (archive.tags.includes('小红书') || /^https?:\/\/([^/]+\.)?(xiaohongshu\.com|xhslink\.com)\//.test(archive.sourceUrl ?? '')) return '小红书'
-  return '网页精读'
-}
+const getArchiveSource = classifyArchiveSource
+const getClipTag = classifyClipTag
 
 /**
  * WeRead QR Scan Login & Online Bookshelf Incremental Sync Panel (#9):
@@ -1727,7 +1730,8 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
   }
 
   return (
-    <div className="rs-archive-space" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div className="rs-archive-space" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="rs-page-header">
       {activeSource !== 'mind' && (
         <div className="rs-archive-controls" aria-label="藏书文献主工具栏">
           <input
@@ -1736,8 +1740,8 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
               aria-label="搜索藏书文献"
               value={query}
               onChange={(e) => changeShelfFilter(() => setQuery(e.target.value))}
-              placeholder="筛选书名、作者或标签..."
-              style={{ width: 185 }}
+              placeholder="筛选书名、作者或标签…"
+              style={{ width: 196 }}
             />
         <div style={{ display: 'flex', gap: 7, alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
@@ -1746,7 +1750,6 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                 aria-label="藏书文献排序方式"
                 value={ui.archiveSortBy}
                 onChange={(e) => uiStore.setArchiveSortPrefs(e.target.value as ArchiveSortBy, ui.archiveSortOrder)}
-                style={{ fontSize: 12, padding: '5px 8px' }}
               >
                 <option value="lastRead">排序：最近阅读（保鲜度）</option>
                 <option value="createdAt">排序：新入库时间</option>
@@ -1884,10 +1887,10 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
               {(
                 [
                   ['all', 'archive', '全部'],
-                  ['reading', 'reader', '在读'],
-                  ['unread', 'clock', '待读'],
-                  ['finished', 'check', '已读'],
-                ] as const
+                  ['reading', resolveReadingStatusVisual('reading', ui.readingStatusStyles).icon, '在读'],
+                  ['unread', resolveReadingStatusVisual('unread', ui.readingStatusStyles).icon, '待读'],
+                  ['finished', resolveReadingStatusVisual('finished', ui.readingStatusStyles).icon, '已读'],
+                ] as Array<[ReadingStatus | 'all', RsIconName, string]>
               ).map(([st, ic, label]) => (
                 <button
                   key={st}
@@ -2045,6 +2048,7 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
           </>
           )
         })()}
+      </div>
       </div>
       {activeSource === 'mind' ? (
         <MindMapGalleryGrid
@@ -2578,26 +2582,34 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                 </button>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {(
-                  [
-                    ['unread', 'clock', '待读'],
-                    ['reading', 'reader', '在读'],
-                    ['finished', 'check', '已读完'],
-                  ] as Array<[ReadingStatus, RsIconName, string]>
-                ).map(([stKey, ic, lb]) => (
-                  <button
-                    key={stKey}
-                    type="button"
-                    className="rs-btn rs-btn-pill"
-                    data-active={curStatus === stKey ? 'true' : 'false'}
-                    disabled={!canDeleteInDsh || busy}
-                    aria-label={`设为${lb}`}
-                    title={`将本地阅读状态设为「${lb}」`}
-                    onClick={() => void handleQuickChangeArchiveStatus(arc, stKey)}
-                  >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
-                  </button>
-                ))}
+                {(['unread', 'reading', 'finished'] as const).map((stKey) => {
+                  const vis = resolveReadingStatusVisual(stKey, ui.readingStatusStyles)
+                  const active = curStatus === stKey
+                  return (
+                    <button
+                      key={stKey}
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      data-active={active ? 'true' : 'false'}
+                      disabled={!canDeleteInDsh || busy}
+                      aria-label={`设为${vis.fullLabel}`}
+                      title={`将本地阅读状态设为「${vis.fullLabel}」`}
+                      onClick={() => void handleQuickChangeArchiveStatus(arc, stKey)}
+                      style={
+                        active
+                          ? {
+                              background: vis.softBg,
+                              borderColor: vis.borderColor,
+                              color: vis.color,
+                              fontWeight: 600,
+                            }
+                          : undefined
+                      }
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={vis.icon} label={vis.fullLabel} size={11.5} />
+                    </button>
+                  )
+                })}
               </div>
               {arc.wereadMeta && (
                 <div
@@ -2723,35 +2735,45 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
 
         const renderStatusPillButton = (arc: ArchiveItem) => {
           const status = getEffectiveArchiveStatus(arc)
+          const vis = resolveReadingStatusVisual(status, ui.readingStatusStyles)
           const hasLocalDiff = Boolean(
             arc.localStatusOverride && arc.wereadMeta?.readingStatus && arc.wereadMeta.readingStatus !== status,
           )
-          const statusIcon: RsIconName = status === 'finished' ? 'check' : status === 'reading' ? 'reader' : 'clock'
           return (
             <button
               type="button"
               className="rs-btn rs-btn-pill"
               data-active={statusPopoverId === arc.id ? 'true' : 'false'}
-              aria-label={`阅读状态：${formatStatusLabel(status)}（点击切换）`}
+              aria-label={`阅读状态：${vis.label}（点击切换）`}
               title={
                 hasLocalDiff
-                  ? `本地状态「${formatStatusLabel(status)}」（微信读书远端为「${formatStatusLabel(arc.wereadMeta!.readingStatus!)}」，点击查看或恢复）`
-                  : `当前「${formatStatusLabel(status)}」，点击快捷切换阅读状态`
+                  ? `本地状态「${vis.fullLabel}」（微信读书远端为「${formatStatusLabel(arc.wereadMeta!.readingStatus!)}」，点击查看或恢复）`
+                  : `当前「${vis.fullLabel}」，点击快捷切换阅读状态`
               }
               onClick={(e) => {
                 e.stopPropagation()
                 setStatusPopoverId((prev) => (prev === arc.id ? null : arc.id))
                 setInfoPopoverId(null)
               }}
-              style={{ padding: '1px 7px', fontSize: 10.5 }}
+              style={{
+                padding: '1px 8px',
+                height: 22,
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                background: vis.softBg,
+                borderColor: vis.borderColor,
+                color: vis.color,
+                flexShrink: 0,
+              }}
             >
               {hasLocalDiff && (
                 <span
                   style={{
-                    width: 6,
-                    height: 6,
+                    width: 5,
+                    height: 5,
                     borderRadius: '50%',
-                    background: 'var(--rs-accent)',
+                    background: vis.color,
                     flexShrink: 0,
                   }}
                 />
@@ -2759,8 +2781,8 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
-                icon={statusIcon}
-                label={formatStatusLabel(status)}
+                icon={vis.icon}
+                label={vis.label}
                 size={10.5}
               />
             </button>
@@ -3066,7 +3088,7 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                   }}
                 >
                   {isClassicCard ? (
-                    /* Classic Progress-Pillar Card (Homage to Obsidian ReadingSpace Vertical Thermometer) */
+                    /* Classic Progress-Pillar Card (Top-Right Colored Status, Clean Body) */
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                         <div style={{ minWidth: 0, flex: 1 }}>
@@ -3091,7 +3113,6 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                             >
                               {isWeReadArticle ? '微信读书 · 公众号' : formatItemBadge(arc.itemType, arc.sourceUrl)}
                             </span>
-                            {renderStatusPillButton(arc)}
                           </div>
                           <div
                             className="rs-display rs-archive-card-caption"
@@ -3107,21 +3128,7 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                             </div>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-ghost"
-                          data-active={infoPopoverId === arc.id ? 'true' : 'false'}
-                          aria-label={`查看《${arc.title}》详情`}
-                          title="查看文献元数据与远端双轨状态"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
-                            setStatusPopoverId(null)
-                          }}
-                          style={{ padding: '2px 6px', fontSize: 11, flexShrink: 0 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11} />
-                        </button>
+                        {renderStatusPillButton(arc)}
                       </div>
 
                       <div
@@ -3185,7 +3192,7 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                       </div>
                     </div>
                   ) : (
-                    /* Modern Gallery Card (`gallery`, clean deduplicated micro-stats) */
+                    /* Modern Gallery Card (`gallery`, Top-Right Colored Status, Bottom-Right Info + More) */
                     <div style={{ display: 'flex', gap: 13 }}>
                       <BookCoverThumb
                         title={arc.title}
@@ -3218,23 +3225,8 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                             >
                               {isWeReadArticle ? '微信读书 · 公众号' : formatItemBadge(arc.itemType, arc.sourceUrl)}
                             </span>
-                            {renderStatusPillButton(arc)}
                           </div>
-                          <button
-                            type="button"
-                            className="rs-btn rs-btn-ghost"
-                            data-active={infoPopoverId === arc.id ? 'true' : 'false'}
-                            aria-label={`查看《${arc.title}》详情`}
-                            title="查看文献元数据与远端双轨状态"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
-                              setStatusPopoverId(null)
-                            }}
-                            style={{ padding: '2px 5px', fontSize: 11, flexShrink: 0 }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11} />
-                          </button>
+                          {renderStatusPillButton(arc)}
                         </div>
 
                         <div
@@ -3291,7 +3283,7 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
 
                   <div onClick={(e) => (batchMode ? e.stopPropagation() : undefined)}>
                     {!isClassicCard && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                         <div
                           style={{
                             flex: 1,
@@ -3312,141 +3304,325 @@ export function ArchiveSpaceView({ overview, uiStore, onReloadOverview }: SpaceC
                         </span>
                       </div>
                     )}
-                    <div role="group" aria-label="文献操作" className="rs-archive-actions rs-controls-compact">
+
+                    {/* Optional Tag Editor Panel (opened from `更多 -> 标签`) or Corner Tag Chips */}
+                    {tagEditor === arc.id ? (
+                      <div
+                        onClick={(event) => event.stopPropagation()}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                          padding: '7px 9px',
+                          marginBottom: 8,
+                          borderRadius: 'var(--rs-radius-ctrl)',
+                          background: 'var(--rs-surface-subtle)',
+                          border: '1px solid var(--rs-border)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
+                            文献标签 ({cardTags.length})
+                          </span>
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="收起文献标签编辑"
+                            title="关闭"
+                            onClick={() => setTagEditor(null)}
+                            style={{ padding: '2px 4px' }}
+                          >
+                            <RsIcon name="close" mode={ui.iconStyle} size={11} />
+                          </button>
+                        </div>
+                        {cardTags.length > 0 && (
+                          <div className="rs-tag-list">
+                            {cardTags.map((tag) => (
+                              <span key={tag} className="rs-tag-chip">
+                                <button
+                                  type="button"
+                                  className="rs-btn rs-btn-pill"
+                                  title={`筛选 #${tag}`}
+                                  aria-label={`筛选 #${tag}`}
+                                  onClick={() =>
+                                    changeShelfFilter(() => {
+                                      if (activeSource === 'clip' && CLIP_TAGS.some((name) => name === tag)) {
+                                        setSourceDetail(sourceDetail === tag ? 'all' : tag)
+                                        setTagFilter('')
+                                      } else {
+                                        setTagFilter(activeTag === tag ? '' : tag)
+                                      }
+                                    })
+                                  }
+                                  style={{ paddingInline: 6 }}
+                                >
+                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} size={10.5} />
+                                </button>
+                                {canDeleteInDsh && (
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-ghost"
+                                    disabled={busy}
+                                    aria-label={`移除标签 #${tag}`}
+                                    title={`移除标签 #${tag}`}
+                                    onClick={() => void updateTags([arc.id], { remove: [tag] })}
+                                    style={{ paddingInline: 4 }}
+                                  >
+                                    <RsIcon name="close" mode={ui.iconStyle} size={11} />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {canDeleteInDsh && renderTagEditor([arc.id])}
+                      </div>
+                    ) : ui.showCardTags && cardTags.length > 0 ? (
+                      <div className="rs-tag-list" onClick={(event) => event.stopPropagation()} style={{ marginBottom: 6 }}>
+                        {cardTags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            className="rs-btn rs-btn-pill"
+                            title={`筛选 #${tag}`}
+                            aria-label={`筛选 #${tag}`}
+                            onClick={() =>
+                              changeShelfFilter(() => {
+                                if (activeSource === 'clip' && CLIP_TAGS.some((name) => name === tag)) {
+                                  setSourceDetail(sourceDetail === tag ? 'all' : tag)
+                                  setTagFilter('')
+                                } else {
+                                  setTagFilter(activeTag === tag ? '' : tag)
+                                }
+                              })
+                            }
+                            style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} size={10} />
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {/* Unified Card Footer: Left `沉浸阅读` + `本书卡片`, Bottom-Right `详情` + `更多` */}
+                    <div role="group" aria-label="文献操作" className="rs-card-footer">
                       <button
                         type="button"
-                        className="rs-btn rs-btn-primary"
+                        className="rs-btn rs-btn-ghost"
                         aria-label={`沉浸阅读 ${arc.title}`}
                         title={`打开《${arc.title}》沉浸阅读`}
                         onClick={() => uiStore.navigateToReader(arc.id)}
+                        style={{ color: 'var(--rs-ink-1)', fontWeight: 600 }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="沉浸阅读" size={12.5} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="沉浸阅读" size={11.5} />
                       </button>
                       <button
                         type="button"
-                        className="rs-btn rs-btn-pill"
+                        className="rs-btn rs-btn-ghost"
                         aria-label={`查看 ${arc.title} 的卡片`}
                         title="按原书章节位置查看本书摘录卡片"
                         onClick={() => uiStore.navigateToBookHighlights(arc.id)}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="highlights" label="本书卡片" size={12} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="highlights" label="本书卡片" size={11.5} />
                       </button>
-                      {linkedMindMap && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          aria-label={`打开《${arc.title}》思维导图`}
-                          title={`打开关联导图《${linkedMindMap.title}》`}
-                          onClick={() => uiStore.navigateToMindMap(linkedMindMap.id)}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="本书导图" size={12} />
-                        </button>
-                      )}
-                      {dshMatch && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          aria-label="跳转原对话"
-                          title="跳回来源 DeepSeek 会话"
-                          onClick={() =>
-                            uiStore.jumpToDshSession(
-                              dshMatch[1],
-                              dshMatch[2] ? Number(dshMatch[2]) : undefined,
-                            )
-                          }
-                        >
-                          <RsBtnLabel
-                            mode={ui.buttonDisplayMode}
-                            iconStyle={ui.iconStyle}
-                            icon="arrowUpRight"
-                            label="原对话"
-                            size={11}
-                            iconPosition="right"
-                          />
-                        </button>
-                      )}
 
-                      {canDeleteInDsh &&
-                        (confirmDeleteId === arc.id ? (
-                          <div style={{ display: 'inline-flex', gap: 4, marginLeft: 'auto' }}>
-                            <button
-                              type="button"
-                              className="rs-btn rs-btn-danger-solid"
-                              disabled={busy}
-                              aria-label="确认移除文献"
-                              title="确认从独立库移除"
-                              onClick={() => void handleDeleteArchive(arc.id)}
-                              style={{ padding: '4px 8px', fontSize: 11 }}
-                            >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认移除" size={11} />
-                            </button>
-                            <button
-                              type="button"
-                              className="rs-btn rs-btn-pill"
-                              disabled={busy}
-                              aria-label="取消移除"
-                              title="取消"
-                              onClick={() => setConfirmDeleteId(null)}
-                              style={{ padding: '4px 7px', fontSize: 11 }}
-                            >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="rs-btn rs-btn-ghost"
-                            aria-label="移除此文献"
-                            title="从独立藏书文献移除"
-                            onClick={() => setConfirmDeleteId(arc.id)}
-                            style={{ color: 'var(--rs-ink-3)' }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除" size={12} />
-                          </button>
-                        ))}
-                    </div>
-                    <div className="rs-archive-card-tags" onClick={(event) => event.stopPropagation()}>
-                      <TagDisclosure ui={ui} count={cardTags.length} editing={tagEditor === arc.id}
-                        actions={!batchMode && canDeleteInDsh && <button type="button" className="rs-btn rs-btn-ghost"
-                          aria-label={`编辑 ${arc.title} 的标签`} title="新增或移除文献标签"
-                          aria-expanded={tagEditor === arc.id} onClick={() => {
-                            setTagDraft('')
-                            setTagEditor(tagEditor === arc.id ? null : arc.id)
-                          }} style={{ paddingInline: 6 }}>
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="编辑标签" />
-                        </button>}>
-                        <div className="rs-tag-list">
-                          {cardTags.map((tag) => (
-                            <span key={tag} className="rs-tag-chip">
-                              <button type="button" className="rs-btn rs-btn-pill" title={`筛选 #${tag}`}
-                                aria-label={`筛选 #${tag}`}
-                                onClick={() => changeShelfFilter(() => {
-                                  if (activeSource === 'clip' && CLIP_TAGS.some((name) => name === tag)) {
-                                    setSourceDetail(sourceDetail === tag ? 'all' : tag)
-                                    setTagFilter('')
-                                  } else {
-                                    setTagFilter(activeTag === tag ? '' : tag)
-                                  }
-                                })} style={{ paddingInline: 6 }}>
-                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} />
+                      <div className="rs-card-footer-right">
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-ghost"
+                          data-active={infoPopoverId === arc.id ? 'true' : 'false'}
+                          aria-label={`查看《${arc.title}》详情`}
+                          title="查看文献元数据与远端双轨状态"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setInfoPopoverId((prev) => (prev === arc.id ? null : arc.id))
+                            setStatusPopoverId(null)
+                          }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="info" label="详情" size={11.5} />
+                        </button>
+
+                        <details
+                          className="rs-highlight-more"
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape' && event.currentTarget.open) {
+                              event.currentTarget.open = false
+                              event.currentTarget.querySelector('summary')?.focus()
+                            }
+                          }}
+                        >
+                          <summary className="rs-btn rs-btn-ghost" aria-label="更多文献操作" title="更多文献操作">
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" size={11.5} />
+                          </summary>
+                          <div className="rs-highlight-more-items" onClick={(e) => e.stopPropagation()}>
+                            {linkedMindMap && (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label={`打开《${arc.title}》思维导图`}
+                                title={`打开关联导图《${linkedMindMap.title}》`}
+                                onClick={(e) => {
+                                  closeContainingDetails(e.currentTarget)
+                                  uiStore.navigateToMindMap(linkedMindMap.id)
+                                }}
+                              >
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="本书导图" size={11.5} />
                               </button>
-                              {tagEditor === arc.id && <button type="button" className="rs-btn rs-btn-ghost" disabled={busy}
-                                aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
-                                onClick={() => void updateTags([arc.id], { remove: [tag] })} style={{ paddingInline: 4 }}>
-                                <RsIcon name="close" mode={ui.iconStyle} size={11} />
-                              </button>}
-                            </span>
-                          ))}
-                        </div>
-                      </TagDisclosure>
-                      {tagEditor === arc.id && renderTagEditor([arc.id])}
+                            )}
+
+                            {dshMatch && (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label="跳转原对话"
+                                title="跳回来源 DeepSeek 会话"
+                                onClick={(e) => {
+                                  closeContainingDetails(e.currentTarget)
+                                  uiStore.jumpToDshSession(
+                                    dshMatch[1],
+                                    dshMatch[2] ? Number(dshMatch[2]) : undefined,
+                                  )
+                                }}
+                              >
+                                <RsBtnLabel
+                                  mode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  icon="arrowUpRight"
+                                  label="原对话"
+                                  size={11.5}
+                                />
+                              </button>
+                            )}
+
+                            {weRead?.readerUrl && !batchMode && (
+                              <a
+                                className="rs-btn rs-btn-ghost"
+                                href={weRead.readerUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="打开微信读书网页版原文"
+                                aria-label="打开微信读书原文"
+                                onClick={(e) => closeContainingDetails(e.currentTarget)}
+                              >
+                                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="微信读书原文" size={11.5} />
+                              </a>
+                            )}
+
+                            {!batchMode && (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label={`将《${arc.title}》流转至思维导图或其他空间`}
+                                title="将文献挂入指定思维导图节点，或转为阅读待办 / 速记板"
+                                onClick={(e) => {
+                                  closeContainingDetails(e.currentTarget)
+                                  uiStore.openTransferModal(
+                                    {
+                                      title: `《${arc.title}》`,
+                                      content: arc.summary
+                                        ? `《${arc.title}》${arc.author ? ` · ${arc.author}` : ''}\n${arc.summary}`
+                                        : `《${arc.title}》${arc.author ? `（${arc.author}）` : ''}`,
+                                      sourceTitle: arc.title,
+                                      archiveId: arc.id,
+                                      tags: arc.tags,
+                                    },
+                                    'mind',
+                                  )
+                                }}
+                              >
+                                <RsBtnLabel
+                                  mode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  icon="gitMerge"
+                                  label="定点入导图 / 流转"
+                                  size={11.5}
+                                />
+                              </button>
+                            )}
+
+                            {!batchMode && (
+                              <button
+                                type="button"
+                                className="rs-btn rs-btn-ghost"
+                                aria-label={`编辑 ${arc.title} 的标签`}
+                                title="查看或编辑文献标签"
+                                onClick={(e) => {
+                                  closeContainingDetails(e.currentTarget)
+                                  setTagDraft('')
+                                  setTagEditor(tagEditor === arc.id ? null : arc.id)
+                                }}
+                              >
+                                <RsBtnLabel
+                                  mode={ui.buttonDisplayMode}
+                                  iconStyle={ui.iconStyle}
+                                  icon="tag"
+                                  label={cardTags.length > 0 ? `标签 (${cardTags.length})` : '编辑标签'}
+                                  size={11.5}
+                                />
+                              </button>
+                            )}
+
+                            {canDeleteInDsh && (
+                              <div
+                                style={{
+                                  paddingTop: 4,
+                                  marginTop: 2,
+                                  borderTop: '1px solid var(--rs-border)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                }}
+                              >
+                                {confirmDeleteId === arc.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="rs-btn rs-btn-danger-solid"
+                                      disabled={busy}
+                                      aria-label="确认移除文献"
+                                      title="确认从独立库移除"
+                                      onClick={() => void handleDeleteArchive(arc.id)}
+                                      style={{ flex: 1, padding: '3px 7px', fontSize: 11 }}
+                                    >
+                                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认移除" size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="rs-btn rs-btn-pill"
+                                      disabled={busy}
+                                      aria-label="取消移除"
+                                      title="取消"
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      style={{ padding: '3px 7px', fontSize: 11 }}
+                                    >
+                                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-ghost"
+                                    aria-label="移除此文献"
+                                    title="从独立藏书文献移除"
+                                    onClick={() => setConfirmDeleteId(arc.id)}
+                                    style={{
+                                      width: '100%',
+                                      justifyContent: 'flex-start',
+                                      height: 26,
+                                      padding: '0 8px',
+                                      color: 'var(--rs-danger)',
+                                      fontSize: 11.5,
+                                    }}
+                                  >
+                                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除" size={11.5} />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      </div>
                     </div>
-                    {weRead?.readerUrl && !batchMode && (
-                      <a className="rs-btn rs-btn-ghost" href={weRead.readerUrl} target="_blank" rel="noreferrer"
-                        title="微信读书原文" aria-label="打开微信读书原文">
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="微信读书原文" />
-                      </a>
-                    )}
                   </div>
                 </div>
               )
@@ -3471,6 +3647,7 @@ function ReaderAnnotationSidebar({
   doc,
   isStandaloneMode,
   uiStore,
+  focusHighlightTarget,
   onReloadDoc,
   onReloadOverview,
   onInsertToComposer,
@@ -3484,6 +3661,7 @@ function ReaderAnnotationSidebar({
   }
   isStandaloneMode: boolean
   uiStore: SpaceCommonProps['uiStore']
+  focusHighlightTarget?: { id: string; seq: number } | null
   onReloadDoc: () => Promise<void>
   onReloadOverview: () => Promise<void>
   onInsertToComposer: SpaceCommonProps['onInsertToComposer']
@@ -3494,11 +3672,56 @@ function ReaderAnnotationSidebar({
   const [colorFilter, setColorFilter] = useState<HighlightColor | 'all'>('all')
   const [sortMode, setSortMode] = useState<'position' | 'recent'>('position')
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({})
+  const [focusedMarginId, setFocusedMarginId] = useState<string | null>(null)
+  const sidebarRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (!focusHighlightTarget?.id) return
+    const targetId = focusHighlightTarget.id
+    setTabMode('annotations')
+    setCollapsedIds((prev) => (prev[targetId] ? { ...prev, [targetId]: false } : prev))
+    const targetHl = doc.highlights.find((h) => h.id === targetId)
+    if (targetHl && colorFilter !== 'all' && (targetHl.color ?? 'yellow') !== colorFilter) {
+      setColorFilter('all')
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase()
+      const hay = targetHl
+        ? [targetHl.cardTitle || '', targetHl.content, ...(targetHl.tags ?? []), ...(targetHl.comments ?? []).map((c) => c.content)]
+            .join('\n')
+            .toLowerCase()
+        : ''
+      if (!hay.includes(q)) setSearchQuery('')
+    }
+    setFocusedMarginId(targetId)
+    const scrollTimer = setTimeout(() => {
+      const cardEl = sidebarRef.current?.querySelector<HTMLElement>(
+        `[data-rs-margin-highlight-id="${CSS.escape(targetId)}"]`,
+      )
+      cardEl?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 35)
+    const clearTimer = setTimeout(() => {
+      setFocusedMarginId((cur) => (cur === targetId ? null : cur))
+    }, 2400)
+    return () => {
+      clearTimeout(scrollTimer)
+      clearTimeout(clearTimer)
+    }
+  }, [focusHighlightTarget?.seq, focusHighlightTarget?.id])
 
   // Per-card inline editing states
   const [addingNoteId, setAddingNoteId] = useState<string | null>(null)
   const [newNoteDraft, setNewNoteDraft] = useState('')
-  const [editingComment, setEditingComment] = useState<{ hlId: string; cmtId: string; text: string } | null>(null)
+  const [newNoteImages, setNewNoteImages] = useState<string[]>([])
+  const [editingComment, setEditingComment] = useState<{
+    hlId: string
+    cmtId: string
+    text: string
+    images: string[]
+  } | null>(null)
+  const [uploadingImageBusy, setUploadingImageBusy] = useState(false)
+  const cardImgInputRef = useRef<HTMLInputElement | null>(null)
+  const [cardImgTargetHlId, setCardImgTargetHlId] = useState<string | null>(null)
   const [expandedOrigCommentIds, setExpandedOrigCommentIds] = useState<Record<string, boolean>>({})
   const [restyleCardId, setRestyleCardId] = useState<string | null>(null)
   const [addingTagCardId, setAddingTagCardId] = useState<string | null>(null)
@@ -3620,10 +3843,11 @@ function ReaderAnnotationSidebar({
   }
 
   const handleAddManualComment = async (hlId: string) => {
-    if (!newNoteDraft.trim()) return
-    await rsApi.addComment(hlId, newNoteDraft.trim(), 'manual')
+    if (!newNoteDraft.trim() && newNoteImages.length === 0) return
+    await rsApi.addComment(hlId, newNoteDraft.trim(), 'manual', newNoteImages)
     setAddingNoteId(null)
     setNewNoteDraft('')
+    setNewNoteImages([])
     await onReloadDoc()
     await onReloadOverview()
     uiStore.showToast('已添加批注')
@@ -3631,11 +3855,35 @@ function ReaderAnnotationSidebar({
 
   const handleSaveEditedComment = async () => {
     if (!editingComment) return
-    await rsApi.updateComment(editingComment.hlId, editingComment.cmtId, editingComment.text)
+    await rsApi.updateComment(
+      editingComment.hlId,
+      editingComment.cmtId,
+      editingComment.text,
+      editingComment.images,
+    )
     setEditingComment(null)
     await onReloadDoc()
     await onReloadOverview()
     uiStore.showToast('已更新批注')
+  }
+
+  const handlePasteImagesToList = async (
+    files: File[],
+    appendFn: (urls: string[]) => void,
+  ) => {
+    if (files.length === 0) return
+    setUploadingImageBusy(true)
+    try {
+      const uploaded: string[] = []
+      for (const f of files) {
+        uploaded.push(await uploadClientImageFile(f))
+      }
+      appendFn(uploaded)
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setUploadingImageBusy(false)
+    }
   }
 
   const handleDeleteComment = async (hlId: string, cmtId: string) => {
@@ -3694,6 +3942,7 @@ function ReaderAnnotationSidebar({
 
   return (
     <aside
+      ref={sidebarRef}
       className="rs-card rs-scroll"
       style={{
         overflowY: 'auto',
@@ -3703,49 +3952,38 @@ function ReaderAnnotationSidebar({
         padding: '12px 12px',
       }}
     >
-      {/* Obsidian-style Dual Mode Header (`批注` vs `查词`) + Fusion Toggle + Export + Customizer */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-        <div className="rs-segmented" style={{ padding: 2 }}>
+      {/* Unified Sub-Panel Header: Row 1 Search/Sort/Actions, Row 2 Mode Segmented & Color Filters */}
+      <div className="rs-subpanel-header rs-toolbar-compact">
+        <div className="rs-toolbar-row">
+          <input
+            type="search"
+            className="rs-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={tabMode === 'annotations' ? '筛选本篇划线、批注或 #标签…' : '筛选本篇查词与释义…'}
+            style={{ flex: '1 1 130px', minWidth: 0 }}
+          />
+          {tabMode === 'annotations' && (
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              aria-label={sortMode === 'position' ? '按原文位置排序' : '按最新修改排序'}
+              onClick={() => setSortMode((s) => (s === 'position' ? 'recent' : 'position'))}
+              title="切换按原文位置排序或按最新修改排序"
+              style={{ flexShrink: 0 }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="arrowUpDown"
+                label={sortMode === 'position' ? '按位置' : '按最新'}
+                size={11.5}
+              />
+            </button>
+          )}
           <button
             type="button"
-            className="rs-segmented-item"
-            data-active={tabMode === 'annotations' ? 'true' : 'false'}
-            aria-label={`批注 (${doc.highlights.length})`}
-            title={`本篇批注 (${doc.highlights.length})`}
-            onClick={() => setTabMode('annotations')}
-            style={{ padding: '3px 9px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="highlights"
-              label={`批注 (${doc.highlights.length})`}
-              size={12}
-            />
-          </button>
-          <button
-            type="button"
-            className="rs-segmented-item"
-            data-active={tabMode === 'lookups' ? 'true' : 'false'}
-            aria-label={`查词 (${doc.lookupMarks.length})`}
-            title={`本篇查词与术语 (${doc.lookupMarks.length})`}
-            onClick={() => setTabMode('lookups')}
-            style={{ padding: '3px 9px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel
-              mode={ui.buttonDisplayMode}
-              iconStyle={ui.iconStyle}
-              icon="dictionary"
-              label={`查词 (${doc.lookupMarks.length})`}
-              size={12}
-            />
-          </button>
-        </div>
-
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <button
-            type="button"
-            className="rs-btn rs-btn-ghost"
+            className="rs-btn rs-btn-pill"
             data-active={ui.readerPrefs.fusionCardEnabled ? 'true' : 'false'}
             aria-label="融合卡片开关"
             onClick={() => {
@@ -3758,24 +3996,18 @@ function ReaderAnnotationSidebar({
                 ? '融合卡片：已开启（在阅读器快解/快译时自动融合至同句高亮卡）'
                 : '融合卡片：已关闭（点击开启）'
             }
-            style={{
-              padding: '4px 6px',
-              fontSize: 11,
-              color: ui.readerPrefs.fusionCardEnabled ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
-            }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="融合" size={13} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="融合" size={11.5} />
           </button>
 
           <button
             type="button"
-            className="rs-btn rs-btn-ghost"
+            className="rs-btn rs-btn-pill"
             aria-label="导出本篇批注笔记"
             onClick={handleExportBookNotesMarkdown}
             title="导出本篇全部批注与查词为 Markdown 读书笔记"
-            style={{ padding: '4px 6px', fontSize: 11 }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={13} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={11.5} />
           </button>
 
           <ToolbarCustomizer
@@ -3796,97 +4028,91 @@ function ReaderAnnotationSidebar({
             ]}
           />
         </div>
-      </div>
 
-      {/* Compact Search + Color Swatches + Sort Bar */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-          <input
-            type="text"
-            className="rs-input"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={tabMode === 'annotations' ? '筛选本篇划线、批注或 #标签…' : '筛选本篇查词与释义…'}
-            style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 11.5 }}
-          />
-          {tabMode === 'annotations' && (
+        <div className="rs-toolbar-row">
+          <div className="rs-segmented">
             <button
               type="button"
-              className="rs-btn rs-btn-pill"
-              aria-label={sortMode === 'position' ? '按原文位置排序' : '按最新修改排序'}
-              onClick={() => setSortMode((s) => (s === 'position' ? 'recent' : 'position'))}
-              title="切换按原文位置排序或按最新修改排序"
-              style={{ padding: '4px 7px', fontSize: 11, flexShrink: 0 }}
+              className="rs-segmented-item"
+              data-active={tabMode === 'annotations' ? 'true' : 'false'}
+              aria-label={`批注 (${doc.highlights.length})`}
+              title={`本篇批注 (${doc.highlights.length})`}
+              onClick={() => setTabMode('annotations')}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
-                icon="arrowUpDown"
-                label={sortMode === 'position' ? '按位置' : '按最新'}
-                size={11}
+                icon="highlights"
+                label={`批注 (${doc.highlights.length})`}
+                size={11.5}
               />
             </button>
-          )}
-        </div>
-
-        {tabMode === 'annotations' && doc.highlights.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="rs-btn rs-btn-pill"
-              data-active={colorFilter === 'all' ? 'true' : 'false'}
-              aria-label="全部颜色"
-              title="显示全部颜色批注"
-              onClick={() => setColorFilter('all')}
-              style={{ padding: '2px 7px', fontSize: 10.5 }}
+              className="rs-segmented-item"
+              data-active={tabMode === 'lookups' ? 'true' : 'false'}
+              aria-label={`查词 (${doc.lookupMarks.length})`}
+              title={`本篇查词与术语 (${doc.lookupMarks.length})`}
+              onClick={() => setTabMode('lookups')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="全部" size={10.5} />
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="dictionary"
+                label={`查词 (${doc.lookupMarks.length})`}
+                size={11.5}
+              />
             </button>
-            {paletteItems.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-label={`${p.label}（点击筛选）`}
-                onClick={() => setColorFilter(colorFilter === p.id ? 'all' : p.id)}
-                title={`${p.label}（点击筛选）`}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  width: ui.buttonDisplayMode === 'icon' ? 15 : undefined,
-                  height: ui.buttonDisplayMode === 'icon' ? 15 : 21,
-                  borderRadius: 999,
-                  padding: ui.buttonDisplayMode === 'icon' ? 0 : '0 6px',
-                  border:
-                    colorFilter === p.id
-                      ? '2px solid var(--rs-ink-1)'
-                      : '1px solid rgba(0,0,0,0.16)',
-                  background:
-                    ui.buttonDisplayMode === 'icon'
-                      ? resolveSwatchDisplayColor(p.id, p.hex)
-                      : colorFilter === p.id
-                        ? 'var(--rs-accent-soft)'
-                        : 'var(--rs-surface-subtle)',
-                  color: 'var(--rs-ink-1)',
-                  fontSize: 10.5,
-                  cursor: 'pointer',
-                }}
-              >
-                {ui.buttonDisplayMode === 'both' && (
-                  <span
-                    style={{
-                      width: 9,
-                      height: 9,
-                      borderRadius: '50%',
-                      background: resolveSwatchDisplayColor(p.id, p.hex),
-                    }}
-                  />
-                )}
-                {ui.buttonDisplayMode !== 'icon' && <span>{p.label}</span>}
-              </button>
-            ))}
           </div>
-        )}
+
+          {tabMode === 'annotations' && doc.highlights.length > 0 && (
+            <div className="rs-controls-compact" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="rs-btn rs-btn-pill"
+                data-active={colorFilter === 'all' ? 'true' : 'false'}
+                aria-label="全部颜色"
+                title="显示全部颜色批注"
+                onClick={() => setColorFilter('all')}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="全部" size={11} />
+              </button>
+              {paletteItems.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={colorFilter === p.id ? 'true' : 'false'}
+                  aria-label={`${p.label}（点击筛选）`}
+                  onClick={() => setColorFilter(colorFilter === p.id ? 'all' : p.id)}
+                  title={`${p.label}（点击筛选）`}
+                  style={
+                    ui.buttonDisplayMode === 'icon'
+                      ? {
+                          width: 24,
+                          padding: 0,
+                          justifyContent: 'center',
+                        }
+                      : undefined
+                  }
+                >
+                  {ui.buttonDisplayMode !== 'text' && (
+                    <span
+                      style={{
+                        width: 9,
+                        height: 9,
+                        borderRadius: '50%',
+                        background: resolveSwatchDisplayColor(p.id, p.hex),
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  {ui.buttonDisplayMode !== 'icon' && <span>{p.label}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* TAB 1: Annotations List */}
@@ -3911,15 +4137,19 @@ function ReaderAnnotationSidebar({
               (typeof h.meta?.chapterIndex === 'number' ? `第 ${h.meta.chapterIndex + 1} 章` : '') ||
               (h.pageNumber || h.meta?.pageStart ? `P.${h.pageNumber || h.meta?.pageStart}` : '')
 
+            const isFocusedMargin = focusedMarginId === h.id
             return (
               <div
                 key={h.id}
+                data-rs-margin-highlight-id={h.id}
                 style={{
                   padding: '10px 11px',
                   borderRadius: 'var(--rs-radius-ctrl)',
-                  border: '1px solid var(--rs-border)',
+                  border: isFocusedMargin ? '1.5px solid var(--rs-accent)' : '1px solid var(--rs-border)',
                   borderLeft: `3px solid ${colorTok.hex}`,
-                  background: 'var(--rs-surface-subtle)',
+                  background: isFocusedMargin ? 'var(--rs-surface)' : 'var(--rs-surface-subtle)',
+                  boxShadow: isFocusedMargin ? '0 0 0 3px var(--rs-accent-soft)' : undefined,
+                  transition: 'box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease',
                   fontSize: 12,
                   display: 'flex',
                   flexDirection: 'column',
@@ -4035,6 +4265,27 @@ function ReaderAnnotationSidebar({
                   <span style={annotationQuoteStyle(h.style, h.color)}>“{cleanQuote}”</span>
                 </div>
 
+                {!isCollapsed && (h.images ?? []).length > 0 && (
+                  <MediaAttachmentStrip
+                    images={h.images}
+                    title={`《${doc.title}》摘录附图`}
+                    subtitle={h.meta?.chapterTitle}
+                    editable={isStandaloneMode}
+                    buttonDisplayMode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    onRemoveAt={
+                      isStandaloneMode
+                        ? async (idx: number) => {
+                            const nextImgs = (h.images ?? []).filter((_, i) => i !== idx)
+                            await rsApi.updateHighlightImages(h.id, nextImgs)
+                            await onReloadDoc()
+                            await onReloadOverview()
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+
                 {!isCollapsed && (
                   <>
                     {/* Inline Restyle Swatch Strip */}
@@ -4119,53 +4370,6 @@ function ReaderAnnotationSidebar({
                       </div>
                     )}
 
-                    <TagDisclosure ui={ui} count={tags.length} editing={addingTagCardId === h.id}
-                      actions={addingTagCardId === h.id && (
-                        <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-                          <input
-                            type="text"
-                            className="rs-input"
-                            value={tagDraft}
-                            onChange={(e) => setTagDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void handleAddCardTags(h.id)
-                              if (e.key === 'Escape') setAddingTagCardId(null)
-                            }}
-                            placeholder="输入标签回车…"
-                            style={{ width: 96, padding: '2px 6px', fontSize: 11 }}
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            className="rs-btn rs-btn-primary"
-                            aria-label="确定添加标签"
-                            title="确定"
-                            onClick={() => void handleAddCardTags(h.id)}
-                            style={{ padding: '2px 6px', fontSize: 10.5 }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确定" size={10.5} />
-                          </button>
-                        </div>
-                      )}>
-                      <div className="rs-tag-list">
-                        {tags.map((tag) => (
-                          <span key={tag} className="rs-tag-chip rs-tag-value">
-                            <span className="rs-tag-chip-text" title={`#${tag}`}>#{tag}</span>
-                            {isStandaloneMode && (
-                              <button type="button" className="rs-btn rs-btn-ghost"
-                                aria-label={`移除标签 #${tag}`} title={`移除标签 #${tag}`}
-                                onClick={async () => {
-                                  await rsApi.batchUpdateHighlights({ ids: [h.id], removeTags: [tag] })
-                                  await onReloadDoc()
-                                }}>
-                                <RsIcon name="close" mode={ui.iconStyle} size={10} />
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    </TagDisclosure>
-
                     {/* Multi-Comment & AI / Fusion Notes List (Edit & Delete per entry!) */}
                     {(h.comments ?? []).length > 0 && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -4195,29 +4399,70 @@ function ReaderAnnotationSidebar({
                                     onChange={(e) =>
                                       setEditingComment({ ...editingComment, text: e.target.value })
                                     }
+                                    onPaste={(e) => {
+                                      const files = extractClipboardImageFiles(e)
+                                      if (files.length > 0) {
+                                        e.preventDefault()
+                                        void handlePasteImagesToList(files, (urls) =>
+                                          setEditingComment((prev) =>
+                                            prev ? { ...prev, images: [...prev.images, ...urls] } : prev,
+                                          ),
+                                        )
+                                      }
+                                    }}
                                     style={{ width: '100%', fontSize: 11.5, resize: 'vertical' }}
                                   />
-                                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                                    <button
-                                      type="button"
-                                      className="rs-btn rs-btn-pill"
-                                      aria-label="取消编辑批注"
-                                      title="取消"
-                                      onClick={() => setEditingComment(null)}
-                                      style={{ padding: '2px 7px', fontSize: 10.5 }}
-                                    >
-                                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={10.5} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="rs-btn rs-btn-primary"
-                                      aria-label="保存批注"
-                                      title="保存"
-                                      onClick={() => void handleSaveEditedComment()}
-                                      style={{ padding: '2px 8px', fontSize: 10.5 }}
-                                    >
-                                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={10.5} />
-                                    </button>
+                                  {editingComment.images.length > 0 && (
+                                    <MediaAttachmentStrip
+                                      images={editingComment.images}
+                                      title="批注附图预览"
+                                      editable
+                                      buttonDisplayMode={ui.buttonDisplayMode}
+                                      iconStyle={ui.iconStyle}
+                                      onRemoveAt={(idx: number) =>
+                                        setEditingComment((prev) =>
+                                          prev
+                                            ? { ...prev, images: prev.images.filter((_, i) => i !== idx) }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  )}
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                                    <MediaUploadButton
+                                      compact
+                                      buttonDisplayMode={ui.buttonDisplayMode}
+                                      iconStyle={ui.iconStyle}
+                                      label="附图"
+                                      onUploaded={(urls) =>
+                                        setEditingComment((prev) =>
+                                          prev ? { ...prev, images: [...prev.images, ...urls] } : prev,
+                                        )
+                                      }
+                                      onError={(msg) => uiStore.showToast(msg)}
+                                    />
+                                    <div style={{ display: 'inline-flex', gap: 4 }}>
+                                      <button
+                                        type="button"
+                                        className="rs-btn rs-btn-pill"
+                                        aria-label="取消编辑批注"
+                                        title="取消"
+                                        onClick={() => setEditingComment(null)}
+                                        style={{ padding: '2px 7px', fontSize: 10.5 }}
+                                      >
+                                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={10.5} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rs-btn rs-btn-primary"
+                                        aria-label="保存批注"
+                                        title="保存"
+                                        onClick={() => void handleSaveEditedComment()}
+                                        style={{ padding: '2px 8px', fontSize: 10.5 }}
+                                      >
+                                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={10.5} />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               ) : (
@@ -4276,7 +4521,12 @@ function ReaderAnnotationSidebar({
                                           className="rs-btn rs-btn-ghost"
                                           aria-label="编辑此条批注"
                                           onClick={() =>
-                                            setEditingComment({ hlId: h.id, cmtId: c.id, text: c.content })
+                                            setEditingComment({
+                                              hlId: h.id,
+                                              cmtId: c.id,
+                                              text: c.content,
+                                              images: [...(c.images ?? [])],
+                                            })
                                           }
                                           title="编辑此条批注"
                                           style={{ padding: '1px 4px', color: 'var(--rs-ink-3)', fontSize: 10 }}
@@ -4296,7 +4546,16 @@ function ReaderAnnotationSidebar({
                                       </div>
                                     )}
                                   </div>
-                                  {renderInlineNoteTokens(c.content)}
+                                  {c.content ? renderInlineNoteTokens(c.content) : null}
+                                  {(c.images ?? []).length > 0 && (
+                                    <MediaAttachmentStrip
+                                      images={c.images}
+                                      title={`《${doc.title}》批注附图`}
+                                      subtitle={badgeLabel}
+                                      buttonDisplayMode={ui.buttonDisplayMode}
+                                      iconStyle={ui.iconStyle}
+                                    />
+                                  )}
                                   {c.localEdited && c.wereadOriginalContent && expandedOrigCommentIds[c.id] && (
                                     <div
                                       style={{
@@ -4388,113 +4647,189 @@ function ReaderAnnotationSidebar({
                           className="rs-input"
                           value={newNoteDraft}
                           onChange={(e) => setNewNoteDraft(e.target.value)}
+                          onPaste={(e) => {
+                            const files = extractClipboardImageFiles(e)
+                            if (files.length > 0) {
+                              e.preventDefault()
+                              void handlePasteImagesToList(files, (urls) =>
+                                setNewNoteImages((prev) => [...prev, ...urls]),
+                              )
+                            }
+                          }}
                           onKeyDown={(e) => {
                             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                               e.preventDefault()
                               void handleAddManualComment(h.id)
                             }
                           }}
-                          placeholder={`写下你的批注思考（支持输入 #标签 自动归类，${primaryModifierLabel()} + Enter 保存）…`}
+                          placeholder={`写下你的批注思考（支持粘贴图片、#标签 自动归类，${primaryModifierLabel()} + Enter 保存）…`}
                           style={{ width: '100%', fontSize: 11.5, resize: 'vertical' }}
                           autoFocus
                         />
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
-                          <button
-                            type="button"
-                            className="rs-btn rs-btn-pill"
-                            aria-label="取消写批注"
-                            title="取消"
-                            onClick={() => {
-                              setAddingNoteId(null)
-                              setNewNoteDraft('')
-                            }}
-                            style={{ padding: '2px 8px', fontSize: 11 }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
-                          </button>
-                          <button
-                            type="button"
-                            className="rs-btn rs-btn-primary"
-                            disabled={!newNoteDraft.trim()}
-                            aria-label="保存批注"
-                            title="保存批注"
-                            onClick={() => void handleAddManualComment(h.id)}
-                            style={{ padding: '2px 9px', fontSize: 11 }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存批注" size={11} />
-                          </button>
+                        {newNoteImages.length > 0 && (
+                          <MediaAttachmentStrip
+                            images={newNoteImages}
+                            title="待存批注附图"
+                            editable
+                            buttonDisplayMode={ui.buttonDisplayMode}
+                            iconStyle={ui.iconStyle}
+                            onRemoveAt={(idx: number) =>
+                              setNewNoteImages((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                          />
+                        )}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
+                          <MediaUploadButton
+                            compact
+                            buttonDisplayMode={ui.buttonDisplayMode}
+                            iconStyle={ui.iconStyle}
+                            label="附图"
+                            onUploaded={(urls) => setNewNoteImages((prev) => [...prev, ...urls])}
+                            onError={(msg) => uiStore.showToast(msg)}
+                          />
+                          <div style={{ display: 'inline-flex', gap: 5 }}>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-pill"
+                              aria-label="取消写批注"
+                              title="取消"
+                              onClick={() => {
+                                setAddingNoteId(null)
+                                setNewNoteDraft('')
+                                setNewNoteImages([])
+                              }}
+                              style={{ padding: '2px 8px', fontSize: 11 }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-primary"
+                              disabled={!newNoteDraft.trim() && newNoteImages.length === 0}
+                              aria-label="保存批注"
+                              title="保存批注"
+                              onClick={() => void handleAddManualComment(h.id)}
+                              style={{ padding: '2px 9px', fontSize: 11 }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存批注" size={11} />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
 
-                    {/* Rich Action Bar (Customizable via `reader-card-toolbar`) */}
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', paddingTop: 2 }}>
+                    {/* Optional Corner Tag Chips or Expanded Tag Panel (Opened from `更多 -> 标签`) */}
+                    {addingTagCardId === h.id ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          background: 'var(--rs-surface)',
+                          border: '1px solid var(--rs-border)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
+                            卡片标签 ({tags.length})
+                          </span>
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="收起标签管理"
+                            title="关闭"
+                            onClick={() => setAddingTagCardId(null)}
+                            style={{ padding: '1px 4px' }}
+                          >
+                            <RsIcon name="close" mode={ui.iconStyle} size={10.5} />
+                          </button>
+                        </div>
+                        {tags.length > 0 && (
+                          <div className="rs-tag-list">
+                            {tags.map((tag) => (
+                              <span key={tag} className="rs-tag-chip rs-tag-value">
+                                <span className="rs-tag-chip-text" title={`#${tag}`}>#{tag}</span>
+                                {isStandaloneMode && (
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-ghost"
+                                    aria-label={`移除标签 #${tag}`}
+                                    title={`移除标签 #${tag}`}
+                                    onClick={async () => {
+                                      await rsApi.batchUpdateHighlights({ ids: [h.id], removeTags: [tag] })
+                                      await onReloadDoc()
+                                    }}
+                                  >
+                                    <RsIcon name="close" mode={ui.iconStyle} size={10} />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {isStandaloneMode && (
+                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              className="rs-input"
+                              value={tagDraft}
+                              onChange={(e) => setTagDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleAddCardTags(h.id)
+                                if (e.key === 'Escape') setAddingTagCardId(null)
+                              }}
+                              placeholder="输入 #标签 回车…"
+                              style={{ flex: 1, minWidth: 0, padding: '2px 6px', fontSize: 11 }}
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-primary"
+                              aria-label="确定添加标签"
+                              title="确定"
+                              onClick={() => void handleAddCardTags(h.id)}
+                              style={{ padding: '2px 7px', fontSize: 10.5 }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="添加" size={10.5} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : ui.showCardTags && tags.length > 0 ? (
+                      <div className="rs-tag-list">
+                        {tags.map((tag) => (
+                          <span key={tag} className="rs-tag-chip rs-tag-value" style={{ fontSize: 10 }}>
+                            <span className="rs-tag-chip-text" title={`#${tag}`}>#{tag}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {/* Unified Card Footer (Matches HighlightSpaceView: `批注` -> `引用` -> `加入速记` + `更多`) */}
+                    <div className="rs-highlight-actions">
                       {isToolbarItemVisible(ui, 'reader-card-toolbar', 'comment') && (
                         <button
                           type="button"
-                          className="rs-btn rs-btn-pill"
+                          className="rs-btn rs-btn-ghost"
                           aria-label="写批注"
                           onClick={() => {
                             setAddingNoteId(addingNoteId === h.id ? null : h.id)
                             setNewNoteDraft('')
+                            setNewNoteImages([])
                           }}
-                          title="添加个人批注"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          title="添加个人批注或图片"
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="messageSquare" label="批注" size={11} />
-                        </button>
-                      )}
-
-                      {isToolbarItemVisible(ui, 'reader-card-toolbar', 'explain') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          disabled={explainingId === h.id}
-                          aria-label="AI 批注解释"
-                          onClick={() => void handleRunInlineAiExplain(h)}
-                          title="AI 流式解释此句并自动保存为卡片批注（使用独立的『批注解释』提示词与模型）"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sparkles" label="解释" size={11} />
-                        </button>
-                      )}
-
-                      {isStandaloneMode && isToolbarItemVisible(ui, 'reader-card-toolbar', 'restyle') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          data-active={restyleCardId === h.id ? 'true' : 'false'}
-                          aria-label="修改颜色与线型"
-                          onClick={() => setRestyleCardId(restyleCardId === h.id ? null : h.id)}
-                          title="修改高亮颜色与线型"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="调色" size={11} />
-                        </button>
-                      )}
-
-                      {isStandaloneMode && isToolbarItemVisible(ui, 'reader-card-toolbar', 'tag') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          aria-label="添加标签"
-                          onClick={() => {
-                            setAddingTagCardId(addingTagCardId === h.id ? null : h.id)
-                            setTagDraft('')
-                          }}
-                          title="添加 #标签"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="标签" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="批注" size={11.5} />
                         </button>
                       )}
 
                       {isToolbarItemVisible(ui, 'reader-card-toolbar', 'quote') && (
                         <button
                           type="button"
-                          className="rs-btn rs-btn-pill"
+                          className="rs-btn rs-btn-ghost"
                           aria-label="引用至对话"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
                           onClick={() => {
                             const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
                             const suffix = rawPrefix ? `\n\n${rawPrefix}` : ''
@@ -4506,16 +4841,15 @@ function ReaderAnnotationSidebar({
                           }}
                           title="引用至对话输入框追问"
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="quote" label="引用" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="quote" label="引用" size={11.5} />
                         </button>
                       )}
 
                       {isToolbarItemVisible(ui, 'reader-card-toolbar', 'synapse') && (
                         <button
                           type="button"
-                          className="rs-btn rs-btn-pill"
+                          className="rs-btn rs-btn-ghost"
                           aria-label="加入速记"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
                           onClick={async () => {
                             await rsApi.upsertSynapse({
                               title: `摘自《${doc.title}》`,
@@ -4529,105 +4863,265 @@ function ReaderAnnotationSidebar({
                           }}
                           title="加入速记"
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="加入速记" size={11.5} />
                         </button>
                       )}
 
-                      {isToolbarItemVisible(ui, 'reader-card-toolbar', 'mind') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-pill"
-                          aria-label="加入思维导图"
-                          style={{ padding: '2px 7px', fontSize: 11 }}
-                          onClick={() => {
-                            void rsApi.attachHighlightToMindMap(h.id).then(({ mindMap, alreadyAttached, nodeId }) => {
-                              uiStore.revealMindMapSmart(mindMap.id, nodeId)
-                              uiStore.showToast(
-                                alreadyAttached
-                                  ? `导图已存在该摘录节点，已定位闪烁`
-                                  : `已加入导图《${mindMap.title}》`,
-                              )
-                            })
-                          }}
-                          title="加入思维导图"
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11} />
-                        </button>
-                      )}
-
-                      {isToolbarItemVisible(ui, 'reader-card-toolbar', 'speak') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-ghost"
-                          aria-label="朗读此摘录"
-                          style={{ padding: '2px 5px', fontSize: 11 }}
-                          onClick={() =>
-                            uiStore.playTrackNow({
-                              id: `hl-audio:${h.id}`,
-                              title: `批注朗读 · ${cleanQuote.slice(0, 14)}`,
-                              sourceTitle: doc.title,
-                              archiveId: doc.archive?.id,
-                              text: cleanQuote,
-                            })
+                      <details
+                        className="rs-highlight-more"
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && event.currentTarget.open) {
+                            event.currentTarget.open = false
+                            event.currentTarget.querySelector('summary')?.focus()
                           }
-                          title="朗读此摘录"
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={11.5} />
-                        </button>
-                      )}
-
-                      {isToolbarItemVisible(ui, 'reader-card-toolbar', 'copy') && (
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn-ghost"
-                          aria-label="复制摘录"
-                          style={{ padding: '2px 5px', fontSize: 11 }}
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(cleanQuote)
-                            uiStore.showToast('已复制摘录文本')
-                          }}
-                          title="复制摘录"
-                        >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
-                        </button>
-                      )}
-
-                      {isStandaloneMode &&
-                        (confirmDeleteId === h.id ? (
-                          <div style={{ display: 'inline-flex', gap: 3, marginLeft: 'auto' }}>
+                        }}
+                      >
+                        <summary className="rs-btn rs-btn-ghost" aria-label="更多操作" title="更多操作">
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="更多" size={11.5} />
+                        </summary>
+                        <div className="rs-highlight-more-items">
+                          {isToolbarItemVisible(ui, 'reader-card-toolbar', 'explain') && (
                             <button
                               type="button"
-                              className="rs-btn rs-btn-danger-solid"
-                              aria-label="确认删除卡片"
-                              title="确认删除"
-                              onClick={() => void handleDeleteHighlight(h.id)}
-                              style={{ padding: '2px 7px', fontSize: 10.5 }}
+                              className="rs-btn rs-btn-ghost"
+                              disabled={explainingId === h.id}
+                              aria-label="AI 批注解释"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                void handleRunInlineAiExplain(h)
+                              }}
+                              title="AI 流式解释此句并自动保存为卡片批注"
                             >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认删除" size={10.5} />
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sparkles" label="AI 解释" size={11.5} />
                             </button>
+                          )}
+
+                          {isStandaloneMode && isToolbarItemVisible(ui, 'reader-card-toolbar', 'tag') && (
                             <button
                               type="button"
-                              className="rs-btn rs-btn-pill"
-                              aria-label="取消删除"
-                              title="取消"
-                              onClick={() => setConfirmDeleteId(null)}
-                              style={{ padding: '2px 6px', fontSize: 10.5 }}
+                              className="rs-btn rs-btn-ghost"
+                              aria-label={tags.length > 0 ? `管理标签 (${tags.length})` : '添加标签'}
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                setAddingTagCardId(addingTagCardId === h.id ? null : h.id)
+                                setTagDraft('')
+                              }}
+                              title="查看或添加 #标签"
                             >
-                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={10.5} />
+                              <RsBtnLabel
+                                mode={ui.buttonDisplayMode}
+                                iconStyle={ui.iconStyle}
+                                icon="tag"
+                                label={tags.length > 0 ? `标签 (${tags.length})` : '添加标签'}
+                                size={11.5}
+                              />
                             </button>
-                          </div>
-                        ) : (
+                          )}
+
+                          {isStandaloneMode && isToolbarItemVisible(ui, 'reader-card-toolbar', 'restyle') && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              data-active={restyleCardId === h.id ? 'true' : 'false'}
+                              aria-label="修改颜色与线型"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                setRestyleCardId(restyleCardId === h.id ? null : h.id)
+                              }}
+                              title="修改高亮颜色与线型"
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="换色与线型" size={11.5} />
+                            </button>
+                          )}
+
+                          {isToolbarItemVisible(ui, 'reader-card-toolbar', 'mind') && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              aria-label="加入思维导图"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                void rsApi.attachHighlightToMindMap(h.id).then(({ mindMap, alreadyAttached, nodeId }) => {
+                                  uiStore.revealMindMapSmart(mindMap.id, nodeId)
+                                  uiStore.showToast(
+                                    alreadyAttached
+                                      ? '导图已存在该摘录节点，已定位闪烁'
+                                      : `已加入导图《${mindMap.title}》`,
+                                  )
+                                })
+                              }}
+                              title="加入本篇关联思维导图"
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="加入导图" size={11.5} />
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             className="rs-btn rs-btn-ghost"
-                            aria-label="删除此卡片"
-                            onClick={() => setConfirmDeleteId(h.id)}
-                            title="取消高亮并从独立空间删除此卡片"
-                            style={{ padding: '2px 5px', color: 'var(--rs-ink-3)', marginLeft: 'auto', fontSize: 11 }}
+                            aria-label="定点加入导图指定节点"
+                            onClick={(e) => {
+                              closeContainingDetails(e.currentTarget)
+                              uiStore.openTransferModal(
+                                {
+                                  title: h.cardTitle || cleanQuote.slice(0, 48),
+                                  content: cleanQuote,
+                                  note: (h.comments ?? []).map((c) => c.content).filter(Boolean).join('\n'),
+                                  sourceTitle: doc.title,
+                                  archiveId: doc.archive?.id,
+                                  highlightId: h.id,
+                                  images: [
+                                    ...(h.images ?? []),
+                                    ...(h.comments ?? []).flatMap((c) => c.images ?? []),
+                                  ],
+                                  tags: h.tags,
+                                },
+                                'mind',
+                              )
+                            }}
+                            title="展开导图节点树，定点挂载至指定节点下"
                           >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11.5} />
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="定点入导图" size={11.5} />
                           </button>
-                        ))}
+
+                          <button
+                            type="button"
+                            className="rs-btn rs-btn-ghost"
+                            aria-label="跨板块流转"
+                            onClick={(e) => {
+                              closeContainingDetails(e.currentTarget)
+                              uiStore.openTransferModal(
+                                {
+                                  title: h.cardTitle || cleanQuote.slice(0, 48),
+                                  content: cleanQuote,
+                                  note: (h.comments ?? []).map((c) => c.content).filter(Boolean).join('\n'),
+                                  sourceTitle: doc.title,
+                                  archiveId: doc.archive?.id,
+                                  highlightId: h.id,
+                                  images: [
+                                    ...(h.images ?? []),
+                                    ...(h.comments ?? []).flatMap((c) => c.images ?? []),
+                                  ],
+                                  tags: h.tags,
+                                },
+                                'quicknote',
+                              )
+                            }}
+                            title="流转至导图节点、闪念待办、速记板或其他文献批注"
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="流转到空间" size={11.5} />
+                          </button>
+
+                          {isStandaloneMode && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              aria-label="为卡片添加图片"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                setCardImgTargetHlId(h.id)
+                                cardImgInputRef.current?.click()
+                              }}
+                              title="为当前摘录卡片上传附图"
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="crop" label="添加图片" size={11.5} />
+                            </button>
+                          )}
+
+                          {isToolbarItemVisible(ui, 'reader-card-toolbar', 'speak') && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              aria-label="朗读此摘录"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                uiStore.playTrackNow({
+                                  id: `hl-audio:${h.id}`,
+                                  title: `批注朗读 · ${cleanQuote.slice(0, 14)}`,
+                                  sourceTitle: doc.title,
+                                  archiveId: doc.archive?.id,
+                                  text: cleanQuote,
+                                })
+                              }}
+                              title="朗读此摘录"
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={11.5} />
+                            </button>
+                          )}
+
+                          {isToolbarItemVisible(ui, 'reader-card-toolbar', 'copy') && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              aria-label="复制摘录"
+                              onClick={(e) => {
+                                closeContainingDetails(e.currentTarget)
+                                void navigator.clipboard?.writeText(cleanQuote)
+                                uiStore.showToast('已复制摘录文本')
+                              }}
+                              title="复制摘录"
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                            </button>
+                          )}
+
+                          {isStandaloneMode && (
+                            <div
+                              style={{
+                                paddingTop: 4,
+                                marginTop: 2,
+                                borderTop: '1px solid var(--rs-border)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 4,
+                              }}
+                            >
+                              {confirmDeleteId === h.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-danger-solid"
+                                    aria-label="确认删除卡片"
+                                    title="确认删除"
+                                    onClick={() => void handleDeleteHighlight(h.id)}
+                                    style={{ flex: 1, padding: '3px 7px', fontSize: 10.5 }}
+                                  >
+                                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={10.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="rs-btn rs-btn-pill"
+                                    aria-label="取消删除"
+                                    title="取消"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    style={{ padding: '3px 6px', fontSize: 10.5 }}
+                                  >
+                                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={10.5} />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="rs-btn rs-btn-ghost"
+                                  aria-label="删除此卡片"
+                                  onClick={() => setConfirmDeleteId(h.id)}
+                                  title="取消高亮并从独立空间删除此卡片"
+                                  style={{
+                                    width: '100%',
+                                    justifyContent: 'flex-start',
+                                    height: 26,
+                                    padding: '0 8px',
+                                    color: 'var(--rs-danger)',
+                                    fontSize: 11.5,
+                                  }}
+                                >
+                                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11.5} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </details>
                     </div>
                   </>
                 )}
@@ -4739,6 +5233,37 @@ function ReaderAnnotationSidebar({
           })}
         </>
       )}
+      <input
+        ref={cardImgInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const files = Array.from(e.target.files ?? [])
+          e.target.value = ''
+          const targetId = cardImgTargetHlId
+          if (!targetId || files.length === 0) return
+          const targetHl = doc.highlights.find((x) => x.id === targetId)
+          if (!targetHl) return
+          setUploadingImageBusy(true)
+          try {
+            const uploaded: string[] = []
+            for (const f of files) {
+              uploaded.push(await uploadClientImageFile(f))
+            }
+            await rsApi.updateHighlightImages(targetId, [...(targetHl.images ?? []), ...uploaded])
+            await onReloadDoc()
+            await onReloadOverview()
+            uiStore.showToast(`已添加 ${uploaded.length} 张附图`)
+          } catch (err) {
+            uiStore.showToast(err instanceof Error ? err.message : String(err))
+          } finally {
+            setUploadingImageBusy(false)
+            setCardImgTargetHlId(null)
+          }
+        }}
+      />
       <HighlightImageLightbox
         preview={sidebarImagePreview}
         onClose={() => setSidebarImagePreview(null)}
@@ -4765,7 +5290,22 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
 
   const [showToc, setShowToc] = useState(false)
   const [showSideCards, setShowSideCards] = useState(true)
+  const [marginFocusTarget, setMarginFocusTarget] = useState<{ id: string; seq: number } | null>(null)
+  const handleSelectExistingHighlight = useCallback(
+    (hl: OptimizedHighlight, forceExpandSidebar = false) => {
+      if (forceExpandSidebar && !showSideCards) {
+        setShowSideCards(true)
+      }
+      if (showSideCards || forceExpandSidebar) {
+        setMarginFocusTarget((prev) => ({ id: hl.id, seq: (prev?.seq ?? 0) + 1 }))
+      }
+    },
+    [showSideCards],
+  )
   const [aaPanelOpen, setAaPanelOpen] = useState(false)
+  const [autoMindPanelOpen, setAutoMindPanelOpen] = useState(false)
+  const [creatingAutoMindMap, setCreatingAutoMindMap] = useState(false)
+  const [newAutoMindTitle, setNewAutoMindTitle] = useState('')
   const [bilingualActive, setBilingualActive] = useState(false)
   const [bilingualStatus, setBilingualStatus] = useState<{ loading: boolean; translatedCount: number }>({
     loading: false,
@@ -4776,23 +5316,9 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
   const [loadingTts, setLoadingTts] = useState(false)
   const [liveAuxPlainText, setLiveAuxPlainText] = useState<{ label: string; text: string } | null>(null)
   const aaPopoverRef = useRef<HTMLDivElement | null>(null)
+  const autoMindPopoverRef = useRef<HTMLDivElement | null>(null)
 
   const prefs = ui.readerPrefs
-
-  useEffect(() => {
-    if (!aaPanelOpen || typeof document === 'undefined') return
-    const onDown = (e: MouseEvent) => {
-      if (aaPopoverRef.current && !aaPopoverRef.current.contains(e.target as Node)) {
-        setAaPanelOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [aaPanelOpen])
-
-  useEffect(() => {
-    void rsApi.listArchives().then((r) => setAllArchives(r.archives)).catch(() => {})
-  }, [ui.refreshTick])
 
   const loadDoc = useCallback(
     async (target?: string) => {
@@ -4811,6 +5337,187 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
     },
     [ui.readerTarget, overview],
   )
+
+  useEffect(() => {
+    if (!autoMindPanelOpen || typeof document === 'undefined') return
+    const onDown = (e: MouseEvent) => {
+      if (autoMindPopoverRef.current && !autoMindPopoverRef.current.contains(e.target as Node)) {
+        setAutoMindPanelOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [autoMindPanelOpen])
+
+  const resolvedAutoMindMap = useMemo(() => {
+    const maps = overview?.mindMaps ?? []
+    if (ui.readerAutoMindTargetMapId) {
+      const explicit = maps.find((m) => m.id === ui.readerAutoMindTargetMapId)
+      if (explicit) return explicit
+    }
+    if (doc?.archive?.id) {
+      const bound = maps.find((m) => m.linkedArchiveId === doc.archive!.id)
+      if (bound) return bound
+    }
+    return maps[0] ?? null
+  }, [overview?.mindMaps, ui.readerAutoMindTargetMapId, doc?.archive?.id])
+
+  const ensureAutoMindTargetAndOpen = useCallback(
+    async (customTitle?: string): Promise<MindMapDoc | null> => {
+      if (!doc) return null
+      if (customTitle?.trim()) {
+        const cleanTitle = customTitle.trim()
+        const saved = await rsApi.saveMindMap({
+          title: cleanTitle,
+          linkedArchiveId: doc.archive?.id,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          root: { id: 'root', text: cleanTitle, children: [] },
+        })
+        await onReloadOverview()
+        uiStore.setReaderAutoMindEnabled(true, saved.mindMap.id)
+        uiStore.setActiveMindSelection({
+          mindMapId: saved.mindMap.id,
+          nodeId: saved.mindMap.root.id,
+          nodeText: saved.mindMap.root.text,
+        })
+        uiStore.revealMindMapSmart(saved.mindMap.id, saved.mindMap.root.id)
+        return saved.mindMap
+      }
+      const maps = overview?.mindMaps ?? []
+      let target = ui.readerAutoMindTargetMapId
+        ? maps.find((m) => m.id === ui.readerAutoMindTargetMapId)
+        : undefined
+      if (!target && doc.archive?.id) {
+        target = maps.find((m) => m.linkedArchiveId === doc.archive!.id)
+      }
+      if (!target) {
+        const autoTitle = doc.title || '阅读摘录导图'
+        const saved = await rsApi.saveMindMap({
+          title: autoTitle,
+          linkedArchiveId: doc.archive?.id,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          root: { id: 'root', text: autoTitle, children: [] },
+        })
+        await onReloadOverview()
+        target = saved.mindMap
+      }
+      uiStore.setReaderAutoMindEnabled(true, target.id)
+      if (ui.activeMindSelection?.mindMapId !== target.id) {
+        uiStore.setActiveMindSelection({
+          mindMapId: target.id,
+          nodeId: target.root.id,
+          nodeText: target.root.text,
+        })
+      }
+      uiStore.revealMindMapSmart(target.id, ui.activeMindSelection?.mindMapId === target.id ? ui.activeMindSelection.nodeId : target.root.id)
+      return target
+    },
+    [doc, onReloadOverview, overview?.mindMaps, ui.activeMindSelection, ui.readerAutoMindTargetMapId, uiStore],
+  )
+
+  const handleToggleAutoMindMode = useCallback(async () => {
+    if (ui.readerAutoMindEnabled) {
+      uiStore.setReaderAutoMindEnabled(false)
+      uiStore.showToast('已关闭连续划词自动入导图')
+      return
+    }
+    const target = await ensureAutoMindTargetAndOpen()
+    if (target) {
+      uiStore.showToast(`已开启「划词入导图」并展开《${target.title}》悬浮面板`)
+    }
+  }, [ensureAutoMindTargetAndOpen, ui.readerAutoMindEnabled, uiStore])
+
+  const handleAutoCaptureSelection = useCallback(
+    async (input: {
+      selectedText: string
+      position?: number
+      endPosition?: number
+      pageNumber?: number
+      meta?: HighlightAnchorMeta
+      sectionPath?: string[]
+    }): Promise<OptimizedHighlight | null> => {
+      if (!doc) return null
+      try {
+        const created = await rsApi.upsertHighlight({
+          archiveId: doc.archive?.id,
+          filePath: doc.notePath,
+          sourceTitle: doc.title,
+          content: input.selectedText,
+          color: ui.readerAutoMindColor,
+          style: ui.readerAutoMindStyle,
+          position: input.position,
+          endPosition: input.endPosition,
+          pageNumber: input.pageNumber,
+          meta: input.meta,
+        })
+        const preferredMapId = ui.readerAutoMindTargetMapId || resolvedAutoMindMap?.id
+        const activeSel = ui.activeMindSelection
+        const targetNodeId =
+          activeSel && (!preferredMapId || activeSel.mindMapId === preferredMapId)
+            ? activeSel.nodeId
+            : undefined
+
+        const attached = await rsApi.autoAttachHighlightToMindMap({
+          highlightId: created.highlight.id,
+          mindMapId: preferredMapId || undefined,
+          groupMode: ui.readerAutoMindGroupMode,
+          writeAction: ui.readerAutoMindWriteAction,
+          targetNodeId,
+          sectionPath: input.sectionPath,
+        })
+        if (!ui.readerAutoMindTargetMapId) {
+          uiStore.setReaderAutoMindTargetMapId(attached.mindMap.id)
+        }
+        await loadDoc(doc.archive?.id || doc.notePath)
+        await onReloadOverview()
+        uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+        uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
+        const modeHint =
+          attached.merged
+            ? '已合并入导图选中卡片'
+            : ui.readerAutoMindGroupMode === 'toc-chapter'
+              ? '已按章节归入导图'
+              : ui.readerAutoMindGroupMode === 'selected-node'
+                ? '已加入导图选中分支'
+                : '已加入导图根节点'
+        uiStore.showToast(`${modeHint} · 《${attached.mindMap.title}》`)
+        return attached.highlight
+      } catch (err) {
+        uiStore.showToast(`自动划词入导图失败：${err instanceof Error ? err.message : String(err)}`)
+        return null
+      }
+    },
+    [
+      doc,
+      loadDoc,
+      onReloadOverview,
+      resolvedAutoMindMap?.id,
+      ui.activeMindSelection,
+      ui.readerAutoMindColor,
+      ui.readerAutoMindGroupMode,
+      ui.readerAutoMindStyle,
+      ui.readerAutoMindTargetMapId,
+      ui.readerAutoMindWriteAction,
+      uiStore,
+    ],
+  )
+
+  useEffect(() => {
+    if (!aaPanelOpen || typeof document === 'undefined') return
+    const onDown = (e: MouseEvent) => {
+      if (aaPopoverRef.current && !aaPopoverRef.current.contains(e.target as Node)) {
+        setAaPanelOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [aaPanelOpen])
+
+  useEffect(() => {
+    void rsApi.listArchives().then((r) => setAllArchives(r.archives)).catch(() => {})
+  }, [ui.refreshTick])
 
   useEffect(() => {
     setLiveAuxPlainText(null)
@@ -4898,21 +5605,16 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
-      {/* Unified Multi-Format Reader Header Bar */}
+      {/* Unified Multi-Format Reader Header Bar (Borderless Page Header + Search/Folder Archive Picker) */}
       <div
-        className="rs-card"
+        className="rs-page-header"
         style={{
-          padding: '8px 13px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 9,
           position: 'relative',
           zIndex: 60,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+        <div className="rs-toolbar-row" style={{ justifyContent: 'space-between' }}>
+        <div className="rs-toolbar-row">
           {isToolbarItemVisible(ui, 'reader-toolbar', 'toc') && (
             <button
               type="button"
@@ -4926,25 +5628,25 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             </button>
           )}
 
-          <select
-            className="rs-input"
+          <ArchivePickerPopover
+            ui={ui}
+            archives={archiveOptions}
             value={doc?.archive?.id || ''}
-            onChange={(e) => e.target.value && uiStore.navigateToReader(e.target.value)}
-            style={{ maxWidth: 250, minWidth: 120, fontWeight: 600, padding: '5px 9px' }}
-          >
-            {archiveOptions.map((a) => (
-              <option key={a.id} value={a.id}>
-                [{formatItemBadge(a.itemType, a.sourceUrl)}] {a.title} ({a.progress}%)
-              </option>
-            ))}
-          </select>
+            onChange={(nextId) => nextId && uiStore.navigateToReader(nextId)}
+            ariaLabel="切换阅读文献"
+            placeholder="选择要精读的藏书文献…"
+            maxTriggerWidth={270}
+          />
 
           {doc && (
             <span
               style={{
-                padding: '2px 7px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                height: 24,
+                padding: '0 8px',
                 borderRadius: 5,
-                fontSize: 10.5,
+                fontSize: 11,
                 fontWeight: 600,
                 background: 'var(--rs-accent-soft)',
                 color: 'var(--rs-accent)',
@@ -4961,7 +5663,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               aria-label={`番茄时钟 ${pomMins}:${pomSecs}`}
               onClick={() => uiStore.togglePomodoroRunning()}
               title="番茄时钟计时中（点击可暂停）"
-              style={{ padding: '3px 8px', fontSize: 11, color: 'var(--rs-accent)' }}
+              style={{ color: 'var(--rs-accent)' }}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
@@ -4974,16 +5676,15 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div className="rs-toolbar-row">
           {doc && isToolbarItemVisible(ui, 'reader-toolbar', 'autoMind') && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               {liveAuxPlainText && (
                 <select
                   className="rs-input"
                   value={mindMapGenScope}
                   onChange={(e) => setMindMapGenScope(e.target.value as 'auto' | 'full')}
                   title="选择生成思维导图的范围：当前章节/视图或整书全文"
-                  style={{ fontSize: 11.5, padding: '4px 7px' }}
                 >
                   <option value="auto">本章/当前页</option>
                   <option value="full">整书全文</option>
@@ -4996,7 +5697,6 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
                 aria-label="生成思维导图"
                 onClick={() => void handleAutoGenerateMindMap()}
                 title="使用所选 DSH 大模型一键提炼核心脉络并展开思维导图小浮窗"
-                style={{ padding: '5px 10px', fontSize: 12 }}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
@@ -5009,6 +5709,344 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             </div>
           )}
 
+          {/* MarginNote-Style Continuous Selection -> Auto Highlight + MindMap Floating Panel (`划词入导图`) */}
+          {doc && isToolbarItemVisible(ui, 'reader-toolbar', 'autoExcerptMind') && (
+            <div
+              ref={autoMindPopoverRef}
+              data-rs-reader-auto-mind="true"
+              style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <button
+                type="button"
+                className={ui.readerAutoMindEnabled ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+                data-active={ui.readerAutoMindEnabled ? 'true' : 'false'}
+                aria-pressed={ui.readerAutoMindEnabled}
+                aria-label={ui.readerAutoMindEnabled ? '关闭划词入导图' : '划词入导图'}
+                onClick={() => void handleToggleAutoMindMode()}
+                title="开启后自动展开思维导图悬浮窗，划选文字松手即自动高亮并按规则挂载至导图卡片"
+                style={
+                  ui.readerAutoMindEnabled
+                    ? {
+                        background: 'var(--rs-accent)',
+                        borderColor: 'var(--rs-accent)',
+                        color: '#fff',
+                      }
+                    : undefined
+                }
+              >
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="mind"
+                  label={ui.readerAutoMindEnabled ? '连划入图中' : '划词入导图'}
+                  size={12.5}
+                />
+              </button>
+
+              <button
+                type="button"
+                className="rs-btn rs-btn-secondary"
+                aria-label="划词入导图规则设置"
+                aria-expanded={autoMindPanelOpen}
+                onClick={() => setAutoMindPanelOpen((v) => !v)}
+                title="设置连续划词入导图的目标导图、按选中卡片或目录章节归类、新增子卡片或合并入卡片、默认线型与颜色"
+                style={{
+                  borderColor: autoMindPanelOpen ? 'var(--rs-accent)' : undefined,
+                  padding: '0 8px',
+                }}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sliders" label="规则" size={11.5} />
+              </button>
+
+              {autoMindPanelOpen && (
+                <div
+                  data-rs-auto-mind-popover="true"
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 6px)',
+                    left: 0,
+                    zIndex: 420,
+                    width: 336,
+                    maxWidth: 'calc(100vw - 32px)',
+                    padding: '12px 13px',
+                    borderRadius: 12,
+                    background: 'var(--rs-surface)',
+                    border: '1px solid var(--rs-border-strong)',
+                    boxShadow: 'var(--rs-shadow-pop, 0 14px 34px rgba(0,0,0,0.16))',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--rs-ink-1)' }}>
+                      连续划词自动入导图规则
+                    </div>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="关闭划词入导图规则面板"
+                      title="关闭面板"
+                      onClick={() => setAutoMindPanelOpen(false)}
+                      style={{ width: 24, height: 24, padding: 0, justifyContent: 'center' }}
+                    >
+                      <RsIcon name="close" mode={ui.iconStyle} size={13} />
+                    </button>
+                  </div>
+
+                  {/* 1. Target MindMap Selector + Inline Create */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>目标思维导图</div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <select
+                        className="rs-input"
+                        aria-label="选择目标思维导图"
+                        value={resolvedAutoMindMap?.id ?? ''}
+                        onChange={(e) => {
+                          const nextId = e.target.value || null
+                          uiStore.setReaderAutoMindTargetMapId(nextId)
+                          if (nextId && ui.readerAutoMindEnabled) {
+                            uiStore.revealMindMapSmart(nextId)
+                          }
+                        }}
+                        style={{ flex: 1, minWidth: 0, height: 28, fontSize: 12 }}
+                      >
+                        {(overview?.mindMaps ?? []).length === 0 && (
+                          <option value="">自动创建《{doc.title.slice(0, 16)}》导图</option>
+                        )}
+                        {(overview?.mindMaps ?? []).map((m) => (
+                          <option key={m.id} value={m.id}>
+                            《{m.title}》
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-secondary"
+                        aria-label="新建思维导图"
+                        title="为当前阅读新建一张专属思维导图并立即打开"
+                        onClick={() => {
+                          setCreatingAutoMindMap((v) => !v)
+                          if (!newAutoMindTitle.trim()) {
+                            setNewAutoMindTitle(`${doc.title} · 精读导图`)
+                          }
+                        }}
+                        style={{ height: 28, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
+                      >
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="新建" size={11.5} />
+                      </button>
+                    </div>
+
+                    {creatingAutoMindMap && (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 2 }}>
+                        <input
+                          type="text"
+                          className="rs-input"
+                          value={newAutoMindTitle}
+                          onChange={(e) => setNewAutoMindTitle(e.target.value)}
+                          placeholder="输入新导图名称…"
+                          style={{ flex: 1, height: 28, fontSize: 12 }}
+                        />
+                        <button
+                          type="button"
+                          className="rs-btn rs-btn-primary"
+                          aria-label="确认创建新导图"
+                          title="创建并切换至此导图"
+                          onClick={() => {
+                            if (!newAutoMindTitle.trim()) return
+                            void ensureAutoMindTargetAndOpen(newAutoMindTitle.trim()).then(() => {
+                              setCreatingAutoMindMap(false)
+                            })
+                          }}
+                          style={{ height: 28, padding: '0 9px', fontSize: 11.5 }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="创建" size={11.5} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Grouping Mode (`selected-node` | `toc-chapter` | `root`) */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>自动归组位置</div>
+                    <div className="rs-segmented" style={{ width: '100%', display: 'flex' }}>
+                      {(
+                        [
+                          ['selected-node', 'mind', '跟随选中卡'],
+                          ['toc-chapter', 'toc', '按目录章节'],
+                          ['root', 'layout', '归入根节点'],
+                        ] as Array<[ExcerptAutoMindGroupMode, RsIconName, string]>
+                      ).map(([gMode, ic, lb]) => {
+                        const active = ui.readerAutoMindGroupMode === gMode
+                        return (
+                          <button
+                            key={gMode}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={active ? 'true' : 'false'}
+                            aria-label={lb}
+                            title={lb}
+                            onClick={() => uiStore.setReaderAutoMindPrefs({ groupMode: gMode })}
+                            style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--rs-ink-3)',
+                        background: 'var(--rs-surface-subtle)',
+                        padding: '5px 8px',
+                        borderRadius: 6,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {ui.readerAutoMindGroupMode === 'selected-node'
+                        ? `当前选中卡片：${
+                            ui.activeMindSelection &&
+                            (!resolvedAutoMindMap || ui.activeMindSelection.mindMapId === resolvedAutoMindMap.id)
+                              ? `「${ui.activeMindSelection.nodeText}」`
+                              : '中心根节点（在导图浮窗点选任意卡片即切换目标）'
+                          }`
+                        : ui.readerAutoMindGroupMode === 'toc-chapter'
+                          ? '自动识别选区所属目录/章节标题并在导图中分层创建章节节点'
+                          : '所有新划选内容统一按阅读顺序挂载到导图根节点下'}
+                    </div>
+                  </div>
+
+                  {/* 3. Node Write Action (`child` | `merge`) */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>卡片添加方式</div>
+                    <div className="rs-segmented" style={{ width: '100%', display: 'flex' }}>
+                      {(
+                        [
+                          ['child', 'plus', '新增子卡片'],
+                          ['merge', 'gitMerge', '合并入卡片'],
+                        ] as Array<[ExcerptAutoMindWriteAction, RsIconName, string]>
+                      ).map(([wAct, ic, lb]) => {
+                        const active = ui.readerAutoMindWriteAction === wAct
+                        return (
+                          <button
+                            key={wAct}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={active ? 'true' : 'false'}
+                            aria-label={lb}
+                            title={
+                              wAct === 'child'
+                                ? '每次划词在目标节点下创建一张新的独立子卡片'
+                                : '将新划选内容直接合并追加进目标卡片内部备注中'
+                            }
+                            onClick={() => uiStore.setReaderAutoMindPrefs({ writeAction: wAct })}
+                            style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 4. Default Annotation Style & Highlight Color */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>自动标注线型与颜色</div>
+                    <div className="rs-segmented" style={{ width: '100%', display: 'flex' }}>
+                      {(
+                        [
+                          ['highlight', 'highlighter', '高亮'],
+                          ['underline', 'underline', '下划线'],
+                          ['wavy', 'wavy', '波浪线'],
+                        ] as Array<[AnnotationStyle, RsIconName, string]>
+                      ).map(([st, ic, lb]) => {
+                        const active = ui.readerAutoMindStyle === st
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={active ? 'true' : 'false'}
+                            aria-label={`默认线型：${lb}`}
+                            title={`默认线型：${lb}`}
+                            onClick={() => uiStore.setReaderAutoMindPrefs({ style: st })}
+                            style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={11.5} />
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
+                      {(ui.highlightPalette?.length ? ui.highlightPalette : DEFAULT_HIGHLIGHT_PALETTE).map((item) => {
+                        const c = item.id
+                        const selected = ui.readerAutoMindColor === c
+                        const cTok = resolveColorToken(c, ui.colorLabels)
+                        const swatchLabel = item.label || cTok.label
+                        const showDot = ui.buttonDisplayMode !== 'text'
+                        const showText = ui.buttonDisplayMode !== 'icon'
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            aria-label={`默认颜色：${swatchLabel}`}
+                            title={`默认颜色：${swatchLabel}`}
+                            onClick={() => uiStore.setReaderAutoMindPrefs({ color: c })}
+                            style={
+                              ui.buttonDisplayMode === 'icon'
+                                ? {
+                                    width: 18,
+                                    height: 18,
+                                    padding: 0,
+                                    borderRadius: '50%',
+                                    border: 'none',
+                                    background: resolveSwatchDisplayColor(c, item.hex),
+                                    cursor: 'pointer',
+                                    boxShadow: selected
+                                      ? '0 0 0 2px var(--rs-surface), 0 0 0 3.5px var(--rs-ink-1)'
+                                      : 'inset 0 0 0 1px rgba(0,0,0,0.14)',
+                                  }
+                                : {
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '2px 7px',
+                                    borderRadius: 999,
+                                    border: selected ? '1px solid var(--rs-ink-1)' : '1px solid var(--rs-border)',
+                                    background: selected ? 'var(--rs-surface-hover)' : 'var(--rs-surface-subtle)',
+                                    color: 'var(--rs-ink-1)',
+                                    fontSize: 11,
+                                    fontWeight: selected ? 600 : 500,
+                                    cursor: 'pointer',
+                                  }
+                            }
+                          >
+                            {showDot && (
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: 9,
+                                  height: 9,
+                                  borderRadius: '50%',
+                                  background: resolveSwatchDisplayColor(c, item.hex),
+                                  display: 'inline-block',
+                                  flexShrink: 0,
+                                }}
+                              />
+                            )}
+                            {showText && <span>{swatchLabel.slice(0, 4)}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* `[Aa 排版]` Deep Typography & Paging & Paper Tone Popover */}
           {doc?.itemType !== 'pdf' && isToolbarItemVisible(ui, 'reader-toolbar', 'typography') && (
             <div ref={aaPopoverRef} style={{ position: 'relative' }}>
@@ -5018,8 +6056,6 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
                 aria-label="Aa 阅读排版设置"
                 onClick={() => setAaPanelOpen((v) => !v)}
                 style={{
-                  padding: '5px 9px',
-                  fontSize: 12,
                   borderColor: aaPanelOpen ? 'var(--rs-accent)' : undefined,
                 }}
                 title="Aa 阅读排版定制：字号、行高、版心页宽、字体、护眼底色与双栏翻页"
@@ -5310,7 +6346,6 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               aria-label={showSideCards ? '收起批注侧栏' : '展开批注侧栏'}
               title={showSideCards ? '收起右侧批注与查词侧栏' : '展开右侧批注与查词侧栏'}
               onClick={() => setShowSideCards((v) => !v)}
-              style={{ padding: '5px 10px' }}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
@@ -5330,12 +6365,14 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             items={[
               { key: 'toc', label: '目录开关' },
               { key: 'autoMind', label: '生成导图' },
+              { key: 'autoExcerptMind', label: '划词入导图' },
               { key: 'typography', label: 'Aa 排版设置' },
               { key: 'bilingual', label: '双语对照翻译' },
               { key: 'listen', label: '朗读全文' },
               { key: 'notes', label: '批注侧栏开关' },
             ]}
           />
+        </div>
         </div>
       </div>
 
@@ -5377,6 +6414,8 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               onReloadOverview={onReloadOverview}
               onChapterPlainTextLoaded={(chTitle, txt) => setLiveAuxPlainText({ label: chTitle, text: txt })}
               onInsertReference={handleInsertExcerptToChat}
+              onSelectExistingHighlight={handleSelectExistingHighlight}
+              onAutoCaptureSelection={handleAutoCaptureSelection}
             />
           ) : doc.itemType === 'pdf' && doc.archive ? (
             <PdfReaderEngine
@@ -5391,6 +6430,8 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               onReloadOverview={onReloadOverview}
               onExtractedBookText={(txt) => setLiveAuxPlainText({ label: 'PDF 节选', text: txt })}
               onInsertReference={handleInsertExcerptToChat}
+              onSelectExistingHighlight={handleSelectExistingHighlight}
+              onAutoCaptureSelection={handleAutoCaptureSelection}
             />
           ) : (
             <MarkdownReaderEngine
@@ -5414,6 +6455,8 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
               onReloadDoc={() => loadDoc(doc.archive?.id || doc.notePath)}
               onReloadOverview={onReloadOverview}
               onInsertReference={handleInsertExcerptToChat}
+              onSelectExistingHighlight={handleSelectExistingHighlight}
+              onAutoCaptureSelection={handleAutoCaptureSelection}
             />
           )}
         </div>
@@ -5423,6 +6466,7 @@ export function ReaderSpaceView({ overview, uiStore, onReloadOverview, onInsertT
             doc={doc}
             isStandaloneMode={overview?.isStandaloneMode !== false}
             uiStore={uiStore}
+            focusHighlightTarget={marginFocusTarget}
             onReloadDoc={() => loadDoc(doc.archive?.id || doc.notePath)}
             onReloadOverview={onReloadOverview}
             onInsertToComposer={onInsertToComposer}

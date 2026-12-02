@@ -6,7 +6,11 @@ import type {
   ColorLabelsConfig,
   HighlightColor,
   HighlightPaletteItem,
+  ReadingStatus,
+  ReadingStatusStylesConfig,
 } from '../../core/types.ts'
+import { DEFAULT_READING_STATUS_STYLES, normalizeReadingStatusStyles } from '../../core/types.ts'
+import type { RsIconName } from '../icons.tsx'
 
 import { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE, normalizeHighlightPalette } from '../../core/highlight-palette.ts'
 
@@ -289,4 +293,68 @@ export function primaryModifierLabel(): '⌘' | 'Ctrl' {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
     ? '⌘'
     : 'Ctrl'
+}
+
+export const READING_STATUS_ICON_OPTIONS: ReadonlyArray<{ icon: RsIconName; label: string }> = [
+  { icon: 'reader', label: '书本' },
+  { icon: 'clock', label: '时钟' },
+  { icon: 'check', label: '对勾' },
+  { icon: 'bookMarked', label: '书签' },
+  { icon: 'star', label: '星标' },
+  { icon: 'flame', label: '热读' },
+  { icon: 'target', label: '目标' },
+  { icon: 'lightbulb', label: '灵感' },
+  { icon: 'sparkles', label: '精读' },
+  { icon: 'heart', label: '心选' },
+]
+
+export const READING_STATUS_COLOR_SWATCHES: ReadonlyArray<string> = [
+  '#2563EB',
+  '#0284C7',
+  '#4F46E5',
+  '#7C3AED',
+  '#D97706',
+  '#EA580C',
+  '#DC2626',
+  '#DB2777',
+  '#059669',
+  '#0D9488',
+  '#65A30D',
+  '#475569',
+]
+
+export function resolveReadingStatusVisual(
+  status: ReadingStatus,
+  custom?: Partial<ReadingStatusStylesConfig> | null,
+): {
+  status: ReadingStatus
+  label: string
+  fullLabel: string
+  color: string
+  softBg: string
+  borderColor: string
+  icon: RsIconName
+} {
+  const normalized = normalizeReadingStatusStyles(custom)
+  const entry = normalized[status] ?? DEFAULT_READING_STATUS_STYLES[status]
+  const fallbackIcon: RsIconName =
+    status === 'finished' ? 'check' : status === 'reading' ? 'reader' : 'clock'
+  const validOptionIcons = new Set<string>(READING_STATUS_ICON_OPTIONS.map((o) => o.icon))
+  const icon: RsIconName = validOptionIcons.has(entry.icon) ? (entry.icon as RsIconName) : fallbackIcon
+  const color = entry.color
+  return {
+    status,
+    label: status === 'finished' ? '已读' : status === 'reading' ? '在读' : '待读',
+    fullLabel: status === 'finished' ? '已读完' : status === 'reading' ? '在读' : '待读',
+    color,
+    softBg: hexToRgba(color, 0.13),
+    borderColor: hexToRgba(color, 0.34),
+    icon,
+  }
+}
+
+export function closeContainingDetails(el: EventTarget | null): void {
+  if (el && el instanceof HTMLElement) {
+    el.closest('details')?.removeAttribute('open')
+  }
 }

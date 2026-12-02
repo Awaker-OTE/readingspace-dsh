@@ -1070,10 +1070,76 @@ const DESIGN_SYSTEM_CSS = `
 @container (max-width: 480px) {
   .rs-archive-list-row [data-col='actions'] { grid-column: 1 / -1; }
 }
-.rs-archive-controls { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
-.rs-archive-controls :is(input, select) { max-width: 100%; min-width: 0; }
+.rs-page-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--rs-border);
+  min-width: 0;
+}
+.rs-subpanel-header {
+  --rs-ctrl-h: 28px;
+  --rs-button-height: 28px;
+  --rs-button-icon: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--rs-border);
+  min-width: 0;
+}
+.rs-toolbar-compact {
+  --rs-ctrl-h: 28px;
+  --rs-button-height: 28px;
+  --rs-button-icon: 12px;
+}
+.rs-toolbar-row,
+.rs-archive-controls {
+  --rs-button-height: var(--rs-ctrl-h, 30px);
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.rs-toolbar-row :is(input.rs-input, select.rs-input),
+.rs-archive-controls :is(input.rs-input, select.rs-input) {
+  box-sizing: border-box;
+  height: var(--rs-ctrl-h, 30px);
+  padding: 0 10px;
+  font-size: 12.5px;
+  line-height: 1;
+  max-width: 100%;
+  min-width: 0;
+}
+.rs-toolbar-row select.rs-input,
+.rs-archive-controls select.rs-input {
+  padding-right: 24px;
+}
+.rs-toolbar-row .rs-segmented,
+.rs-archive-controls .rs-segmented {
+  box-sizing: border-box;
+  min-height: var(--rs-ctrl-h, 30px);
+  padding: 2px;
+}
+.rs-toolbar-row .rs-segmented-item,
+.rs-archive-controls .rs-segmented-item {
+  box-sizing: border-box;
+  height: calc(var(--rs-ctrl-h, 30px) - 6px);
+  padding: 0 9px;
+  font-size: 12px;
+  line-height: 1;
+}
 .rs-advanced-filters { max-width: 100%; }
 .rs-advanced-filters[open] { width: 100%; }
+.rs-advanced-filters[open] > :not(summary) {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--rs-radius-ctrl);
+  background: var(--rs-surface);
+  border: 1px solid var(--rs-border);
+}
 .rs-advanced-filters > summary, .rs-highlight-more > summary { list-style: none; cursor: pointer; }
 .rs-advanced-filters > summary::-webkit-details-marker, .rs-highlight-more > summary::-webkit-details-marker { display: none; }
 .rs-highlight-items {
@@ -1083,7 +1149,24 @@ const DESIGN_SYSTEM_CSS = `
   gap: 12px;
 }
 .rs-highlight-items[data-view='list'] { grid-template-columns: minmax(0, 1fr); gap: 7px; }
-.rs-highlight-item { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; }
+.rs-highlight-items[data-view='masonry'] {
+  display: block;
+  column-width: 300px;
+  column-gap: 12px;
+}
+.rs-highlight-items[data-view='masonry'] > .rs-highlight-item {
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  margin-bottom: 12px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.rs-highlight-item { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; position: relative; }
+.rs-card:has(.rs-highlight-more[open]),
+[data-rs-card-shell='true']:has(.rs-highlight-more[open]) {
+  position: relative;
+  z-index: 25;
+}
 .rs-highlight-item[data-view='list'] { border-inline-start-width: 3px; padding: 9px 11px; }
 .rs-highlight-origin { flex: 1 0 100%; text-decoration: underline dotted; text-underline-offset: 3px; }
 .rs-highlight-quote { margin-block: 3px 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1109,30 +1192,69 @@ const DESIGN_SYSTEM_CSS = `
 .rs-highlight-item[data-view='list'] .rs-highlight-image img { height: 44px; }
 .rs-highlight-item[data-view='list'] .rs-highlight-image-label { display: none; }
 .rs-highlight-item[data-view='list'] .rs-highlight-quote[data-collapsed='true'] { -webkit-line-clamp: 2; }
-.rs-highlight-actions {
+.rs-highlight-actions,
+.rs-card-footer {
+  --rs-button-height: 25px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-block-start: 4px;
+  gap: 3px;
+  padding-block-start: 6px;
+  margin-block-start: auto;
   border-top: 1px solid var(--rs-border);
+  min-width: 0;
+  flex-wrap: wrap;
 }
-.rs-highlight-direct-actions { display: flex; min-width: 0; gap: 3px; }
+.rs-highlight-actions > .rs-btn-ghost,
+.rs-highlight-direct-actions > .rs-btn-ghost,
+.rs-card-footer > .rs-btn-ghost,
+.rs-card-footer-right > .rs-btn-ghost,
+.rs-highlight-more > summary.rs-btn-ghost {
+  height: 25px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+.rs-highlight-direct-actions { display: flex; align-items: center; min-width: 0; gap: 3px; }
+.rs-card-footer-right {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
 .rs-highlight-more { margin-inline-start: auto; position: relative; }
+.rs-card-footer-right > .rs-highlight-more { margin-inline-start: 0; }
 .rs-highlight-more-items {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   position: absolute;
-  z-index: 2;
+  z-index: 40;
   inset-inline-end: 0;
-  inset-block-start: 100%;
-  min-width: 106px;
-  border: 1px solid var(--rs-border);
-  border-radius: 7px;
-  padding: 4px;
+  inset-block-start: calc(100% + 4px);
+  min-width: 136px;
+  max-width: min(240px, 88vw);
+  border: 1px solid var(--rs-border-strong);
+  border-radius: 8px;
+  padding: 5px;
   background: var(--rs-surface);
   box-shadow: var(--rs-shadow-pop);
 }
-.rs-highlight-more-items .rs-btn { justify-content: flex-start; border-color: transparent; }
+.rs-highlight-more-items > .rs-btn,
+.rs-highlight-more-items > a.rs-btn {
+  width: 100%;
+  box-sizing: border-box;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  color: var(--rs-ink-1);
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.rs-highlight-more-items > .rs-btn:hover:not(:disabled),
+.rs-highlight-more-items > a.rs-btn:hover {
+  background: var(--rs-surface-subtle);
+}
 .rs-hl-overflow-quote, .rs-hl-overflow-staging { display: none; }
 @container (max-width: 310px) {
   .rs-hl-direct-staging { display: none; }
@@ -2148,8 +2270,26 @@ select.rs-input {
 }
 `
 
+let cardMoreGlobalBound = false
+
 export function ensureRsThemeStyles(): void {
   if (typeof document === 'undefined' || !document.head) return
+  if (!cardMoreGlobalBound) {
+    cardMoreGlobalBound = true
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        const target = e.target as Node | null
+        const openDetails = document.querySelectorAll<HTMLDetailsElement>('details.rs-highlight-more[open]')
+        for (const el of openDetails) {
+          if (!target || !el.contains(target)) {
+            el.open = false
+          }
+        }
+      },
+      true,
+    )
+  }
   for (const oldId of LEGACY_STYLE_ELEMENT_IDS) {
     const legacy = document.getElementById(oldId)
     if (legacy) legacy.remove()

@@ -3,6 +3,7 @@ import type {
   ArchiveItem,
   ArchiveItemType,
   EpubBookSummary,
+  HighlightAnchorMeta,
   LookupMarkRecord,
   MindMapDoc,
   MiniDockChatCorner,
@@ -14,12 +15,17 @@ import type {
 import { rsApi } from './api.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from './icons.tsx'
 import { resizeMiniPanel, type MiniPanelLayout, type MiniPanelResizeEdge } from './mini-panel-geometry.ts'
-import { MindMapCanvas } from './mind/MindMapCanvas.tsx'
+import { MindMapCanvas, serializeMindSubtreeMermaid } from './mind/MindMapCanvas.tsx'
 import { EpubReaderEngine } from './reader/EpubReaderEngine.tsx'
 import { MarkdownReaderEngine } from './reader/MarkdownReaderEngine.tsx'
 import { PdfReaderEngine } from './reader/PdfReaderEngine.tsx'
 import { QuickQueryPanelBody } from './reader/QuickQueryFloatingWindow.tsx'
-import { SynapsePromptBoard } from './spaces/HighlightAndSynapseViews.tsx'
+import {
+  DEFAULT_TODO_REMINDER,
+  SynapsePromptBoard,
+  TodoReminderFields,
+} from './spaces/HighlightAndSynapseViews.tsx'
+import { VisualReplyCard } from './spaces/VisualChartsView.tsx'
 import type { ReadingSpaceUiStore } from './state.ts'
 
 const MINI_PANEL_EDGES = [
@@ -70,6 +76,21 @@ const MINI_PANEL_META: Record<
     matchingSpace: 'synapse',
     defaultWidth: 396,
     defaultHeight: 430,
+  },
+  charts: {
+    title: '可视画布浮窗',
+    shortTitle: '可视画布',
+    icon: 'charts',
+    matchingSpace: 'charts',
+    defaultWidth: 500,
+    defaultHeight: 450,
+  },
+  tools: {
+    title: '快捷工具浮窗',
+    shortTitle: '快捷工具',
+    icon: 'timer',
+    defaultWidth: 372,
+    defaultHeight: 340,
   },
   audio: {
     title: '音频朗读',
@@ -132,6 +153,54 @@ function MiniReaderBody({
         })
     : undefined
 
+  const handleMiniAutoCapture = async (input: {
+    selectedText: string
+    position?: number
+    endPosition?: number
+    pageNumber?: number
+    meta?: HighlightAnchorMeta
+    sectionPath?: string[]
+  }): Promise<OptimizedHighlight | null> => {
+    try {
+      const created = await rsApi.upsertHighlight({
+        archiveId: doc.archive?.id,
+        filePath: doc.notePath,
+        sourceTitle: doc.title,
+        content: input.selectedText,
+        color: ui.readerAutoMindColor,
+        style: ui.readerAutoMindStyle,
+        position: input.position,
+        endPosition: input.endPosition,
+        pageNumber: input.pageNumber,
+        meta: input.meta,
+      })
+      const preferredMapId = ui.readerAutoMindTargetMapId || ui.selectedMindMapId || undefined
+      const activeSel = ui.activeMindSelection
+      const targetNodeId =
+        activeSel && (!preferredMapId || activeSel.mindMapId === preferredMapId)
+          ? activeSel.nodeId
+          : undefined
+      const attached = await rsApi.autoAttachHighlightToMindMap({
+        highlightId: created.highlight.id,
+        mindMapId: preferredMapId,
+        groupMode: ui.readerAutoMindGroupMode,
+        writeAction: ui.readerAutoMindWriteAction,
+        targetNodeId,
+        sectionPath: input.sectionPath,
+      })
+      await loadDoc()
+      await onReloadOverview()
+      uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
+      if (ui.activeSpace !== 'mind') {
+        uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+      }
+      uiStore.showToast(`已自动划线并同步至《${attached.mindMap.title}》`)
+      return attached.highlight
+    } catch {
+      return null
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: 8, gap: 6 }}>
       <div
@@ -148,9 +217,28 @@ function MiniReaderBody({
         <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           《{doc.title}》
         </span>
-        <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', flexShrink: 0 }}>
-          {String(doc.itemType || doc.archive?.itemType || 'markdown').toUpperCase()}
-        </span>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <button
+            type="button"
+            className={ui.readerAutoMindEnabled ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-pill'}
+            aria-pressed={ui.readerAutoMindEnabled}
+            aria-label={ui.readerAutoMindEnabled ? '关闭划词入导图' : '划词入导图'}
+            title="开启后在原文浮窗中划选松手即自动高亮并同步写入思维导图"
+            onClick={() => uiStore.setReaderAutoMindEnabled(!ui.readerAutoMindEnabled)}
+            style={{ padding: '2px 7px', fontSize: 10.5 }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="mind"
+              label={ui.readerAutoMindEnabled ? '连划中' : '划词入图'}
+              size={11}
+            />
+          </button>
+          <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
+            {String(doc.itemType || doc.archive?.itemType || 'markdown').toUpperCase()}
+          </span>
+        </div>
       </div>
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -170,6 +258,7 @@ function MiniReaderBody({
             onReloadDoc={loadDoc}
             onReloadOverview={onReloadOverview}
             onInsertReference={handleInsertExcerpt}
+            onAutoCaptureSelection={handleMiniAutoCapture}
           />
         ) : doc.itemType === 'pdf' && doc.archive ? (
           <PdfReaderEngine
@@ -183,6 +272,7 @@ function MiniReaderBody({
             onReloadDoc={loadDoc}
             onReloadOverview={onReloadOverview}
             onInsertReference={handleInsertExcerpt}
+            onAutoCaptureSelection={handleMiniAutoCapture}
           />
         ) : (
           <MarkdownReaderEngine
@@ -200,6 +290,7 @@ function MiniReaderBody({
             onReloadDoc={loadDoc}
             onReloadOverview={onReloadOverview}
             onInsertReference={handleInsertExcerpt}
+            onAutoCaptureSelection={handleMiniAutoCapture}
           />
         )}
       </div>
@@ -210,9 +301,14 @@ function MiniReaderBody({
 function MiniMindBody({
   uiStore,
   onReloadOverview,
+  onInsertToComposer,
 }: {
   uiStore: ReadingSpaceUiStore
   onReloadOverview: () => Promise<void>
+  onInsertToComposer?: (
+    item: { id: string; label: string; serializedBlock: string },
+    plainDraftMode?: boolean,
+  ) => void
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [maps, setMaps] = useState<MindMapDoc[]>([])
@@ -229,7 +325,7 @@ function MiniMindBody({
 
   useEffect(() => {
     void loadMaps()
-  }, [loadMaps, ui.refreshTick])
+  }, [loadMaps, ui.refreshTick, ui.mindMapSyncSeq])
 
   const handleAutoGenFromReader = async () => {
     if (!ui.readerTarget) return
@@ -296,9 +392,22 @@ function MiniMindBody({
             uiStore={uiStore}
             compact
             focusedNodeId={ui.focusedMindNodeId}
+            onInsertToComposer={onInsertToComposer}
+            onCollaborateSubtree={
+              onInsertToComposer
+                ? (subNode) => {
+                    onInsertToComposer({
+                      id: `mind-sub:${activeMap.id}:${subNode.id}`,
+                      label: `导图分支 · ${subNode.text.slice(0, 12)}`,
+                      serializedBlock: `<readingspace-mindmap-subtree mapId="${activeMap.id}" nodeId="${subNode.id}" mapTitle="${activeMap.title}">\n\`\`\`mermaid\n${serializeMindSubtreeMermaid(subNode)}\n\`\`\`\n</readingspace-mindmap-subtree>\n请围绕《${activeMap.title}》中的「${subNode.text}」这一局部子分支帮我深入拆解下级论点、补充反例或完善结构。\n（提示：推演定稿后请优先调用 rs_propose_mindmap 传入 targetMindMapId="${activeMap.id}"、targetParentNodeId="${subNode.id}"、suggestedMode="append" 生成三模式授权写回卡片，方便我一键授权直接写回该导图分支，无需手工复制粘贴）`,
+                    })
+                  }
+                : undefined
+            }
             onChangeDoc={async (next) => {
               const saved = await rsApi.saveMindMap(next)
               setActiveMap(saved.mindMap)
+              uiStore.notifyMindMapMutated(saved.mindMap.id)
               await onReloadOverview()
             }}
           />
@@ -329,6 +438,390 @@ function MiniSynapseBody({
       onInsertToComposer={onInsertToComposer}
       compact
     />
+  )
+}
+
+export function QuickToolsPanelBody({
+  uiStore,
+  surface,
+  onSwitchToSynapseTab,
+  onPopOutSynapse,
+}: {
+  uiStore: ReadingSpaceUiStore
+  surface: 'quick_hub' | 'mini_dock'
+  onSwitchToSynapseTab?: () => void
+  onPopOutSynapse?: () => void
+}) {
+  const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
+  const [quickKind, setQuickKind] = useState<'note' | 'todo'>('note')
+  const [quickInput, setQuickInput] = useState('')
+  const [savingQuick, setSavingQuick] = useState(false)
+
+  const pom = state.pomodoro
+  const pomMm = String(Math.floor(Math.max(0, pom.secondsLeft) / 60)).padStart(2, '0')
+  const pomSs = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
+
+  const handleQuickSave = async () => {
+    if (!quickInput.trim() || savingQuick) return
+    setSavingQuick(true)
+    try {
+      await rsApi.upsertQuickNote({
+        kind: quickKind,
+        title: quickInput.trim().slice(0, 28),
+        content: quickInput.trim(),
+        tags: [quickKind === 'todo' ? '待办' : '闪念'],
+        ...(quickKind === 'todo' ? reminder : {}),
+      })
+      setQuickInput('')
+      setReminder(DEFAULT_TODO_REMINDER)
+      uiStore.bumpRefresh()
+      uiStore.showToast(quickKind === 'todo' ? '已创建阅读待办' : '已存入灵感闪念')
+    } catch (err) {
+      uiStore.showToast(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingQuick(false)
+    }
+  }
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        padding: surface === 'mini_dock' ? 10 : 0,
+        overflowY: surface === 'mini_dock' ? 'auto' : undefined,
+      }}
+    >
+      {/* 1. Pomodoro Focus Timer */}
+      <div style={{ display: 'grid', gap: 7, padding: 8, borderRadius: 10, background: 'var(--rs-surface-subtle)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div className="rs-segmented" role="group" aria-label="番茄时钟阶段">
+            {(
+              [
+                ['focus', 'target', '专注'],
+                ['shortBreak', 'clock', '小憩'],
+                ['longBreak', 'moon', '长休'],
+              ] as const
+            ).map(([phase, icon, label]) => (
+              <button
+                key={phase}
+                type="button"
+                className="rs-segmented-item"
+                data-active={pom.phase === phase}
+                aria-pressed={pom.phase === phase}
+                aria-label={label}
+                title={label}
+                onClick={() => uiStore.switchPomodoroPhase(phase)}
+              >
+                <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={icon} label={label} />
+              </button>
+            ))}
+          </div>
+          <span className="rs-num" style={{ fontSize: 23, fontWeight: 700 }}>
+            {pomMm}:{pomSs}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="rs-btn rs-btn-primary"
+            onClick={uiStore.togglePomodoroRunning}
+            aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+            title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+          >
+            <RsBtnLabel
+              mode={state.buttonDisplayMode}
+              iconStyle={state.iconStyle}
+              icon={pom.running ? 'pause' : 'play'}
+              label={pom.running ? '暂停' : pom.phase === 'focus' ? '开始专注' : '开始休息'}
+            />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            onClick={uiStore.resetPomodoro}
+            aria-label="重置番茄时钟"
+            title="重置番茄时钟"
+          >
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="undo" label="重置" />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-ghost"
+            aria-label={state.floatingPomodoroOpen ? '收起悬浮小钟' : '悬浮小钟'}
+            title={state.floatingPomodoroOpen ? '收起悬浮小钟' : '打开独立悬浮番茄小钟'}
+            aria-pressed={state.floatingPomodoroOpen}
+            style={{ marginLeft: 'auto' }}
+            onClick={() => {
+              uiStore.setFloatingPomodoroOpen(!state.floatingPomodoroOpen)
+              if (surface === 'quick_hub') uiStore.setQuickHubOpen(false)
+            }}
+          >
+            <RsBtnLabel
+              mode={state.buttonDisplayMode}
+              iconStyle={state.iconStyle}
+              icon="pin"
+              label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'}
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Instant QuickNote / Todo Capture */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.85 }}>快速记录</span>
+          <div style={{ display: 'inline-flex', gap: 4 }}>
+            {(
+              [
+                ['note', 'lightbulb', '灵感闪念'],
+                ['todo', 'checkSquare', '阅读待办'],
+              ] as const
+            ).map(([k, ic, lb]) => (
+              <button
+                key={k}
+                type="button"
+                className="rs-btn rs-btn-pill"
+                data-active={quickKind === k ? 'true' : 'false'}
+                aria-label={lb}
+                title={lb}
+                onClick={() => setQuickKind(k)}
+                style={{ padding: '2px 8px', fontSize: 10.5 }}
+              >
+                <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon={ic} label={lb} size={10.5} />
+              </button>
+            ))}
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 5 }}>
+          <input
+            type="text"
+            className="rs-input"
+            value={quickInput}
+            onChange={(e) => setQuickInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void handleQuickSave()}
+            placeholder={quickKind === 'todo' ? '输入待办事项，回车即存…' : '输入灵感闪念，回车即存…'}
+            style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '5px 8px' }}
+          />
+          <button
+            type="button"
+            className="rs-btn rs-btn-primary"
+            disabled={!quickInput.trim() || savingQuick}
+            aria-label="保存记录"
+            title="保存记录"
+            onClick={() => void handleQuickSave()}
+            style={{ padding: '5px 9px', fontSize: 11.5 }}
+          >
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
+          </button>
+        </div>
+        {quickKind === 'todo' && (
+          <TodoReminderFields uiStore={uiStore} value={reminder} onChange={setReminder} />
+        )}
+      </div>
+
+      {/* 3. Quick Launchers: Staging Board & Audio Control */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 4, borderTop: '1px solid var(--rs-border)' }}>
+        {surface === 'quick_hub' && onSwitchToSynapseTab ? (
+          <>
+            <button
+              type="button"
+              className="rs-btn rs-btn-secondary"
+              aria-label="查看速记板页签"
+              title="在快捷台内直接切换到速记板页签"
+              onClick={onSwitchToSynapseTab}
+              style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+            >
+              <RsBtnLabel
+                mode={state.buttonDisplayMode}
+                iconStyle={state.iconStyle}
+                icon="synapse"
+                label={`速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+                size={12}
+              />
+            </button>
+            {onPopOutSynapse && (
+              <button
+                type="button"
+                className="rs-btn rs-btn-ghost"
+                aria-label="在停靠角打开速记板"
+                title="在屏幕停靠角打开独立速记板浮窗"
+                onClick={onPopOutSynapse}
+                style={{ fontSize: 11.5 }}
+              >
+                <RsBtnLabel
+                  mode={state.buttonDisplayMode}
+                  iconStyle={state.iconStyle}
+                  icon="arrowDownLeft"
+                  label="弹出浮窗"
+                  size={11.5}
+                />
+              </button>
+            )}
+          </>
+        ) : (
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="打开速记板浮窗"
+            title="在停靠角展开速记板浮窗"
+            onClick={() => uiStore.openMiniPanel('synapse', true)}
+            style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
+          >
+            <RsBtnLabel
+              mode={state.buttonDisplayMode}
+              iconStyle={state.iconStyle}
+              icon="synapse"
+              label={`打开速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+              size={12}
+            />
+          </button>
+        )}
+
+        {state.audioQueue.length > 0 && (
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label={state.isPlaying ? '暂停朗读' : '继续朗读'}
+            title="控制当前语音朗读"
+            onClick={uiStore.togglePlayPause}
+            style={{ fontSize: 11.5 }}
+          >
+            <RsBtnLabel
+              mode={state.buttonDisplayMode}
+              iconStyle={state.iconStyle}
+              icon={state.isPlaying ? 'pause' : 'play'}
+              label={state.isPlaying ? '暂停朗读' : '继续朗读'}
+              size={12}
+            />
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function QuickChartsPanelBody({
+  uiStore,
+  sessionId,
+  surface,
+  onRequestCloseHub,
+}: {
+  uiStore: ReadingSpaceUiStore
+  sessionId?: string
+  surface: 'quick_hub' | 'mini_dock'
+  onRequestCloseHub?: () => void
+}) {
+  const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const [chartCursor, setChartCursor] = useState(0)
+  const sid = sessionId || state.activeChatSessionId || undefined
+  const sessionCharts =
+    sid && state.sessionVisualWidgets[sid]
+      ? [...state.sessionVisualWidgets[sid]]
+          .filter((c) => !uiStore.isVisualWidgetDismissed(c.id))
+          .reverse()
+      : []
+
+  useEffect(() => {
+    if (state.quickHubFocusChartId && sessionCharts.length > 0) {
+      const idx = sessionCharts.findIndex((c) => c.id === state.quickHubFocusChartId)
+      setChartCursor(idx >= 0 ? idx : 0)
+    } else if (chartCursor >= sessionCharts.length && sessionCharts.length > 0) {
+      setChartCursor(0)
+    }
+  }, [state.quickHubFocusChartId, sessionCharts.length, chartCursor])
+
+  const currentChart = sessionCharts[chartCursor] ?? sessionCharts[0]
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: surface === 'mini_dock' ? 10 : 0,
+        flex: surface === 'mini_dock' ? 1 : undefined,
+        minHeight: 0,
+        overflowY: surface === 'mini_dock' ? 'auto' : undefined,
+      }}
+    >
+      {sessionCharts.length > 1 && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <button
+            type="button"
+            className="rs-btn rs-btn-ghost"
+            disabled={chartCursor <= 0}
+            aria-label="上一张图表"
+            title="查看更新的一张图表"
+            onClick={() => setChartCursor((c) => Math.max(0, c - 1))}
+          >
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronLeft" label="上一张" size={11.5} />
+          </button>
+          <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+            第 {chartCursor + 1} / {sessionCharts.length} 张
+          </span>
+          <button
+            type="button"
+            className="rs-btn rs-btn-ghost"
+            disabled={chartCursor >= sessionCharts.length - 1}
+            aria-label="下一张图表"
+            title="查看更早的一张图表"
+            onClick={() => setChartCursor((c) => Math.min(sessionCharts.length - 1, c + 1))}
+          >
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronRight" label="下一张" size={11.5} />
+          </button>
+        </div>
+      )}
+
+      {currentChart ? (
+        <VisualReplyCard
+          key={currentChart.id}
+          uiStore={uiStore}
+          widget={currentChart}
+          surface="quick_hub"
+          onDeleteSaved={(targetId) => void uiStore.dismissVisualWidgets(targetId)}
+        />
+      ) : (
+        <div
+          style={{
+            padding: '18px 12px',
+            borderRadius: 10,
+            background: 'var(--rs-surface-subtle)',
+            textAlign: 'center',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <RsIcon name="charts" mode={state.iconStyle} size={22} />
+          <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视画布内容</div>
+          <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+            在对话中触发可视化回复后，最新图表可在此处或停靠角即时查看。
+          </div>
+          <button
+            type="button"
+            className="rs-btn rs-btn-secondary"
+            aria-label="打开可视画布侧栏"
+            title="打开右侧栏「可视画布」Tab 查看收藏图表库与设置"
+            onClick={() => {
+              onRequestCloseHub?.()
+              uiStore.openVisualChartsSidebar({ subTab: 'saved' })
+            }}
+          >
+            <RsBtnLabel
+              mode={state.buttonDisplayMode}
+              iconStyle={state.iconStyle}
+              icon="sidebar"
+              label="打开图表库与设置"
+              size={11.5}
+            />
+          </button>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -882,6 +1375,26 @@ export function FloatingMiniDock({
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [draft, setDraft] = useState<{ id: MiniDockPanelId; layout: MiniPanelLayout } | null>(null)
   const [chatSafeTop, setChatSafeTop] = useState<number>(62)
+  const [dockMenuOpen, setDockMenuOpen] = useState(false)
+  const dockMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!dockMenuOpen || typeof document === 'undefined') return
+    const onPointerDown = (e: PointerEvent) => {
+      if (dockMenuRef.current && !dockMenuRef.current.contains(e.target as Node)) {
+        setDockMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDockMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [dockMenuOpen])
   const dragRef = useRef<{
     id: MiniDockPanelId
     startX: number
@@ -964,7 +1477,8 @@ export function FloatingMiniDock({
     return true
   })
 
-  if (visibleIds.length === 0) return null
+  const showPersistentChatCorner = !insideWorkbench && ui.persistentMiniDock !== false
+  if (visibleIds.length === 0 && !showPersistentChatCorner) return null
 
   const expandedIds = visibleIds.filter((id) => !ui.miniPanels[id].collapsed)
   // Inside workbench, collapsed capsules live inside `WorkbenchMiniDockTray` in the topbar, so if nothing is expanded we render nothing here!
@@ -976,9 +1490,14 @@ export function FloatingMiniDock({
   const isLeftCorner = !insideWorkbench && (chatCorner === 'bottom-left' || chatCorner === 'top-left')
   const bottomClearance = ui.floatingPomodoroOpen && !isLeftCorner ? 144 : 18
 
-  const cycleCorner = () => {
-    const order: MiniDockChatCorner[] = ['bottom-right', 'top-right', 'bottom-left', 'top-left']
-    const next = order[(order.indexOf(chatCorner) + 1) % order.length]
+  const activeSessionChartsCount =
+    ui.activeChatSessionId && ui.sessionVisualWidgets[ui.activeChatSessionId]
+      ? ui.sessionVisualWidgets[ui.activeChatSessionId].filter((c) => !uiStore.isVisualWidgetDismissed(c.id)).length
+      : 0
+  const pomMm = String(Math.floor(Math.max(0, ui.pomodoro.secondsLeft) / 60)).padStart(2, '0')
+  const pomSs = String(Math.max(0, ui.pomodoro.secondsLeft) % 60).padStart(2, '0')
+
+  const selectCorner = (next: MiniDockChatCorner) => {
     uiStore.setMiniDockChatCorner(next, true)
     const labelMap: Record<MiniDockChatCorner, string> = {
       'bottom-right': '右下角',
@@ -1021,24 +1540,197 @@ export function FloatingMiniDock({
             pointerEvents: 'auto',
           }}
         >
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            aria-label="切换迷你浮窗停靠角"
-            title="点击切换迷你浮窗停靠角（右下 / 右上 / 左下 / 左上）"
-            onClick={cycleCorner}
-            style={{
-              ...noDragRegionStyle,
-              height: 30,
-              padding: '0 8px',
-              background: 'var(--rs-surface)',
-              border: '1px solid var(--rs-border-strong)',
-              boxShadow: 'var(--rs-shadow-card)',
-              fontSize: 11,
-            }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label="停靠角" size={11.5} />
-          </button>
+          <div ref={dockMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              data-active={dockMenuOpen ? 'true' : 'false'}
+              aria-expanded={dockMenuOpen}
+              aria-label="打开停靠角菜单"
+              title="停靠角：随时唤起速记板、可视画布、快捷工具等模块或切换停靠方位"
+              onClick={() => setDockMenuOpen((v) => !v)}
+              style={{
+                ...noDragRegionStyle,
+                height: 30,
+                padding: '0 9px',
+                background: 'var(--rs-surface)',
+                border: dockMenuOpen ? '1.5px solid var(--rs-accent)' : '1px solid var(--rs-border-strong)',
+                boxShadow: 'var(--rs-shadow-card)',
+                fontSize: 11.5,
+              }}
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label="停靠角" size={12} />
+              {visibleIds.length === 0 && (ui.synapseStagingBadge > 0 || activeSessionChartsCount > 0) && ui.buttonDisplayMode !== 'icon' && (
+                <span
+                  className="rs-num"
+                  style={{
+                    padding: '0 5px',
+                    borderRadius: 999,
+                    fontSize: 10,
+                    background: 'var(--rs-accent-soft)',
+                    color: 'var(--rs-accent)',
+                  }}
+                >
+                  {ui.synapseStagingBadge + activeSessionChartsCount}
+                </span>
+              )}
+            </button>
+
+            {dockMenuOpen && (
+              <div
+                role="menu"
+                aria-label="停靠角模块与方位菜单"
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  ...(isBottomCorner ? { bottom: 'calc(100% + 8px)' } : { top: 'calc(100% + 8px)' }),
+                  ...(isLeftCorner ? { left: 0 } : { right: 0 }),
+                  width: 248,
+                  padding: 10,
+                  borderRadius: 12,
+                  background: 'var(--rs-surface)',
+                  border: '1px solid var(--rs-border-strong)',
+                  boxShadow: 'var(--rs-shadow-pop)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  zIndex: 40,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)', paddingInline: 4 }}>
+                  停靠模块（点击展开或收起）
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  {(['tools', 'synapse', 'charts', 'mind', 'reader', 'query', 'audio'] as MiniDockPanelId[]).map(
+                    (pid) => {
+                      const pMeta = MINI_PANEL_META[pid]
+                      const pSlot = ui.miniPanels[pid]
+                      const isOpen = Boolean(pSlot?.open)
+                      const isExpanded = isOpen && !pSlot.collapsed
+                      const itemBadge =
+                        pid === 'synapse' && ui.synapseStagingBadge > 0
+                          ? String(ui.synapseStagingBadge)
+                          : pid === 'charts' && activeSessionChartsCount > 0
+                            ? String(activeSessionChartsCount)
+                            : pid === 'tools' && ui.pomodoro.running
+                              ? `${pomMm}:${pomSs}`
+                              : pid === 'audio' && ui.isPlaying
+                                ? '播报'
+                                : null
+                      return (
+                        <div
+                          key={pid}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="rs-nav-item"
+                            aria-label={`${isExpanded ? '折叠' : '打开'}${pMeta.shortTitle}`}
+                            title={isExpanded ? `折叠「${pMeta.shortTitle}」` : `在停靠角展开「${pMeta.shortTitle}」`}
+                            onClick={() => {
+                              if (isExpanded) {
+                                uiStore.toggleMiniPanelCollapsed(pid)
+                              } else {
+                                uiStore.openMiniPanel(pid, true)
+                                setDockMenuOpen(false)
+                              }
+                            }}
+                            style={{
+                              flex: 1,
+                              justifyContent: 'space-between',
+                              padding: '5px 8px',
+                              fontSize: 12,
+                              borderRadius: 8,
+                              background: isExpanded ? 'var(--rs-accent-soft)' : 'transparent',
+                              color: isExpanded ? 'var(--rs-accent)' : 'var(--rs-ink-1)',
+                              fontWeight: isOpen ? 600 : 500,
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <RsIcon name={pMeta.icon} mode={ui.iconStyle} size={13} />
+                              <span>{pMeta.shortTitle}</span>
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              {itemBadge && (
+                                <span
+                                  className="rs-num"
+                                  style={{
+                                    padding: '0 5px',
+                                    borderRadius: 999,
+                                    fontSize: 10,
+                                    background: 'var(--rs-surface-subtle)',
+                                    color: 'var(--rs-ink-2)',
+                                  }}
+                                >
+                                  {itemBadge}
+                                </span>
+                              )}
+                              {isOpen && (
+                                <span style={{ fontSize: 10.5, color: isExpanded ? 'var(--rs-accent)' : 'var(--rs-ink-3)' }}>
+                                  {isExpanded ? '展开中' : '胶囊'}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                          {isOpen && (
+                            <button
+                              type="button"
+                              className="rs-btn rs-btn-ghost"
+                              aria-label={`关闭${pMeta.shortTitle}`}
+                              title={`关闭${pMeta.shortTitle}浮窗`}
+                              onClick={() => uiStore.closeMiniPanel(pid)}
+                              style={{ padding: '4px 5px' }}
+                            >
+                              <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    },
+                  )}
+                </div>
+
+                <div style={{ borderTop: '1px solid var(--rs-border)', paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)', paddingInline: 4 }}>
+                    停靠方位
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    {(
+                      [
+                        ['bottom-right', '右下角'],
+                        ['top-right', '右上角'],
+                        ['bottom-left', '左下角'],
+                        ['top-left', '左上角'],
+                      ] as Array<[MiniDockChatCorner, string]>
+                    ).map(([cKey, cLabel]) => {
+                      const active = chatCorner === cKey
+                      return (
+                        <button
+                          key={cKey}
+                          type="button"
+                          className="rs-btn rs-btn-pill"
+                          data-active={active ? 'true' : 'false'}
+                          aria-label={`停靠至${cLabel}`}
+                          title={`将停靠角移至屏幕${cLabel}`}
+                          onClick={() => {
+                            selectCorner(cKey)
+                            setDockMenuOpen(false)
+                          }}
+                          style={{ justifyContent: 'center', padding: '4px 6px', fontSize: 11 }}
+                        >
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={cLabel} size={11} />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           {visibleIds.map((id) => {
             const slot = ui.miniPanels[id]
@@ -1046,9 +1738,13 @@ export function FloatingMiniDock({
             const badge =
               id === 'synapse' && ui.synapseStagingBadge > 0
                 ? ui.synapseStagingBadge
-                : id === 'audio' && ui.isPlaying
-                  ? '播报中'
-                  : null
+                : id === 'charts' && activeSessionChartsCount > 0
+                  ? activeSessionChartsCount
+                  : id === 'tools' && ui.pomodoro.running
+                    ? `${pomMm}:${pomSs}`
+                    : id === 'audio' && ui.isPlaying
+                      ? '播报中'
+                      : null
 
             return (
               <div
@@ -1188,7 +1884,7 @@ export function FloatingMiniDock({
                   position: 'relative',
                   boxSizing: 'border-box',
                   width: '100%',
-                  height: layout.height ?? (id === 'audio' ? undefined : meta.defaultHeight),
+                  height: layout.height ?? (id === 'audio' || id === 'tools' ? undefined : meta.defaultHeight),
                   maxHeight: 'calc(100vh - 120px)',
                   transform: `translate(${layout.x}px, ${layout.y}px)`,
                   pointerEvents: 'auto',
@@ -1319,7 +2015,13 @@ export function FloatingMiniDock({
                       onSavedArtifact={() => void onReloadOverview()}
                     />
                   )}
-                  {id === 'mind' && <MiniMindBody uiStore={uiStore} onReloadOverview={onReloadOverview} />}
+                  {id === 'mind' && (
+                    <MiniMindBody
+                      uiStore={uiStore}
+                      onReloadOverview={onReloadOverview}
+                      onInsertToComposer={onInsertToComposer}
+                    />
+                  )}
                   {id === 'reader' && (
                     <MiniReaderBody
                       uiStore={uiStore}
@@ -1332,6 +2034,18 @@ export function FloatingMiniDock({
                       uiStore={uiStore}
                       onReloadOverview={onReloadOverview}
                       onInsertToComposer={onInsertToComposer}
+                    />
+                  )}
+                  {id === 'charts' && (
+                    <QuickChartsPanelBody
+                      uiStore={uiStore}
+                      surface="mini_dock"
+                    />
+                  )}
+                  {id === 'tools' && (
+                    <QuickToolsPanelBody
+                      uiStore={uiStore}
+                      surface="mini_dock"
                     />
                   )}
                   {id === 'audio' && <MiniAudioBody uiStore={uiStore} />}

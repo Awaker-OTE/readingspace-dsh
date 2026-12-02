@@ -27,6 +27,7 @@ import { ArchiveSpaceView, ReaderSpaceView } from './spaces/ArchiveAndReaderView
 import { HighlightSpaceView, SynapseSpaceView } from './spaces/HighlightAndSynapseViews.tsx'
 import { AudioSpaceView, DataSpaceView, HomeSpaceView } from './spaces/HomeAndDataViews.tsx'
 import { MindSpaceView, SettingsSpaceView } from './spaces/MindAndSettingsViews.tsx'
+import { CrossSpaceTransferModal } from './spaces/CrossSpaceTransferPopover.tsx'
 import { VisualChartSpaceView } from './spaces/VisualChartsView.tsx'
 import { canUseLocalEdgeCompanion, type ReadingSpaceUiStore } from './state.ts'
 import { ensureRsThemeStyles, RS_SKIN_DEFINITIONS, RS_THEME_DEFINITIONS, useResolvedColorScheme } from './theme.tsx'
@@ -197,11 +198,19 @@ export function ReadingSpaceWorkbench({
           archiveSortOrder: res.config.archiveSortOrder,
           highlightSortBy: res.config.highlightSortBy,
           highlightViewMode: res.config.highlightViewMode,
+          highlightCardLayout: res.config.highlightCardLayout,
           highlightSortOrder: res.config.highlightSortOrder,
           showCardTimestamp: res.config.showCardTimestamp,
+          showCardTags: res.config.showCardTags,
+          readingStatusStyles: res.config.readingStatusStyles,
           homeWidgets: res.config.homeWidgets,
           synapseConvertBehavior: res.config.synapseConvertBehavior,
-                  miniDockChatCorner: res.config.miniDockChatCorner,
+          miniDockChatCorner: res.config.miniDockChatCorner,
+          persistentMiniDock: res.config.persistentMiniDock,
+          readerAutoMindStyle: res.config.readerAutoMindStyle,
+          readerAutoMindColor: res.config.readerAutoMindColor,
+          readerAutoMindGroupMode: res.config.readerAutoMindGroupMode,
+          readerAutoMindWriteAction: res.config.readerAutoMindWriteAction,
           pomodoroSoundEnabled: res.config.pomodoroSoundEnabled,
           uiSkin: res.config.uiSkin,
           heatmapPalette: res.config.heatmapPalette,
@@ -1371,6 +1380,7 @@ export function ReadingSpaceWorkbench({
           </div>
         </div>
       )}
+      <CrossSpaceTransferModal uiStore={uiStore} />
     </div>
   )
 }

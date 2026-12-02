@@ -521,9 +521,15 @@ export function QuickQueryPanelBody({
       meta: queryCtx.meta,
       comment: answerMd.trim().slice(0, 600),
     })
-    const attached = await rsApi.attachHighlightToMindMap(highlight.id)
+    const selMind = ui.activeMindSelection
+    const attached = await rsApi.attachHighlightToMindMap(
+      highlight.id,
+      selMind?.mindMapId,
+      selMind?.nodeId,
+    )
     uiStore.bumpRefresh()
     uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
+    uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
     uiStore.showToast(
       attached.alreadyAttached
         ? `导图已存在该节点，已为你定位闪烁`
@@ -1029,6 +1035,28 @@ export function QuickQueryPanelBody({
           title="加入思维导图"
         >
           <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
+        </button>
+
+        <button
+          type="button"
+          className="rs-btn rs-btn-pill"
+          disabled={!answerMd.trim()}
+          onClick={() =>
+            uiStore.openTransferModal(
+              {
+                title: queryCtx.selectedText.slice(0, 36),
+                content: queryCtx.selectedText,
+                note: answerMd.trim().slice(0, 800),
+                sourceTitle: queryCtx.bookTitle || 'AI 速查',
+                archiveId: queryCtx.archiveId,
+              },
+              'mind',
+            )
+          }
+          aria-label="定点流转至导图或空间"
+          title="将原句与当前词典/AI 解析定点挂入指定思维导图节点、文献批注或闪念待办"
+        >
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转" size={11.5} />
         </button>
 
         <button

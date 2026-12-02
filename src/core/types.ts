@@ -28,7 +28,7 @@ export type SpaceId =
  * Top-row horizontal collapsible floating mini-windows (`FloatingMiniDock`).
  * Automatically hides whichever panel matches the currently active main SpaceId.
  */
-export type MiniDockPanelId = 'reader' | 'mind' | 'query' | 'synapse' | 'audio'
+export type MiniDockPanelId = 'reader' | 'mind' | 'query' | 'synapse' | 'audio' | 'charts' | 'tools'
 
 export type ArchiveItemType = 'markdown' | 'article' | 'book' | 'pdf' | 'epub'
 export type ReadingStatus = 'unread' | 'reading' | 'finished'
@@ -153,6 +153,8 @@ export interface OptimizedComment {
   localEdited?: boolean
   /** Preserved original WeRead thought text before local edit, shown on demand for comparison or 1-click restore */
   wereadOriginalContent?: string
+  /** Attached image paths (`.reading-space/media-assets/...`) or DataURLs on this annotation comment */
+  images?: string[]
 }
 
 // ── Cross-Format Precision Anchor Metadata (Compatible with Obsidian ReadingSpace shards) ──
@@ -250,6 +252,8 @@ export interface OptimizedHighlight {
   style?: AnnotationStyle
   color?: HighlightColor
   comments?: OptimizedComment[]
+  /** Optional user-attached images on the highlight card itself */
+  images?: string[]
   tags?: string[]
   linkedMindMapIds?: string[]
   lastSeen?: number
@@ -331,6 +335,7 @@ export interface QuickNotePayload {
   title: string
   content: string
   tags: string[]
+  images?: string[]
   sourceContext?: QuickNoteSourceContext
   createdAt?: string
   updatedAt?: string
@@ -353,6 +358,7 @@ export interface QuickNoteRecord {
   title: string
   content: string
   tags: string[]
+  images?: string[]
   sourceContext?: QuickNoteSourceContext
   createdAt: string
   updatedAt: string
@@ -365,6 +371,7 @@ export interface SynapsePromptItem {
   title: string
   content: string
   tags: string[]
+  images?: string[]
   sourceRef?: string
   sourceUrl?: string
   sourceTitle?: string
@@ -390,6 +397,7 @@ export type ToolbarId =
   | 'reader-toolbar'
   | 'reader-card-toolbar'
   | 'mindmap-toolbar'
+  | 'mind-node-toolbar'
   | 'synapse-toolbar'
 
 export type ReaderPageWidth = 'narrow' | 'standard' | 'wide' | 'full'
@@ -664,6 +672,8 @@ export interface MindMapNode {
   freeY?: number
   /** XMind-style priority & status badges: `'P1' | 'P2' | 'P3' | 'star' | 'question' | 'done'` */
   markers?: string[]
+  /** Optional attached image DataURL or local asset URL rendered inside the node card */
+  imageUrl?: string
   linkedHighlightId?: string
   linkedArchiveId?: string
   children: MindMapNode[]
@@ -909,6 +919,47 @@ export interface IntegrationsConfig {
   didaSyncDelete?: boolean
 }
 
+export type HighlightCardLayout = 'grid' | 'masonry'
+
+export type ExcerptAutoMindGroupMode = 'selected-node' | 'toc-chapter' | 'root'
+
+export type ExcerptAutoMindWriteAction = 'child' | 'merge'
+
+export interface ReadingStatusStyleItem {
+  color: string
+  icon: string
+}
+
+export type ReadingStatusStylesConfig = Record<ReadingStatus, ReadingStatusStyleItem>
+
+export const DEFAULT_READING_STATUS_STYLES: ReadingStatusStylesConfig = {
+  reading: { color: '#2563EB', icon: 'reader' },
+  unread: { color: '#D97706', icon: 'clock' },
+  finished: { color: '#059669', icon: 'check' },
+}
+
+export function normalizeReadingStatusStyles(raw: unknown): ReadingStatusStylesConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Partial<Record<ReadingStatus, Partial<ReadingStatusStyleItem>>>) : {}
+  const normOne = (key: ReadingStatus): ReadingStatusStyleItem => {
+    const def = DEFAULT_READING_STATUS_STYLES[key]
+    const item = src[key]
+    const color =
+      typeof item?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color.trim())
+        ? item.color.trim().toUpperCase()
+        : def.color
+    const icon =
+      typeof item?.icon === 'string' && /^[a-zA-Z][a-zA-Z0-9]{1,28}$/.test(item.icon.trim())
+        ? item.icon.trim()
+        : def.icon
+    return { color, icon }
+  }
+  return {
+    reading: normOne('reading'),
+    unread: normOne('unread'),
+    finished: normOne('finished'),
+  }
+}
+
 export interface ReadingSpacePluginConfig {
   chatAliases?: string[]
   chatPrompts?: import('./chat-shortcuts.ts').ChatPromptEntry[]
@@ -953,16 +1004,32 @@ export interface ReadingSpacePluginConfig {
   /** Default sort field in Highlight Cards Space when viewing all books (`'updated'` by default). */
   highlightSortBy?: HighlightSortBy
   highlightViewMode?: ArchiveViewMode
+  /** Preferred layout when `highlightViewMode === 'card'` (`'grid'` | `'masonry'`, `'grid'` by default). */
+  highlightCardLayout?: HighlightCardLayout
   /** Default sort direction in Highlight Cards Space (`'desc'` by default). */
   highlightSortOrder?: SortDirection
   /** Whether to show timestamps directly on highlight/archive card faces (`false` by default). */
   showCardTimestamp?: boolean
+  /** Whether to show `#tag` chips directly on highlight card corners (`false` by default; tags live in `更多 -> 标签`). */
+  showCardTags?: boolean
+  /** User-customizable colors and icons for each reading status (`reading` / `unread` / `finished`). */
+  readingStatusStyles?: ReadingStatusStylesConfig
   /** Customizable iPhone-style Home Overview widget layout (order, visibility, S/M/L size). */
   homeWidgets?: HomeWidgetLayoutItem[]
   /** Default action when converting a Synapse staging item into a QuickNote/Todo (`'ask'` | `'move'` | `'keep'`). */
   synapseConvertBehavior?: SynapseConvertBehavior
   /** Default corner anchor for collapsed FloatingMiniDock capsules when viewing DSH Chat (`'bottom-right'` by default). */
   miniDockChatCorner?: MiniDockChatCorner
+  /** Whether the `停靠角` launcher capsule stays persistently visible in DSH Chat even when all mini-panels are closed (`true` by default). */
+  persistentMiniDock?: boolean
+  /** Preferred annotation style for Reader continuous `划词入导图` mode (`'highlight'` by default). */
+  readerAutoMindStyle?: AnnotationStyle
+  /** Preferred highlight color for Reader continuous `划词入导图` mode (`'yellow'` by default). */
+  readerAutoMindColor?: HighlightColor
+  /** Grouping strategy for Reader continuous `划词入导图` mode (`'selected-node'` by default). */
+  readerAutoMindGroupMode?: ExcerptAutoMindGroupMode
+  /** Node write mode for Reader continuous `划词入导图` mode (`'child'` by default, or `'merge'` into target card). */
+  readerAutoMindWriteAction?: ExcerptAutoMindWriteAction
   /** Whether Pomodoro phase completion plays a gentle chime (`true` by default). */
   pomodoroSoundEnabled?: boolean
   /** Default speech playback rate (`0.75` - `2.5`). */

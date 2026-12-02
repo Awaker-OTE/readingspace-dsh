@@ -10,8 +10,10 @@ import type {
   MindMapNode,
   MindRelationship,
 } from '../../core/types.ts'
+import { TOOLBAR_REGISTRY } from '../../core/toolbar-registry.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
+import { resolveStoredMediaSrc, uploadClientImageFile } from '../spaces/HighlightImageLightbox.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.tsx'
 
@@ -91,6 +93,7 @@ interface NodeMetric {
   noteLines: string[]
   markers: Array<{ id: string; label: string; bg: string; fg: string }>
   hasExcerptBadge: boolean
+  hasImage: boolean
 }
 
 interface LayoutNodeBox {
@@ -196,29 +199,33 @@ function estimateNodeSize(node: MindMapNode, depth: number, cardStyle: MindCardS
   const markerStripPx = markers.length > 0 ? markers.length * 22 + 6 : 0
 
   const hasExcerptBadge = Boolean(node.linkedHighlightId || node.linkedArchiveId)
+  const hasImage = Boolean(node.imageUrl)
+  const badgeReservePx = hasExcerptBadge ? 22 : 0
 
-  const firstLineTitlePx = measureTextPx(titleLines[0] || '', titleFont) + markerStripPx
+  const firstLineTitlePx = measureTextPx(titleLines[0] || '', titleFont) + markerStripPx + badgeReservePx
   const restLinesMaxPx = titleLines
     .slice(1)
     .reduce((m, ln) => Math.max(m, measureTextPx(ln, titleFont)), 0)
   const titleMaxPx = Math.max(48, firstLineTitlePx, restLinesMaxPx)
   const noteMaxPx = noteLines.reduce((m, ln) => Math.max(m, measureTextPx(ln, noteFont)), 0)
-  const badgeMinInnerPx = hasExcerptBadge ? 146 : 0
+  const badgeMinInnerPx = hasExcerptBadge ? 64 : 0
+  const imageMinInnerPx = hasImage ? 152 : 0
 
   const padX = depth === 0 ? (isCompactStyle ? 18 : 22) : cardStyle === 'filled-pill' ? 18 : isCompactStyle ? 11 : 15
-  const innerRequiredW = Math.max(titleMaxPx, noteMaxPx, badgeMinInnerPx)
+  const innerRequiredW = Math.max(titleMaxPx, noteMaxPx, badgeMinInnerPx, imageMinInnerPx)
   const w = Math.max(depth === 0 ? 132 : isCompactStyle ? 98 : 114, Math.min(324, Math.ceil(innerRequiredW + padX * 2)))
 
   const titleLineH = depth === 0 ? (isCompactStyle ? 19 : 21) : isCompactStyle ? 16.5 : 18.5
   const topBottomPad = depth === 0 ? (isCompactStyle ? 16 : 20) : isCompactStyle ? 10 : 15
   const noteBlockH = noteLines.length > 0 ? 9 + noteLines.length * (isCompactStyle ? 14 : 15.5) : 0
-  const badgeBlockH = hasExcerptBadge ? 24 : 0
+  const imageBlockH = hasImage ? (isCompactStyle ? 84 : 100) : 0
+  const badgeBlockH = 0
   const h = Math.max(
     depth === 0 ? (isCompactStyle ? 38 : 44) : isCompactStyle ? 30 : 36,
-    Math.ceil(topBottomPad + titleLines.length * titleLineH + noteBlockH + badgeBlockH),
+    Math.ceil(topBottomPad + titleLines.length * titleLineH + noteBlockH + imageBlockH + badgeBlockH),
   )
 
-  return { w, h, titleLines, noteLines, markers, hasExcerptBadge }
+  return { w, h, titleLines, noteLines, markers, hasExcerptBadge, hasImage }
 }
 
 function computeMindMapLayout(
@@ -561,6 +568,18 @@ function serializeMindMapToMarkdown(doc: MindMapDoc): string {
   return lines.join('\n')
 }
 
+export function serializeMindSubtreeMermaid(subRoot: MindMapNode): string {
+  const lines = ['mindmap']
+  const walk = (n: MindMapNode, depth: number) => {
+    const pad = '  '.repeat(depth)
+    const safe = n.text.replace(/[()[\]{}"`]/g, ' ').trim() || '节点'
+    lines.push(depth === 1 ? `${pad}root((${safe}))` : `${pad}${safe}`)
+    for (const c of n.children ?? []) walk(c, depth + 1)
+  }
+  walk(subRoot, 1)
+  return lines.join('\n')
+}
+
 export interface MindMapCanvasProps {
   doc: MindMapDoc
   uiStore: ReadingSpaceUiStore
@@ -568,6 +587,10 @@ export interface MindMapCanvasProps {
   focusedNodeId?: string | null
   onChangeDoc: (nextDoc: MindMapDoc) => Promise<void> | void
   onCollaborateSubtree?: (subtreeNode: MindMapNode) => void
+  onInsertToComposer?: (
+    item: { id: string; label: string; serializedBlock: string },
+    plainDraftMode?: boolean,
+  ) => void
 }
 
 export function MindMapCanvas({
@@ -577,6 +600,7 @@ export function MindMapCanvas({
   focusedNodeId,
   onChangeDoc,
   onCollaborateSubtree,
+  onInsertToComposer,
 }: MindMapCanvasProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -590,6 +614,30 @@ export function MindMapCanvas({
   const [pointerMode, setPointerMode] = useState<'pan' | 'select'>('pan')
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [styleMenuOpen, setStyleMenuOpen] = useState(false)
+  const styleMenuRef = useRef<HTMLDivElement | null>(null)
+  const exportMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!styleMenuOpen && !exportMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node
+      if (styleMenuOpen && !styleMenuRef.current?.contains(target)) setStyleMenuOpen(false)
+      if (exportMenuOpen && !exportMenuRef.current?.contains(target)) setExportMenuOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setStyleMenuOpen(false)
+        setExportMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [styleMenuOpen, exportMenuOpen])
 
   // Cross-branch Relationship Linking Mode
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null)
@@ -599,6 +647,16 @@ export function MindMapCanvas({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editText, setEditText] = useState('')
   const [editNote, setEditNote] = useState('')
+  const [nodeToolbarOpen, setNodeToolbarOpen] = useState(false)
+  const [nodeColorPickerOpen, setNodeColorPickerOpen] = useState(false)
+  const [previewNodeImage, setPreviewNodeImage] = useState<{
+    nodeId: string
+    url: string
+    title: string
+  } | null>(null)
+  const nodeImageInputRef = useRef<HTMLInputElement | null>(null)
+  const imageTargetNodeIdRef = useRef<string | null>(null)
+  const justDraggedRef = useRef(false)
 
   const undoStackRef = useRef<MindMapDoc[]>([])
   const redoStackRef = useRef<MindMapDoc[]>([])
@@ -663,19 +721,45 @@ export function MindMapCanvas({
     if (prevDocIdRef.current !== doc.id) {
       prevDocIdRef.current = doc.id
       setSelectedIds([doc.root.id])
+      uiStore.setActiveMindSelection({
+        mindMapId: doc.id,
+        nodeId: doc.root.id,
+        nodeText: cleanNodeTitleText(doc.root.text) || '中心主题',
+      })
       setLinkingFromId(null)
       undoStackRef.current = []
       redoStackRef.current = []
       requestAnimationFrame(() => fitView())
     }
-  }, [doc.id, doc.root.id, fitView])
+  }, [doc.id, doc.root.id, doc.root.text, fitView, uiStore])
+
+  const selectUserNode = useCallback(
+    (nodeId: string) => {
+      setSelectedIds([nodeId])
+      const found = findNodeAnywhere(doc, nodeId)
+      if (found) {
+        uiStore.setActiveMindSelection({
+          mindMapId: doc.id,
+          nodeId,
+          nodeText: cleanNodeTitleText(found.node.text) || '导图节点',
+        })
+      }
+    },
+    [doc, uiStore],
+  )
 
   useEffect(() => {
     if (!focusedNodeId) return
     const box = layout.byId.get(focusedNodeId)
     const el = containerRef.current
     if (box && el) {
-      setSelectedIds([focusedNodeId])
+      const keepParentSelected =
+        ui.readerAutoMindEnabled &&
+        ui.readerAutoMindGroupMode === 'selected-node' &&
+        ui.readerAutoMindWriteAction === 'child'
+      if (!keepParentSelected) {
+        setSelectedIds([focusedNodeId])
+      }
       const cw = el.clientWidth || 600
       const ch = el.clientHeight || 360
       setPan({
@@ -683,7 +767,14 @@ export function MindMapCanvas({
         y: Math.round(ch / 2 - (box.y + box.h / 2) * zoom),
       })
     }
-  }, [focusedNodeId, layout.byId, zoom])
+  }, [
+    focusedNodeId,
+    layout.byId,
+    zoom,
+    ui.readerAutoMindEnabled,
+    ui.readerAutoMindGroupMode,
+    ui.readerAutoMindWriteAction,
+  ])
 
   useEffect(() => {
     const el = containerRef.current
@@ -1073,21 +1164,27 @@ export function MindMapCanvas({
     void (async () => {
       let targetArchive = node.linkedArchiveId || doc.linkedArchiveId || ''
       let exactQuote = sanitizeNodeNote(node) || cleanNodeTitleText(node.text)
+      let pageNumber: number | undefined
       if (node.linkedHighlightId) {
         try {
-          const hlRes = await rsApi.listHighlights({ limit: 300 })
-          const matched = hlRes.highlights.find((h) => h.id === node.linkedHighlightId)
+          const hlRes = await rsApi.listHighlights({ id: node.linkedHighlightId, limit: 1 })
+          const matched = hlRes.highlights[0]
           if (matched) {
             targetArchive = matched.archiveId || matched.filePath || targetArchive
             exactQuote = matched.content || exactQuote
+            pageNumber = matched.pageNumber
           }
         } catch {
           /* fallback */
         }
       }
-      if (targetArchive) {
-        if (compact) uiStore.navigateToReader(targetArchive, exactQuote)
-        else uiStore.openReaderInMiniPanel(targetArchive, exactQuote)
+      const isRealArchive = Boolean(
+        targetArchive && targetArchive !== 'Library/Inbox/独立摘录卡片盒.md',
+      )
+      if (isRealArchive) {
+        uiStore.openReaderInMiniPanel(targetArchive, exactQuote, {
+          ...(pageNumber ? { pageNumber } : {}),
+        })
       } else {
         uiStore.navigateToHighlights({
           subView: 'cards',
@@ -1132,8 +1229,52 @@ export function MindMapCanvas({
       setLinkingFromId(null)
       setInspectorOpen(false)
       setExportMenuOpen(false)
+      setNodeToolbarOpen(false)
+      setPreviewNodeImage(null)
     }
   }
+
+  const handleAttachNodeImage = useCallback(
+    async (nodeId: string, file: File) => {
+      try {
+        const storedRef = await uploadClientImageFile(file, 1280)
+        commitDocMutation((draft) => {
+          const found = findNodeAnywhere(draft, nodeId)
+          if (found) found.node.imageUrl = storedRef
+        })
+        uiStore.showToast('已为导图节点添加图片')
+      } catch (err) {
+        uiStore.showToast(err instanceof Error ? err.message : '添加节点图片失败')
+      }
+    },
+    [commitDocMutation, uiStore],
+  )
+
+  const handleCanvasPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLElement>) => {
+      const items = e.clipboardData?.items
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile()
+            if (file) {
+              e.preventDefault()
+              void handleAttachNodeImage(selectedId, file)
+              return
+            }
+          }
+        }
+      }
+      const fallbackFiles = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+        f.type.startsWith('image/'),
+      )
+      if (fallbackFiles[0]) {
+        e.preventDefault()
+        void handleAttachNodeImage(selectedId, fallbackFiles[0])
+      }
+    },
+    [selectedId, handleAttachNodeImage],
+  )
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === ' ') {
@@ -1146,6 +1287,7 @@ export function MindMapCanvas({
     if (editingId) saveInlineEdit()
     if (editingRelId) setEditingRelId(null)
     if (exportMenuOpen) setExportMenuOpen(false)
+    if (nodeToolbarOpen) setNodeToolbarOpen(false)
     if (e.button !== 0) return
 
     containerRef.current?.focus()
@@ -1237,6 +1379,8 @@ export function MindMapCanvas({
         const dx = e.clientX - pendingNodeDragRef.current.startClientX
         const dy = e.clientY - pendingNodeDragRef.current.startClientY
         if (!pendingNodeDragRef.current.isRoot && Math.hypot(dx, dy) >= 5) {
+          justDraggedRef.current = true
+          setNodeToolbarOpen(false)
           const rect = containerRef.current.getBoundingClientRect()
           setDragState({
             sourceId: pendingNodeDragRef.current.sourceId,
@@ -1317,6 +1461,11 @@ export function MindMapCanvas({
         panDragRef.current = null
       }
       pendingNodeDragRef.current = null
+      if (justDraggedRef.current) {
+        setTimeout(() => {
+          justDraggedRef.current = false
+        }, 40)
+      }
 
       if (dragState) {
         const { sourceId, dropTargetId, dropRelation, pointerX, pointerY } = dragState
@@ -1467,7 +1616,7 @@ export function MindMapCanvas({
         }}
       >
         <div
-          onClick={() => setSelectedIds([node.id])}
+          onClick={() => selectUserNode(node.id)}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1592,423 +1741,437 @@ export function MindMapCanvas({
         minHeight: compact ? 270 : 480,
       }}
     >
-      {/* XMind-Grade Canvas & Outline Control Strip */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 6,
-          padding: compact ? '4px 8px' : '7px 11px',
-          borderRadius: 'var(--rs-radius-ctrl)',
-          background: 'var(--rs-surface)',
-          border: '1px solid var(--rs-border)',
-          fontSize: 11.5,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-          {/* Canvas vs Outline Switch */}
-          <div className="rs-segmented" style={{ padding: 2 }}>
-            <button
-              type="button"
-              className="rs-segmented-item"
-              data-active={viewMode === 'canvas' ? 'true' : 'false'}
-              aria-label="导图画布视图"
-              title="切换至导图画布视图"
-              onClick={() => setViewMode('canvas')}
-              style={{ padding: '2px 7px', fontSize: 11 }}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
-            </button>
-            <button
-              type="button"
-              className="rs-segmented-item"
-              data-active={viewMode === 'outline' ? 'true' : 'false'}
-              aria-label="大纲层级视图"
-              title="切换至结构化大纲视图"
-              onClick={() => setViewMode('outline')}
-              style={{ padding: '2px 7px', fontSize: 11 }}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="大纲" size={11.5} />
-            </button>
-          </div>
-
-          {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'pointer') && (
-            <div className="rs-segmented" style={{ padding: 2 }}>
+      {/* Single-Row Clean Canvas & Outline Control Strip (Canvas Styles Consolidated into Popover) */}
+      <div className={compact ? 'rs-subpanel-header rs-toolbar-compact' : 'rs-page-header'} style={{ paddingInline: compact ? 8 : 0, paddingTop: compact ? 4 : 0 }}>
+        <div className="rs-toolbar-row" style={{ justifyContent: 'space-between' }}>
+          <div className="rs-toolbar-row">
+            {/* Canvas vs Outline Switch */}
+            <div className="rs-segmented">
               <button
                 type="button"
                 className="rs-segmented-item"
-                data-active={pointerMode === 'pan' ? 'true' : 'false'}
-                onClick={() => setPointerMode('pan')}
-                aria-label="平移模式"
-                title={`左键空白平移；Shift / ${primaryModifierLabel()} + 左键拉出选择框；双击空白新建自由主题`}
-                style={{ padding: '2px 7px', fontSize: 11 }}
+                data-active={viewMode === 'canvas' ? 'true' : 'false'}
+                aria-label="导图画布视图"
+                title="切换至导图画布视图"
+                onClick={() => setViewMode('canvas')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="hand" label="平移" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
               </button>
               <button
                 type="button"
                 className="rs-segmented-item"
-                data-active={pointerMode === 'select' ? 'true' : 'false'}
-                onClick={() => setPointerMode('select')}
-                aria-label="框选模式"
-                title="左键拖动拉出矩形选择框批量多选节点"
-                style={{ padding: '2px 7px', fontSize: 11 }}
+                data-active={viewMode === 'outline' ? 'true' : 'false'}
+                aria-label="大纲层级视图"
+                title="切换至结构化大纲视图"
+                onClick={() => setViewMode('outline')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="boxSelect" label="框选" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="大纲" size={11.5} />
               </button>
             </div>
-          )}
 
-          <button
-            type="button"
-            className="rs-btn rs-btn-primary"
-            onClick={() => handleAddChild()}
-            aria-label="添加子主题"
-            title="添加子主题 (Tab)"
-            style={{ padding: '4px 8px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="子主题" size={12} />
-          </button>
-          <button
-            type="button"
-            className="rs-btn rs-btn-pill"
-            onClick={handleAddSibling}
-            aria-label="添加同级主题"
-            title="添加同级主题 (Enter)"
-            style={{ padding: '4px 8px', fontSize: 11.5 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="同级" size={11.5} />
-          </button>
+            {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'pointer') && (
+              <div className="rs-segmented">
+                <button
+                  type="button"
+                  className="rs-segmented-item"
+                  data-active={pointerMode === 'pan' ? 'true' : 'false'}
+                  onClick={() => setPointerMode('pan')}
+                  aria-label="平移模式"
+                  title={`左键空白平移；Shift / ${primaryModifierLabel()} + 左键拉出选择框；双击空白新建自由主题`}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="hand" label="平移" size={11.5} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-segmented-item"
+                  data-active={pointerMode === 'select' ? 'true' : 'false'}
+                  onClick={() => setPointerMode('select')}
+                  aria-label="框选模式"
+                  title="左键拖动拉出矩形选择框批量多选节点"
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="boxSelect" label="框选" size={11.5} />
+                </button>
+              </div>
+            )}
 
-          {!compact && viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'floating') && (
-            <>
+            <button
+              type="button"
+              className="rs-btn rs-btn-primary"
+              onClick={() => handleAddChild()}
+              aria-label="添加子主题"
+              title="添加子主题 (Tab)"
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="子主题" size={12} />
+            </button>
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              onClick={handleAddSibling}
+              aria-label="添加同级主题"
+              title="添加同级主题 (Enter)"
+            >
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="同级" size={11.5} />
+            </button>
+
+            {!compact && viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'floating') && (
+              <>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  onClick={() => handleAddFloatingTopic()}
+                  aria-label="添加自由主题"
+                  title="在画布添加独立自由主题（也可双击空白处，或将任意分支拖到空白处拆离）"
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="自由主题" size={11.5} />
+                </button>
+
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  data-active={linkingFromId ? 'true' : 'false'}
+                  aria-label="建立跨分支关联线"
+                  onClick={() => {
+                    if (linkingFromId) {
+                      setLinkingFromId(null)
+                    } else {
+                      setLinkingFromId(selectedId)
+                      uiStore.showToast('关联连线：请点击画布中的目标节点建立跨分支虚线箭头')
+                    }
+                  }}
+                  title="建立跨分支虚线关联箭头：点击开启后再点任意目标节点"
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="arrowUpRight"
+                    label={linkingFromId ? '点选终点…' : '关联线'}
+                    size={11.5}
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="添加或移除归纳外框"
+                  onClick={handleToggleGroupFrameOnSelection}
+                  title="为当前选中分支或框选节点添加/移除归纳外框"
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label="外框" size={11.5} />
+                </button>
+              </>
+            )}
+
+            {isToolbarItemVisible(ui, 'mindmap-toolbar', 'inspector') && (
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                onClick={() => handleAddFloatingTopic()}
-                title="在画布添加独立自由主题（也可双击空白处，或将任意分支拖到空白处拆离）"
-                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                data-active={inspectorOpen || Boolean(primaryCleanNote) ? 'true' : 'false'}
+                aria-label="节点内容面板"
+                onClick={() => setInspectorOpen((v) => !v)}
+                title="展开或收起节点备注与优先级标记面板"
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="自由主题" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label="节点内容" size={11.5} />
               </button>
+            )}
 
+            {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'canvasStyle') && (
+              <div ref={styleMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                <button
+                  type="button"
+                  className={styleMenuOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
+                  aria-expanded={styleMenuOpen}
+                  aria-label="画布样式设置"
+                  title="配置导图节点卡片样式、布局方向与连线曲率"
+                  onClick={() => {
+                    setExportMenuOpen(false)
+                    setStyleMenuOpen((v) => !v)
+                  }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="画布样式" size={11.5} />
+                </button>
+
+                {styleMenuOpen && (
+                  <div
+                    data-rs-canvas-overlay="true"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 6px)',
+                      left: 0,
+                      width: 268,
+                      maxWidth: 'calc(100vw - 24px)',
+                      padding: 11,
+                      borderRadius: 10,
+                      background: 'var(--rs-surface)',
+                      border: '1px solid var(--rs-border-strong)',
+                      boxShadow: 'var(--rs-shadow-pop)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      zIndex: 65,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>节点卡片样式</span>
+                      <div className="rs-controls-compact" style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {MIND_CARD_STYLE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className="rs-btn rs-btn-pill"
+                            data-active={cardStyle === opt.id ? 'true' : 'false'}
+                            aria-label={`节点样式：${opt.label}`}
+                            title={opt.label}
+                            onClick={() => {
+                              commitDocMutation((d) => {
+                                d.cardStyle = opt.id
+                              })
+                            }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode === 'icon' ? 'both' : ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={opt.label} size={11} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--rs-border)', paddingTop: 8 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>结构布局方向</span>
+                      <div className="rs-segmented" style={{ width: '100%' }}>
+                        {(
+                          [
+                            ['both', 'columns', '左右平衡'],
+                            ['right', 'chevronRight', '向右逻辑'],
+                            ['left', 'chevronLeft', '向左树状'],
+                          ] as const
+                        ).map(([m, ic, label]) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={arrangeMode === m ? 'true' : 'false'}
+                            aria-label={label}
+                            title={`布局方向：${label}`}
+                            onClick={() => commitDocMutation((d) => (d.arrangeMode = m))}
+                            style={{ flex: 1, justifyContent: 'center' }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--rs-border)', paddingTop: 8 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>分支连线曲率</span>
+                      <div className="rs-segmented" style={{ width: '100%' }}>
+                        {(
+                          [
+                            ['rounded', 'mind', '圆角折线'],
+                            ['smooth', 'wavy', '平滑曲线'],
+                            ['elbow', 'underline', '直角折线'],
+                          ] as const
+                        ).map(([c, ic, label]) => (
+                          <button
+                            key={c}
+                            type="button"
+                            className="rs-segmented-item"
+                            data-active={connectorMode === c ? 'true' : 'false'}
+                            aria-label={label}
+                            title={`连线线型：${label}`}
+                            onClick={() => commitDocMutation((d) => (d.connectorMode = c))}
+                            style={{ flex: 1, justifyContent: 'center' }}
+                          >
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedIds.length > 1 && (
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                data-active={linkingFromId ? 'true' : 'false'}
-                onClick={() => {
-                  if (linkingFromId) {
-                    setLinkingFromId(null)
-                  } else {
-                    setLinkingFromId(selectedId)
-                    uiStore.showToast('关联连线：请点击画布中的目标节点建立跨分支虚线箭头')
-                  }
-                }}
-                title="建立跨分支虚线关联箭头：点击开启后再点任意目标节点"
-                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                onClick={() => void handlePushSelectedToSynapse()}
+                aria-label={`将选中的 ${selectedIds.length} 个节点加入速记`}
+                title="将框选的多个节点加入速记板"
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
-                  icon="arrowUpRight"
-                  label={linkingFromId ? '点选终点…' : '关联线'}
+                  icon="synapse"
+                  label={`已选 ${selectedIds.length} · 加入速记`}
                   size={11.5}
                 />
               </button>
+            )}
 
+            {deletableSelectionCount > 0 && (
               <button
                 type="button"
-                className="rs-btn rs-btn-pill"
-                onClick={handleToggleGroupFrameOnSelection}
-                title="为当前选中分支或框选节点添加/移除归纳外框"
-                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                className="rs-btn rs-btn-ghost"
+                onClick={handleDeleteSelected}
+                aria-label={`删除选中的 ${deletableSelectionCount} 个节点`}
+                title={`删除选中的 ${deletableSelectionCount} 个节点 (Delete)`}
+                style={{ color: 'var(--rs-danger)' }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label="外框" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删节点" size={12} />
               </button>
-            </>
-          )}
+            )}
+          </div>
 
-          {isToolbarItemVisible(ui, 'mindmap-toolbar', 'inspector') && (
-            <button
-              type="button"
-              className="rs-btn rs-btn-pill"
-              data-active={inspectorOpen || Boolean(primaryCleanNote) ? 'true' : 'false'}
-              onClick={() => setInspectorOpen((v) => !v)}
-              title="展开或收起节点备注与优先级标记面板"
-              style={{ padding: '4px 8px', fontSize: 11.5 }}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label="节点内容" size={11.5} />
-            </button>
-          )}
-
-          {selectedIds.length > 1 && (
-            <button
-              type="button"
-              className="rs-btn rs-btn-pill"
-              onClick={() => void handlePushSelectedToSynapse()}
-              aria-label={`将选中的 ${selectedIds.length} 个节点加入速记`}
-              title="将框选的多个节点加入速记板"
-              style={{ padding: '4px 8px', fontSize: 11.5 }}
-            >
-              <RsBtnLabel
-                mode={ui.buttonDisplayMode}
-                iconStyle={ui.iconStyle}
-                icon="synapse"
-                label={`已选 ${selectedIds.length} · 加入速记`}
-                size={11.5}
-              />
-            </button>
-          )}
-
-          {deletableSelectionCount > 0 && (
+          <div className="rs-toolbar-row" style={{ gap: 4, position: 'relative' }}>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              onClick={handleDeleteSelected}
-              aria-label={`删除选中的 ${deletableSelectionCount} 个节点`}
-              title={`删除选中的 ${deletableSelectionCount} 个节点 (Delete)`}
-              style={{ padding: '4px 7px', color: 'var(--rs-danger)', fontSize: 11 }}
+              onClick={handleUndo}
+              disabled={undoStackRef.current.length === 0}
+              aria-label="撤销"
+              title={`撤销 (${primaryModifierLabel()} + Z)`}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删节点" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="撤销" size={12.5} />
             </button>
-          )}
-
-          {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'cardStyle') && (
-            <select
-              className="rs-input"
-              value={cardStyle}
-              onChange={(e) => {
-                const nextStyle = e.target.value as MindCardStyle
-                commitDocMutation((d) => {
-                  d.cardStyle = nextStyle
-                })
-              }}
-              title="切换当前导图节点卡片视觉样式"
-              style={{ padding: '2px 7px', fontSize: 11, fontWeight: 500 }}
+            <button
+              type="button"
+              className="rs-btn rs-btn-ghost"
+              onClick={handleRedo}
+              disabled={redoStackRef.current.length === 0}
+              aria-label="重做"
+              title={`重做 (${primaryModifierLabel()} + Shift + Z)`}
             >
-              {MIND_CARD_STYLE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  样式：{opt.label}
-                </option>
-              ))}
-            </select>
-          )}
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="redo" label="重做" size={12.5} />
+            </button>
 
-          {!compact && viewMode === 'canvas' && (
-            <>
-              {(isToolbarItemVisible(ui, 'mindmap-toolbar', 'layout') ||
-                isToolbarItemVisible(ui, 'mindmap-toolbar', 'connector')) && (
-                <span style={{ width: 1, height: 14, background: 'var(--rs-border-strong)', margin: '0 2px' }} />
-              )}
-              {isToolbarItemVisible(ui, 'mindmap-toolbar', 'layout') && (
-                <div className="rs-segmented" style={{ padding: 2 }}>
-                  {(
-                    [
-                      ['both', 'columns', '左右平衡'],
-                      ['right', 'chevronRight', '向右逻辑'],
-                      ['left', 'chevronLeft', '向左树状'],
-                    ] as const
-                  ).map(([m, ic, label]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className="rs-segmented-item"
-                      data-active={arrangeMode === m ? 'true' : 'false'}
-                      aria-label={label}
-                      title={`布局方向：${label}`}
-                      onClick={() => commitDocMutation((d) => (d.arrangeMode = m))}
-                      style={{ padding: '2px 7px', fontSize: 11 }}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11} />
-                    </button>
-                  ))}
-                </div>
-              )}
+            {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'zoom') && (
+              <>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="缩小画布"
+                  title="缩小画布"
+                  onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label="缩小" size={12.5} />
+                </button>
+                <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-2)', minWidth: 36, textAlign: 'center' }}>
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label="放大画布"
+                  title="放大画布"
+                  onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={12.5} />
+                </button>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  onClick={fitView}
+                  aria-label="居中自适应"
+                  title="居中自适应全部节点"
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fullscreen" label="居中" size={11.5} />
+                </button>
+              </>
+            )}
 
-              {isToolbarItemVisible(ui, 'mindmap-toolbar', 'connector') && (
-                <div className="rs-segmented" style={{ padding: 2 }}>
-                  {(
-                    [
-                      ['rounded', 'mind', '圆角折线'],
-                      ['smooth', 'wavy', '平滑曲线'],
-                      ['elbow', 'underline', '直角折线'],
-                    ] as const
-                  ).map(([c, ic, label]) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className="rs-segmented-item"
-                      data-active={connectorMode === c ? 'true' : 'false'}
-                      aria-label={label}
-                      title={`连线线型：${label}`}
-                      onClick={() => commitDocMutation((d) => (d.connectorMode = c))}
-                      style={{ padding: '2px 7px', fontSize: 11 }}
-                    >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11} />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
-          <button
-            type="button"
-            className="rs-btn rs-btn-ghost"
-            onClick={handleUndo}
-            disabled={undoStackRef.current.length === 0}
-            aria-label="撤销"
-            title={`撤销 (${primaryModifierLabel()} + Z)`}
-            style={{ padding: '4px 6px', fontSize: 11 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="撤销" size={12.5} />
-          </button>
-          <button
-            type="button"
-            className="rs-btn rs-btn-ghost"
-            onClick={handleRedo}
-            disabled={redoStackRef.current.length === 0}
-            aria-label="重做"
-            title={`重做 (${primaryModifierLabel()} + Shift + Z)`}
-            style={{ padding: '4px 6px', fontSize: 11 }}
-          >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="redo" label="重做" size={12.5} />
-          </button>
-
-          {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'zoom') && (
-            <>
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="缩小画布"
-                title="缩小画布"
-                onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
-                style={{ padding: '4px 6px', fontSize: 11 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label="缩小" size={12.5} />
-              </button>
-              <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-2)', minWidth: 36, textAlign: 'center' }}>
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                className="rs-btn rs-btn-ghost"
-                aria-label="放大画布"
-                title="放大画布"
-                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
-                style={{ padding: '4px 6px', fontSize: 11 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={12.5} />
-              </button>
-              <button
-                type="button"
-                className="rs-btn rs-btn-pill"
-                onClick={fitView}
-                aria-label="居中自适应"
-                title="居中自适应全部节点"
-                style={{ padding: '3px 7px', fontSize: 11 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fullscreen" label="居中" size={11.5} />
-              </button>
-            </>
-          )}
-
-          {!compact && isToolbarItemVisible(ui, 'mindmap-toolbar', 'export') && (
-            <div style={{ position: 'relative' }}>
-              <button
-                type="button"
-                className="rs-btn rs-btn-pill"
-                aria-label="导出思维导图"
-                title="导出思维导图为 PNG / SVG / Markdown / Mermaid"
-                onClick={() => setExportMenuOpen((v) => !v)}
-                style={{ padding: '3px 8px', fontSize: 11 }}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={11.5} />
-              </button>
-              {exportMenuOpen && (
-                <div
-                  data-rs-canvas-overlay="true"
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 6px)',
-                    right: 0,
-                    minWidth: ui.buttonDisplayMode === 'icon' ? 56 : 178,
-                    padding: 5,
-                    borderRadius: 9,
-                    background: 'var(--rs-surface)',
-                    border: '1px solid var(--rs-border-strong)',
-                    boxShadow: 'var(--rs-shadow-pop)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 2,
-                    zIndex: 50,
+            {!compact && isToolbarItemVisible(ui, 'mindmap-toolbar', 'export') && (
+              <div ref={exportMenuRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-pill"
+                  aria-label="导出思维导图"
+                  title="导出思维导图为 PNG / SVG / Markdown / Mermaid"
+                  onClick={() => {
+                    setStyleMenuOpen(false)
+                    setExportMenuOpen((v) => !v)
                   }}
                 >
-                  <button
-                    type="button"
-                    className="rs-nav-item"
-                    aria-label="导出高清 PNG"
-                    title="导出高清 PNG (2x)"
-                    onClick={handleExportPng2x}
-                    style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={11.5} />
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    data-rs-canvas-overlay="true"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 6px)',
+                      right: 0,
+                      minWidth: ui.buttonDisplayMode === 'icon' ? 56 : 178,
+                      padding: 5,
+                      borderRadius: 9,
+                      background: 'var(--rs-surface)',
+                      border: '1px solid var(--rs-border-strong)',
+                      boxShadow: 'var(--rs-shadow-pop)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      zIndex: 50,
+                    }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出高清 PNG (2x)" size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="rs-nav-item"
-                    aria-label="导出矢量 SVG"
-                    title="导出矢量 SVG (.svg)"
-                    onClick={handleExportSvg}
-                    style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
-                  >
-                    <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出矢量 SVG (.svg)" size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="rs-nav-item"
-                    aria-label="导出 Markdown 大纲"
-                    title="导出 Markdown 大纲 (.md)"
-                    onClick={handleExportMarkdown}
-                    style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
-                  >
-                    <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="fileText" label="导出 Markdown 大纲" size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="rs-nav-item"
-                    aria-label="复制 Mermaid 源码"
-                    title="复制 Mermaid 源码"
-                    onClick={() => void handleCopyMermaid()}
-                    style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
-                  >
-                    <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="copy" label="复制 Mermaid 源码" size={12} />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+                    <button
+                      type="button"
+                      className="rs-nav-item"
+                      aria-label="导出高清 PNG"
+                      title="导出高清 PNG (2x)"
+                      onClick={handleExportPng2x}
+                      style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出高清 PNG (2x)" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rs-nav-item"
+                      aria-label="导出矢量 SVG"
+                      title="导出矢量 SVG (.svg)"
+                      onClick={handleExportSvg}
+                      style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出矢量 SVG (.svg)" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rs-nav-item"
+                      aria-label="导出 Markdown 大纲"
+                      title="导出 Markdown 大纲 (.md)"
+                      onClick={handleExportMarkdown}
+                      style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="fileText" label="导出 Markdown 大纲" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rs-nav-item"
+                      aria-label="复制 Mermaid 源码"
+                      title="复制 Mermaid 源码"
+                      onClick={() => void handleCopyMermaid()}
+                      style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="copy" label="复制 Mermaid 源码" size={12} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
-          <ToolbarCustomizer
-            uiStore={uiStore}
-            toolbarId="mindmap-toolbar"
-            title="导图工具栏显隐"
-            compact
-            items={[
-              { key: 'pointer', label: '平移 / 框选切换' },
-              { key: 'floating', label: '自由主题 / 关联线 / 外框' },
-              { key: 'inspector', label: '节点内容面板' },
-              { key: 'cardStyle', label: '节点卡片样式选择' },
-              { key: 'layout', label: '布局方向' },
-              { key: 'connector', label: '连线线型' },
-              { key: 'zoom', label: '缩放与居中' },
-              { key: 'export', label: '导出菜单' },
-            ]}
-          />
+            <ToolbarCustomizer
+              uiStore={uiStore}
+              toolbarId="mindmap-toolbar"
+              title="导图工具栏显隐"
+              compact
+              items={[
+                { key: 'pointer', label: '平移 / 框选切换' },
+                { key: 'floating', label: '自由主题 / 关联线 / 外框' },
+                { key: 'inspector', label: '节点内容面板' },
+                { key: 'canvasStyle', label: '画布样式面板' },
+                { key: 'zoom', label: '缩放与居中' },
+                { key: 'export', label: '导出菜单' },
+              ]}
+            />
+          </div>
         </div>
       </div>
 
@@ -2016,6 +2179,8 @@ export function MindMapCanvas({
       {viewMode === 'outline' ? (
         <div
           className="rs-card rs-scroll"
+          tabIndex={0}
+          onPaste={handleCanvasPaste}
           style={{
             flex: 1,
             minHeight: compact ? 230 : 420,
@@ -2043,6 +2208,7 @@ export function MindMapCanvas({
           tabIndex={0}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
+          onPaste={handleCanvasPaste}
           onBlur={() => {
             spaceHeldRef.current = false
           }}
@@ -2179,9 +2345,9 @@ export function MindMapCanvas({
                 const noteDividerY = titleStartY + (titleLines.length - 1) * titleLineStep + 8
                 const noteStartY = noteDividerY + 13
 
-                const badgeW = Math.min(box.w - 22, 146)
-                const badgeX = isRoot ? box.x + (box.w - badgeW) / 2 : box.x + 11
-                const badgeY = box.y + box.h - 23
+                const badgeSize = 18
+                const badgeX = box.x + box.w - badgeSize - 6
+                const badgeY = box.y + 6
                 const markerOffsetPx = markers.length > 0 ? markers.length * 22 + 4 : 0
 
                 return (
@@ -2221,9 +2387,9 @@ export function MindMapCanvas({
                             : [...prev, box.id],
                         )
                       } else if (!selectedSet.has(box.id)) {
-                        setSelectedIds([box.id])
+                        selectUserNode(box.id)
                       } else if (selectedIds.length > 1 && e.detail === 1) {
-                        setSelectedIds([box.id])
+                        selectUserNode(box.id)
                       }
 
                       if (e.button === 0) {
@@ -2235,9 +2401,20 @@ export function MindMapCanvas({
                         }
                       }
                     }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (justDraggedRef.current || linkingFromId) return
+                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                        setNodeToolbarOpen(false)
+                        return
+                      }
+                      selectUserNode(box.id)
+                      setNodeToolbarOpen(true)
+                    }}
                     onDoubleClick={(e) => {
                       e.stopPropagation()
                       pendingNodeDragRef.current = null
+                      setNodeToolbarOpen(false)
                       startInlineEdit(box.id)
                     }}
                     style={{ cursor: 'pointer' }}
@@ -2478,38 +2655,104 @@ export function MindMapCanvas({
                       </g>
                     )}
 
-                    {/* Bound Excerpt Jump Pill */}
+                    {/* Node Attached Image Thumbnail */}
+                    {box.node.imageUrl && (() => {
+                      const imgW = Math.max(96, box.w - 24)
+                      const imgH = cardStyle === 'compact' ? 74 : 90
+                      const imgX = box.x + 12
+                      const imgY =
+                        noteLines.length > 0
+                          ? noteStartY + (noteLines.length - 1) * 15 + 8
+                          : titleStartY + (titleLines.length - 1) * titleLineStep + 9
+                      const clipId = `rs-node-img-clip-${box.id}`
+                      return (
+                        <g
+                          style={{ cursor: 'zoom-in' }}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setPreviewNodeImage({
+                              nodeId: box.id,
+                              url: box.node.imageUrl!,
+                              title: cleanNodeTitleText(box.node.text),
+                            })
+                          }}
+                        >
+                          <title>点击放大查看或移除节点图片</title>
+                          <clipPath id={clipId}>
+                            <rect x={imgX} y={imgY} width={imgW} height={imgH} rx={6} />
+                          </clipPath>
+                          <rect
+                            x={imgX}
+                            y={imgY}
+                            width={imgW}
+                            height={imgH}
+                            rx={6}
+                            fill="var(--rs-surface-subtle, rgba(128,128,128,0.12))"
+                            stroke={isRoot ? 'rgba(255,255,255,0.25)' : 'var(--rs-border, rgba(128,128,128,0.22))'}
+                            strokeWidth={1}
+                          />
+                          <image
+                            href={resolveStoredMediaSrc(box.node.imageUrl)}
+                            x={imgX}
+                            y={imgY}
+                            width={imgW}
+                            height={imgH}
+                            preserveAspectRatio="xMidYMid slice"
+                            clipPath={`url(#${clipId})`}
+                          />
+                        </g>
+                      )
+                    })()}
+
+                    {/* Bound Excerpt Pure-Icon Corner Badge (Three-state exemption: fixed icon-only) */}
                     {hasExcerptBadge && (
                       <g
+                        role="button"
+                        aria-label="查看已绑摘录 · 打开原文浮窗"
+                        data-rs-excerpt-badge="true"
                         style={{ cursor: 'pointer' }}
+                        onMouseDown={(e) => {
+                          e.stopPropagation()
+                        }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation()
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation()
+                        }}
                         onClick={(e) => {
                           e.stopPropagation()
                           jumpToNodeExcerpt(box.node)
                         }}
                       >
+                        <title>已绑定摘录 · 点击打开原文浮窗定位查看</title>
                         <rect
                           x={badgeX}
                           y={badgeY}
-                          width={badgeW}
-                          height={18}
-                          rx={4.5}
-                          fill={isRoot ? 'rgba(255,255,255,0.16)' : `${box.branchColor}1C`}
+                          width={badgeSize}
+                          height={badgeSize}
+                          rx={5}
+                          fill={isRoot ? 'rgba(255,255,255,0.2)' : `${box.branchColor}1E`}
                         />
-                        <text
-                          x={badgeX + 8}
-                          y={badgeY + 12.5}
-                          fontSize={10}
-                          fontWeight={600}
-                          fill={isRoot ? 'var(--rs-primary-fg, #FAF9F6)' : box.branchColor}
-                        >
-                          ↗ 已绑摘录 · 原文浮窗
-                        </text>
+                        <path
+                          d={`M${badgeX + 6.5} ${badgeY + 11.5}L${badgeX + 12} ${badgeY + 6}M${badgeX + 8.3} ${badgeY + 6}H${badgeX + 12}V${badgeY + 9.7}M${badgeX + 7.2} ${badgeY + 6.5}H${badgeX + 5.8}C${badgeX + 5.1} ${badgeY + 6.5} ${badgeX + 4.6} ${badgeY + 7} ${badgeX + 4.6} ${badgeY + 7.7}V${badgeY + 12.2}C${badgeX + 4.6} ${badgeY + 12.9} ${badgeX + 5.1} ${badgeY + 13.4} ${badgeX + 5.8} ${badgeY + 13.4}H${badgeX + 10.3}C${badgeX + 11} ${badgeY + 13.4} ${badgeX + 11.5} ${badgeY + 12.9} ${badgeX + 11.5} ${badgeY + 12.2}V${badgeY + 10.8}`}
+                          fill="none"
+                          stroke={isRoot ? 'var(--rs-primary-fg, #FAF9F6)' : box.branchColor}
+                          strokeWidth={1.35}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
                       </g>
                     )}
 
                     {/* Collapse / Expand Badge */}
                     {hasChildren && !isRoot && (
                       <g
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation()
                           handleToggleCollapse(box.id)
@@ -2568,6 +2811,22 @@ export function MindMapCanvas({
             </g>
           </svg>
 
+          {/* Hidden File Input for Node Image Upload */}
+          <input
+            ref={nodeImageInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              const targetId = imageTargetNodeIdRef.current || selectedId
+              e.target.value = ''
+              if (file && targetId) {
+                void handleAttachNodeImage(targetId, file)
+              }
+            }}
+          />
+
           {/* Marquee Rubberband */}
           {marqueeRect && (
             <div
@@ -2584,6 +2843,541 @@ export function MindMapCanvas({
                 zIndex: 20,
               }}
             />
+          )}
+
+          {/* Dual-Row Floating Node Quick-Lookup & Action Toolbar (§4.3) */}
+          {nodeToolbarOpen && selectedIds.length === 1 && !editingId && !dragState && (() => {
+            const activeBox = layout.byId.get(selectedId)
+            if (!activeBox) return null
+            const cw = containerRef.current?.clientWidth || 640
+            const ch = containerRef.current?.clientHeight || 400
+            const nodeLeft = pan.x + activeBox.x * zoom
+            const nodeTop = pan.y + activeBox.y * zoom
+            const nodeWidth = activeBox.w * zoom
+            const nodeBottom = nodeTop + activeBox.h * zoom
+            const estBarW = compact ? 320 : 388
+            const estBarH = 68
+            const placeAbove = nodeTop >= estBarH + 14
+            const rawLeft = Math.round(nodeLeft + nodeWidth / 2 - estBarW / 2)
+            const clampedLeft = Math.max(8, Math.min(Math.max(8, cw - estBarW - 8), rawLeft))
+            const clampedTop = placeAbove
+              ? Math.max(8, Math.round(nodeTop - estBarH - 9))
+              : Math.min(Math.max(8, ch - estBarH - 8), Math.round(nodeBottom + 9))
+
+            const nodeTitle = cleanNodeTitleText(activeBox.node.text)
+            const nodeNote = sanitizeNodeNote(activeBox.node)
+            const nodeQueryText = nodeNote ? `${nodeTitle}\n${nodeNote}` : nodeTitle
+            const launchNodeQuery = (templateId: string) => {
+              uiStore.openQuickQuery({
+                selectedText: nodeQueryText,
+                context: doc.title,
+                bookTitle: doc.title,
+                archiveId: activeBox.node.linkedArchiveId || doc.linkedArchiveId,
+                templateId,
+                preferredEngine: 'fast-llm',
+              })
+            }
+
+            return (
+              <div
+                data-rs-canvas-overlay="true"
+                role="toolbar"
+                aria-label="导图节点快捷与快查工具栏"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: clampedLeft,
+                  top: clampedTop,
+                  maxWidth: 'calc(100% - 16px)',
+                  zIndex: 26,
+                  padding: '5px 8px',
+                  borderRadius: 11,
+                  background: 'var(--rs-surface)',
+                  border: '1px solid var(--rs-border-strong)',
+                  boxShadow: 'var(--rs-shadow-pop)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                {/* Row 1: AI Quick Lookup & Cross-Space Flow */}
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'explain') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-primary"
+                      aria-label="快解节点"
+                      title="快速解释当前导图节点内容"
+                      onClick={() => launchNodeQuery('quick-explain')}
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="快解" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'translate') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="快译节点"
+                      title="一键双语快译当前节点"
+                      onClick={() => launchNodeQuery('quick-translate')}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label="快译" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'dictionary') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="词典详解"
+                      title="在线词典与 AI 词汇详解"
+                      onClick={() => launchNodeQuery('word-detail')}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label="词典" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'syntax') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="句法拆解"
+                      title="拆解节点文本句法与逻辑结构"
+                      onClick={() => launchNodeQuery('syntax-tree')}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label="句法" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'synapse') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="加入速记"
+                      title="将当前节点加入速记板"
+                      onClick={() => void handlePushSelectedToSynapse()}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'quote') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="引用追问"
+                      title="引用节点内容填入 DSH 对话输入框"
+                      onClick={() => {
+                        const prefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
+                        const block = `> ${nodeQueryText.replace(/\n/g, '\n> ')}（出自思维导图《${doc.title}》）\n\n${prefix}`
+                        if (onInsertToComposer) {
+                          onInsertToComposer(
+                            {
+                              id: `mind-quote:${doc.id}:${activeBox.id}`,
+                              label: `导图节点 · ${nodeTitle.slice(0, 12)}`,
+                              serializedBlock: block,
+                            },
+                            true,
+                          )
+                          uiStore.showToast('已引用导图节点至对话输入框')
+                        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(block)
+                          uiStore.showToast('已复制节点引用内容')
+                        }
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="quote" label="引用" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'speak') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="朗读节点"
+                      title="语音朗读当前导图节点内容"
+                      onClick={() =>
+                        uiStore.playOneShotPreview({
+                          id: `mind-node-tts:${activeBox.id}`,
+                          title: nodeTitle,
+                          sourceTitle: doc.title,
+                          text: nodeQueryText,
+                          ephemeral: true,
+                        })
+                      }
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={11.5} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Row 2: Node Structure, Note, Image & Customizer */}
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'addChild') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="新增子级节点"
+                      title="新增子级分支节点 (Tab)"
+                      onClick={() => {
+                        setNodeToolbarOpen(false)
+                        handleAddChild(activeBox.id)
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="+子级" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'addSibling') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="新增同级节点"
+                      title="新增同级分支节点 (Enter)"
+                      onClick={() => {
+                        setNodeToolbarOpen(false)
+                        handleAddSibling()
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="+同级" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'note') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="编辑标题与备注"
+                      title="编辑节点标题、补充备注与标记 (F2)"
+                      onClick={() => {
+                        setNodeToolbarOpen(false)
+                        startInlineEdit(activeBox.id)
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="备注" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'image') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      data-active={activeBox.node.imageUrl ? 'true' : 'false'}
+                      aria-label={activeBox.node.imageUrl ? '更换节点图片' : '上传节点图片'}
+                      title={`上传本地图片至节点（也可选中节点后直接按 ${primaryModifierLabel()}+V 粘贴截图）`}
+                      onClick={() => {
+                        imageTargetNodeIdRef.current = activeBox.id
+                        nodeImageInputRef.current?.click()
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel
+                        mode={ui.buttonDisplayMode}
+                        iconStyle={ui.iconStyle}
+                        icon="crop"
+                        label={activeBox.node.imageUrl ? '换图' : '图片'}
+                        size={11.5}
+                      />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'nodeColor') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      data-active={nodeColorPickerOpen ? 'true' : 'false'}
+                      aria-label="设置节点颜色"
+                      title="调整当前导图节点的分支主题色"
+                      onClick={() => setNodeColorPickerOpen((v) => !v)}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="颜色" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'frame') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="添加或移除节点分组外框"
+                      title="为当前节点及子分支切换分组归纳外框"
+                      onClick={() => handleToggleGroupFrameOnSelection()}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label="外框" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'transfer') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="流转节点内容"
+                      title="将当前节点文本与图片流转至闪念待办、速记板、文献批注或其他导图"
+                      onClick={() => {
+                        setNodeToolbarOpen(false)
+                        uiStore.openTransferModal(
+                          {
+                            title: cleanNodeTitleText(activeBox.node.text),
+                            content: nodeQueryText,
+                            note: activeBox.node.note,
+                            sourceTitle: doc.title,
+                            archiveId: doc.linkedArchiveId,
+                            highlightId: activeBox.node.linkedHighlightId,
+                            images: activeBox.node.imageUrl ? [activeBox.node.imageUrl] : undefined,
+                          },
+                          'quicknote',
+                        )
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="流转" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'copy') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="复制节点文本"
+                      title="复制当前节点标题与备注"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(nodeQueryText)
+                          uiStore.showToast('已复制导图节点内容')
+                        }
+                      }}
+                      style={{ padding: '3px 7px', fontSize: 11 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                    </button>
+                  )}
+                  {isToolbarItemVisible(ui, 'mind-node-toolbar', 'delete') && (
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      disabled={activeBox.id === doc.root.id}
+                      aria-label="删除节点"
+                      title={activeBox.id === doc.root.id ? '中心根节点不可删除' : '删除当前选中节点 (Delete)'}
+                      onClick={() => {
+                        setNodeToolbarOpen(false)
+                        handleDeleteSelected()
+                      }}
+                      style={{
+                        padding: '3px 7px',
+                        fontSize: 11,
+                        color: activeBox.id === doc.root.id ? 'var(--rs-ink-3)' : 'var(--rs-danger)',
+                      }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11.5} />
+                    </button>
+                  )}
+
+                  <ToolbarCustomizer
+                    toolbarId="mind-node-toolbar"
+                    title="导图节点工具栏"
+                    items={TOOLBAR_REGISTRY['mind-node-toolbar'].items}
+                    uiStore={uiStore}
+                  />
+                </div>
+
+                {nodeColorPickerOpen && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      flexWrap: 'wrap',
+                      paddingTop: 4,
+                      borderTop: '1px solid var(--rs-border)',
+                    }}
+                  >
+                    {(
+                      [
+                        ['#2563EB', '深海蓝'],
+                        ['#16A34A', '翡翠绿'],
+                        ['#7C3AED', '思辨紫'],
+                        ['#D97706', '琥珀橙'],
+                        ['#DC2626', '警示红'],
+                        ['#0D9488', '松石青'],
+                      ] as const
+                    ).map(([hex, cName]) => {
+                      const active = activeBox.node.color?.toLowerCase() === hex.toLowerCase()
+                      const showDot = ui.buttonDisplayMode !== 'text'
+                      const showText = ui.buttonDisplayMode !== 'icon'
+                      return (
+                        <button
+                          key={hex}
+                          type="button"
+                          aria-label={`节点颜色：${cName}`}
+                          title={`设置节点颜色：${cName}`}
+                          onClick={() => {
+                            commitDocMutation((draft) => {
+                              const found = findNodeAnywhere(draft, activeBox.id)
+                              if (found) found.node.color = hex
+                            })
+                            setNodeColorPickerOpen(false)
+                          }}
+                          style={
+                            ui.buttonDisplayMode === 'icon'
+                              ? {
+                                  width: 17,
+                                  height: 17,
+                                  padding: 0,
+                                  borderRadius: '50%',
+                                  border: 'none',
+                                  background: hex,
+                                  cursor: 'pointer',
+                                  boxShadow: active
+                                    ? '0 0 0 2px var(--rs-surface), 0 0 0 3.5px var(--rs-ink-1)'
+                                    : 'inset 0 0 0 1px rgba(0,0,0,0.14)',
+                                }
+                              : {
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '2px 7px',
+                                  borderRadius: 999,
+                                  border: active ? '1px solid var(--rs-ink-1)' : '1px solid var(--rs-border)',
+                                  background: active ? 'var(--rs-surface-hover)' : 'var(--rs-surface-subtle)',
+                                  color: 'var(--rs-ink-1)',
+                                  fontSize: 10.5,
+                                  cursor: 'pointer',
+                                }
+                          }
+                        >
+                          {showDot && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                width: 8,
+                                height: 8,
+                                borderRadius: '50%',
+                                background: hex,
+                                display: 'inline-block',
+                              }}
+                            />
+                          )}
+                          {showText && <span>{cName}</span>}
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="恢复默认分支色"
+                      title="清除自定义颜色，恢复自动分支配色"
+                      onClick={() => {
+                        commitDocMutation((draft) => {
+                          const found = findNodeAnywhere(draft, activeBox.id)
+                          if (found) delete found.node.color
+                        })
+                        setNodeColorPickerOpen(false)
+                      }}
+                      style={{ padding: '2px 6px', fontSize: 10.5 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="默认色" size={10.5} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+
+          {/* Node Image Lightbox Preview & Remove Overlay */}
+          {previewNodeImage && (
+            <div
+              data-rs-canvas-overlay="true"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => setPreviewNodeImage(null)}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 34,
+                background: 'rgba(15, 23, 42, 0.62)',
+                backdropFilter: 'blur(3px)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 16,
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: 'min(92%, 680px)',
+                  maxHeight: '90%',
+                  background: 'var(--rs-surface)',
+                  border: '1px solid var(--rs-border-strong)',
+                  borderRadius: 12,
+                  boxShadow: 'var(--rs-shadow-pop)',
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
+                    {previewNodeImage.title}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-pill"
+                      aria-label="更换节点图片"
+                      title="上传新图片替换当前节点图片"
+                      onClick={() => {
+                        imageTargetNodeIdRef.current = previewNodeImage.nodeId
+                        setPreviewNodeImage(null)
+                        nodeImageInputRef.current?.click()
+                      }}
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label="更换图片" size={11.5} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="移除节点图片"
+                      title="从当前导图节点移除图片"
+                      onClick={() => {
+                        const nid = previewNodeImage.nodeId
+                        setPreviewNodeImage(null)
+                        commitDocMutation((draft) => {
+                          const found = findNodeAnywhere(draft, nid)
+                          if (found) delete found.node.imageUrl
+                        })
+                        uiStore.showToast('已移除导图节点图片')
+                      }}
+                      style={{ padding: '3px 8px', fontSize: 11.5, color: 'var(--rs-danger)' }}
+                    >
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除图片" size={11.5} />
+                    </button>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label="关闭图片预览"
+                      title="关闭图片预览"
+                      onClick={() => setPreviewNodeImage(null)}
+                      style={{ padding: '3px 6px' }}
+                    >
+                      <RsIcon name="close" mode={ui.iconStyle} size={13} />
+                    </button>
+                  </div>
+                </div>
+                <img
+                  src={resolveStoredMediaSrc(previewNodeImage.url)}
+                  alt={previewNodeImage.title}
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: compact ? 240 : 420,
+                    objectFit: 'contain',
+                    borderRadius: 8,
+                    background: 'var(--rs-surface-subtle)',
+                  }}
+                />
+              </div>
+            </div>
           )}
 
           {/* Relationship Label Editor Popover */}
