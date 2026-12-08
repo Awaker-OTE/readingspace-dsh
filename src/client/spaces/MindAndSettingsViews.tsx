@@ -1,12 +1,13 @@
 import { canUseLocalEdgeCompanion } from '../state.ts'
 import { moveListItem } from '../../core/list-order.ts'
 import { ReorderArrows, ReorderHandle, useListReorder } from '../ListReorder.tsx'
-import { SelectionToolbarRowsControl } from '../ToolbarCustomizer.tsx'
+import { SelectionToolbarRowsControl, ToolbarVisibilityOverviewPanel } from '../ToolbarCustomizer.tsx'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AboutAndContactSection } from './AboutAndContactSection.tsx'
 import { ArchivePickerPopover } from './ArchivePickerPopover.tsx'
 import { normalizeChatIntegration } from '../../core/chat-shortcuts.ts'
 import { ChatAliasSettings, ChatIntegrationSettingsView, ChatPromptDirectorySettings } from './ChatShortcutSettings.tsx'
+import { NoteOrganizerSettingsSection } from './NoteOrganizerSettings.tsx'
 import type {
   AiPromptsConfig,
   ArchiveCardStyle,
@@ -24,6 +25,7 @@ import type {
   HighlightPaletteItem,
   HighlightSortBy,
   IconStyle,
+  LanguagePreference,
   MindCardStyle,
   MindMapDoc,
   MindMapNode,
@@ -46,9 +48,9 @@ import type {
   WeReadSyncStatus,
 } from '../../core/types.ts'
 import { DEFAULT_READING_STATUS_STYLES, normalizeReadingStatusStyles } from '../../core/types.ts'
+import { getDefaultColorLabels, resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
 import {
   CLIENT_DEFAULT_AI_PROMPTS,
-  CLIENT_DEFAULT_COLOR_LABELS,
   CLIENT_DEFAULT_NAV_TAB_ORDER,
   CLIENT_DEFAULT_QUICK_TEMPLATES,
   CLIENT_DEFAULT_TTS_VOICES,
@@ -56,6 +58,7 @@ import {
   rsApi,
 } from '../api.ts'
 import { ICON_REGISTRY, RsBtnLabel, RsIcon, SpaceIcon, type RsIconName } from '../icons.tsx'
+import { i18nStore, LOCALE_IDS, translate, translateDynamic, useI18n, type MessageKey } from '../../i18n/index.ts'
 import { parseReplyToMindMapBranches } from '../chat-integration/DshChatIntegration.tsx'
 import { MIND_CARD_STYLE_OPTIONS, MindMapCanvas } from '../mind/MindMapCanvas.tsx'
 import { MindMapGalleryGrid } from '../mind/MindMapGalleryGrid.tsx'
@@ -90,6 +93,7 @@ function parseRouteKey(key: string): DshModelRoute | null {
 
 export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToComposer }: SpaceCommonProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [maps, setMaps] = useState<MindMapDoc[]>([])
   const [activeMap, setActiveMap] = useState<MindMapDoc | null>(null)
   const [newMapTitle, setNewMapTitle] = useState('')
@@ -182,7 +186,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       setActiveMap(nextMap)
       uiStore.selectMindMapInPlace(nextMap?.id ?? '')
       await onReloadOverview()
-      uiStore.showToast(`已从独立空间删除导图：《${removedTitle}》`)
+      uiStore.showToast(t('settings.mindShell.deletedToast', { title: removedTitle }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -193,11 +197,11 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
   const handleAutoGenerateFromBook = async () => {
     const targetId = sourceArchiveId || overview?.recentArchives[0]?.id
     if (!targetId) {
-      uiStore.showToast('请先在藏书文献导入一本书稿或文章')
+      uiStore.showToast(t('settings.mindShell.importFirstToast'))
       return
     }
     if (extractScopeMode === 'chapters' && selectedChapters.length === 0) {
-      uiStore.showToast('请至少勾选一个要提炼的章节')
+      uiStore.showToast(t('settings.mindShell.selectChapterToast'))
       return
     }
     const arc = archives.find((a) => a.id === targetId) ?? overview?.recentArchives.find((a) => a.id === targetId)
@@ -205,7 +209,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     try {
       const res = await rsApi.autoGenerateMindMap({
         archiveId: targetId,
-        title: arc?.title || '阅读结构导图',
+        title: arc?.title || t('settings.mindShell.defaultMapTitle'),
         scopeMode: extractScopeMode,
         chapterIndices: extractScopeMode === 'chapters' ? selectedChapters : undefined,
         granularity: extractGranularity,
@@ -223,8 +227,8 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       await onReloadOverview()
       uiStore.showToast(
         extractMountMode === 'append-current' && activeMap
-          ? `已将提炼分支并入导图《${res.mindMap.title}》`
-          : `已生成结构导图：《${res.mindMap.title}》`,
+          ? t('settings.mindShell.appendedMapToast', { title: res.mindMap.title })
+          : t('settings.mindShell.generatedMapToast', { title: res.mindMap.title }),
       )
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -237,7 +241,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     const lines = ['mindmap']
     const walk = (n: MindMapNode, depth: number) => {
       const pad = '  '.repeat(depth)
-      const safe = n.text.replace(/[()[\]{}"`]/g, ' ').trim() || '节点'
+      const safe = n.text.replace(/[()[\]{}"`]/g, ' ').trim() || t('settings.mindShell.fallbackNodeLabel')
       lines.push(depth === 1 ? `${pad}root((${safe}))` : `${pad}${safe}`)
       for (const c of n.children ?? []) walk(c, depth + 1)
     }
@@ -249,7 +253,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     if (!activeMap || !writebackDraft.trim()) return
     const branches = parseReplyToMindMapBranches(writebackDraft)
     if (branches.length === 0) {
-      uiStore.showToast('未识别到有效的 Mermaid mindmap 或 Markdown 缩进列表结构')
+      uiStore.showToast(t('settings.mindShell.writebackInvalidToast'))
       return
     }
     const nextRoot: MindMapNode =
@@ -265,7 +269,9 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     setWritebackDraft('')
     setWritebackOpen(false)
     await onReloadOverview()
-    uiStore.showToast(`已将 ${branches.length} 个 AI 推演主分支写入《${saved.mindMap.title}》`)
+    uiStore.showToast(
+      t('settings.mindShell.writebackSuccessToast', { count: branches.length, title: saved.mindMap.title }),
+    )
   }
 
   const collabInstruction =
@@ -281,22 +287,22 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               type="button"
               className={showGallery ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-pill'}
               data-active={showGallery ? 'true' : 'false'}
-              aria-label={showGallery ? '返回当前导图画布' : '预览与批量管理全部导图'}
-              title={showGallery ? '返回导图编辑画布' : '预览全部思维导图缩略结构并支持批量管理'}
+              aria-label={showGallery ? t('settings.mindShell.backCanvasAria') : t('settings.mindShell.galleryAria')}
+              title={showGallery ? t('settings.mindShell.backCanvasTitle') : t('settings.mindShell.galleryTitle')}
               onClick={() => setShowGallery((v) => !v)}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="layoutGrid"
-                label={showGallery ? '返回画布' : `全部导图 (${maps.length})`}
+                label={showGallery ? t('settings.mindShell.backCanvasLabel') : t('settings.mindShell.allMapsLabel', { count: maps.length })}
                 size={12}
               />
             </button>
 
             <select
               className="rs-input"
-              aria-label="切换当前思维导图"
+              aria-label={t('settings.mindShell.selectMapAria')}
               value={activeMap?.id || ''}
               onChange={(e) => {
                 setConfirmDeleteMap(false)
@@ -323,25 +329,25 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               value={newMapTitle}
               onChange={(e) => setNewMapTitle(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && void handleCreateMindMap()}
-              placeholder="新导图名称…"
+              placeholder={t('settings.mindShell.newMapPlaceholder')}
               style={{ width: 136 }}
             />
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="新建思维导图"
-              title="新建空白思维导图"
+              aria-label={t('settings.mindShell.createMapAria')}
+              title={t('settings.mindShell.createMapTitle')}
               onClick={() => void handleCreateMindMap()}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="新建" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('settings.mindShell.createMapLabel')} size={12} />
             </button>
 
             {archives.length > 0 && (
               <button
                 type="button"
                 className={extractPanelOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-pill'}
-                aria-label="AI 从文献提炼导图"
-                title="选择书架文献、章节范围或高亮摘录，由 AI 自动提炼结构化思维导图与主题外框"
+                aria-label={t('settings.mindShell.extractBtnAria')}
+                title={t('settings.mindShell.extractBtnTitle')}
                 onClick={() => {
                   setWritebackOpen(false)
                   setExtractPanelOpen((v) => !v)
@@ -351,7 +357,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="sparkles"
-                  label={autoGenerating ? '提炼中…' : 'AI 从文献提炼导图'}
+                  label={autoGenerating ? t('settings.mindShell.extractingLabel') : t('settings.mindShell.extractBtnLabel')}
                   size={12}
                 />
               </button>
@@ -363,8 +369,8 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label={mermaidPreview ? '隐藏 Mermaid 源码' : '查看 Mermaid 源码'}
-              title={mermaidPreview ? '隐藏 Mermaid 源码预览' : '预览当前导图的 Mermaid 源码'}
+              aria-label={mermaidPreview ? t('settings.mindShell.hideMermaidAria') : t('settings.mindShell.showMermaidAria')}
+              title={mermaidPreview ? t('settings.mindShell.hideMermaidTitle') : t('settings.mindShell.showMermaidTitle')}
               onClick={async () => {
                 const res = await rsApi.saveMindMap(activeMap)
                 setMermaidPreview(mermaidPreview ? null : res.mermaid)
@@ -374,7 +380,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="fileText"
-                label={mermaidPreview ? '隐藏 Mermaid 源码' : 'Mermaid 源码'}
+                label={mermaidPreview ? t('settings.mindShell.hideMermaidAria') : t('settings.mindShell.mermaidSourceLabel')}
                 size={12}
               />
             </button>
@@ -382,8 +388,8 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             <button
               type="button"
               className={writebackOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-              aria-label="AI 结构回写导图"
-              title="将 AI 对话回复中的 Mermaid 或大纲列表一键合并回当前导图"
+              aria-label={t('settings.mindShell.writebackAria')}
+              title={t('settings.mindShell.writebackTitle')}
               onClick={() => {
                 setExtractPanelOpen(false)
                 setWritebackOpen((v) => !v)
@@ -393,7 +399,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="gitMerge"
-                label="AI 结构回写"
+                label={t('settings.mindShell.writebackLabel')}
                 size={12}
               />
             </button>
@@ -401,14 +407,14 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="发给 AI 协同推演"
-              title="将当前导图结构发送至对话框协同推演，AI 可直接生成三模式授权写回卡片供一键确认落盘"
+              aria-label={t('settings.mindShell.collabAria')}
+              title={t('settings.mindShell.collabTitle')}
               onClick={async () => {
                 const res = await rsApi.saveMindMap(activeMap)
                 onInsertToComposer({
                   id: `mind:${activeMap.id}`,
-                  label: `导图 · ${activeMap.title.slice(0, 14)}`,
-                  serializedBlock: `<readingspace-mindmap id="${activeMap.id}" title="${activeMap.title}">\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`\n</readingspace-mindmap>\n${collabInstruction}\n（提示：请优先调用 rs_propose_mindmap 传入 targetMindMapId="${activeMap.id}" 生成三模式授权写回卡片，方便我选择「追加到指定节点 / 覆盖整张导图 / 另存为新导图」直接落盘，无需手工复制粘贴）`,
+                  label: t('settings.mindShell.collabChipLabel', { title: activeMap.title.slice(0, 14) }),
+                  serializedBlock: `<readingspace-mindmap id="${activeMap.id}" title="${activeMap.title}">\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`\n</readingspace-mindmap>\n${collabInstruction}\n${t('settings.mindShell.collabPromptNote', { id: activeMap.id })}`,
                 })
               }}
             >
@@ -416,7 +422,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="arrowUpRight"
-                label="发给 AI 协同推演"
+                label={t('settings.mindShell.collabLabel')}
                 size={12}
               />
             </button>
@@ -427,15 +433,15 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   type="button"
                   className="rs-btn rs-btn-danger-solid"
                   disabled={deletingMap || !canDeleteInDsh}
-                  aria-label="确认删除当前思维导图"
-                  title="确认仅从 DSH 独立空间删除当前导图（关联卡片本体保留）"
+                  aria-label={t('settings.mindShell.confirmDeleteAria')}
+                  title={t('settings.mindShell.confirmDeleteTitle')}
                   onClick={() => void handleDeleteActiveMindMap()}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="check"
-                    label={deletingMap ? '删除中…' : '确认删除'}
+                    label={deletingMap ? t('settings.mindShell.deletingLabel') : t('settings.mindShell.confirmDeleteLabel')}
                     size={12}
                   />
                 </button>
@@ -443,11 +449,11 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   type="button"
                   className="rs-btn rs-btn-pill"
                   disabled={deletingMap}
-                  aria-label="取消删除导图"
-                  title="取消删除导图"
+                  aria-label={t('settings.mindShell.cancelDeleteAria')}
+                  title={t('settings.mindShell.cancelDeleteAria')}
                   onClick={() => setConfirmDeleteMap(false)}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
                 </button>
               </span>
             ) : (
@@ -455,15 +461,15 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 type="button"
                 className="rs-btn rs-btn-danger-outline"
                 disabled={!canDeleteInDsh}
-                aria-label="删除导图"
+                aria-label={t('settings.mindShell.deleteMapAria')}
                 title={
                   canDeleteInDsh
-                    ? `删除当前导图《${activeMap.title}》（仅移除导图文档，关联摘录卡片保留）`
-                    : '当前挂载外部 Obsidian 库，为保护外部库数据安全已禁止删除导图'
+                    ? t('settings.mindShell.deleteMapTitle', { title: activeMap.title })
+                    : t('settings.mindShell.deleteMapExternalDisabledTitle')
                 }
                 onClick={() => setConfirmDeleteMap(true)}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除导图" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('settings.mindShell.deleteMapAria')} size={12} />
               </button>
             )}
           </div>
@@ -487,17 +493,17 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             <div>
               <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <SpaceIcon uiStore={uiStore} name="sparkles" size={14} />
-                <span>从藏书文献或高亮摘录 AI 提炼思维导图</span>
+                <span>{t('settings.mindShell.extractPanelTitle')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                选择目标书籍与提炼范围，可自动为各章节主题生成外框分组（GroupFrame），也可挂载为当前导图的子分支
+                {t('settings.mindShell.extractPanelHint')}
               </div>
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭提炼面板"
-              title="收起"
+              aria-label={t('settings.mindShell.closeExtractPanelAria')}
+              title={t('settings.ai.collapseLabel')}
               onClick={() => setExtractPanelOpen(false)}
               style={{ padding: '3px 6px' }}
             >
@@ -507,26 +513,26 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>1. 选择来源文献</span>
+              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('settings.mindShell.step1Label')}</span>
               <ArchivePickerPopover
                 ui={ui}
                 archives={archives}
                 value={sourceArchiveId}
                 onChange={setSourceArchiveId}
-                ariaLabel="选择来源文献"
-                placeholder="搜索或选择要提炼导图的文献…"
+                ariaLabel={t('settings.mindShell.step1Aria')}
+                placeholder={t('settings.mindShell.step1Placeholder')}
                 fullWidth
               />
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>2. 提炼内容范围</span>
+              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('settings.mindShell.step2Label')}</span>
               <div className="rs-segmented">
                 {(
                   [
-                    ['full', 'reader', '整书/全文'],
-                    ...(epubChapters.length > 0 ? ([['chapters', 'toc', '自选章节']] as const) : []),
-                    ['highlights', 'highlights', '仅高亮摘录'],
+                    ['full', 'reader', t('settings.mindShell.scopeFull')],
+                    ...(epubChapters.length > 0 ? ([['chapters', 'toc', t('settings.mindShell.scopeChapters')]] as const) : []),
+                    ['highlights', 'highlights', t('settings.mindShell.scopeHighlights')],
                   ] as const
                 ).map(([m, ic, lb]) => (
                   <button
@@ -545,7 +551,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>3. 提炼颗粒度与模型</span>
+              <span style={{ fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('settings.mindShell.step3Label')}</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <select
                   className="rs-input"
@@ -553,8 +559,8 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   onChange={(e) => setExtractGranularity(e.target.value as 'concise' | 'detailed')}
                   style={{ width: 112 }}
                 >
-                  <option value="concise">精要骨架</option>
-                  <option value="detailed">详尽论据</option>
+                  <option value="concise">{t('settings.mindShell.granularityConcise')}</option>
+                  <option value="detailed">{t('settings.mindShell.granularityDetailed')}</option>
                 </select>
                 <select
                   className="rs-input"
@@ -569,7 +575,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   }}
                   style={{ flex: 1, minWidth: 0 }}
                 >
-                  <option value="">跟随 DSH 默认模型</option>
+                  <option value="">{t('settings.mindShell.followDshDefaultModel')}</option>
                   {ui.dshModels.map((m) => {
                     const k = `${m.provider}::${m.model}`
                     return (
@@ -624,7 +630,7 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       }
                       style={{ accentColor: 'var(--rs-accent)' }}
                     />
-                    <span>{ch.title || `第 ${ch.index + 1} 章`}</span>
+                    <span>{ch.title || t('settings.mindShell.chapterFallback', { n: ch.index + 1 })}</span>
                   </label>
                 )
               })}
@@ -640,15 +646,15 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   onChange={(e) => setAutoGroupFrames(e.target.checked)}
                   style={{ accentColor: 'var(--rs-accent)' }}
                 />
-                <span>为每个一级章节/主题自动添加彩色外框分组</span>
+                <span>{t('settings.mindShell.autoGroupFramesLabel')}</span>
               </label>
 
               {activeMap && (
                 <div className="rs-segmented" style={{ padding: 2 }}>
                   {(
                     [
-                      ['new-map', 'plus', '生成为新导图'],
-                      ['append-current', 'gitMerge', `并入《${activeMap.title.slice(0, 10)}》`],
+                      ['new-map', 'plus', t('settings.mindShell.mountNewMap')],
+                      ['append-current', 'gitMerge', t('settings.mindShell.mountAppendCurrent', { title: activeMap.title.slice(0, 10) })],
                     ] as const
                   ).map(([md, ic, lb]) => (
                     <button
@@ -672,15 +678,15 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={autoGenerating}
-              aria-label="立即提炼生成导图"
-              title="开始调用 DSH 模型提炼思维导图"
+              aria-label={t('settings.mindShell.startExtractAria')}
+              title={t('settings.mindShell.startExtractTitle')}
               onClick={() => void handleAutoGenerateFromBook()}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="sparkles"
-                label={autoGenerating ? '正在提炼结构…' : '立即开始提炼'}
+                label={autoGenerating ? t('settings.mindShell.extractingStructLabel') : t('settings.mindShell.startExtractLabel')}
                 size={12.5}
               />
             </button>
@@ -701,13 +707,13 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontWeight: 600, fontSize: 13 }}>
-              将 AI 协同推演结果回写至《{activeMap.title}》（支持粘贴 Mermaid mindmap 或 Markdown 缩进列表）
+              {t('settings.mindShell.writebackPanelTitle', { title: activeMap.title })}
             </span>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭回写面板"
-              title="收起"
+              aria-label={t('settings.mindShell.closeWritebackPanelAria')}
+              title={t('settings.ai.collapseLabel')}
               onClick={() => setWritebackOpen(false)}
               style={{ padding: '2px 6px' }}
             >
@@ -719,15 +725,15 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             className="rs-input"
             value={writebackDraft}
             onChange={(e) => setWritebackDraft(e.target.value)}
-            placeholder={`粘贴 AI 回复的 Mermaid mindmap 或层级列表，例如：\n- 核心反例与边界\n  - 适用前提条件\n  - 极端场景失效分析`}
+            placeholder={t('settings.mindShell.writebackPlaceholder')}
             style={{ fontFamily: 'var(--rs-font-mono)', fontSize: 12 }}
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div className="rs-segmented" style={{ padding: 2 }}>
               {(
                 [
-                  ['append', 'gitMerge', '追加为新分支（保留原节点）'],
-                  ['replace', 'refresh', '替换当前整图分支'],
+                  ['append', 'gitMerge', t('settings.mindShell.writebackAppend')],
+                  ['replace', 'refresh', t('settings.mindShell.writebackReplace')],
                 ] as const
               ).map(([m, ic, lb]) => (
                 <button
@@ -748,11 +754,11 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={!writebackDraft.trim()}
-              aria-label="确认应用到导图画布"
-              title="解析并写入当前导图画布"
+              aria-label={t('settings.mindShell.applyWritebackAria')}
+              title={t('settings.mindShell.applyWritebackTitle')}
               onClick={() => void handleApplyAiWriteback()}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="应用到导图画布" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('settings.mindShell.applyWritebackLabel')} size={12} />
             </button>
           </div>
         </div>
@@ -793,8 +799,8 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
           onCollaborateSubtree={(subNode) => {
             onInsertToComposer({
               id: `mind-sub:${activeMap.id}:${subNode.id}`,
-              label: `导图分支 · ${subNode.text.slice(0, 12)}`,
-              serializedBlock: `<readingspace-mindmap-subtree mapId="${activeMap.id}" nodeId="${subNode.id}" mapTitle="${activeMap.title}">\n\`\`\`mermaid\n${serializeSubtreeMermaid(subNode)}\n\`\`\`\n</readingspace-mindmap-subtree>\n请围绕《${activeMap.title}》中的「${subNode.text}」这一局部子分支帮我深入拆解下级论点、补充反例或完善结构。\n（提示：推演定稿后请优先调用 rs_propose_mindmap 传入 targetMindMapId="${activeMap.id}"、targetParentNodeId="${subNode.id}"、suggestedMode="append" 生成三模式授权写回卡片，方便我一键授权直接写回该导图分支，无需手工复制粘贴）`,
+              label: t('settings.mindShell.collabSubtreeChipLabel', { text: subNode.text.slice(0, 12) }),
+              serializedBlock: `<readingspace-mindmap-subtree mapId="${activeMap.id}" nodeId="${subNode.id}" mapTitle="${activeMap.title}">\n\`\`\`mermaid\n${serializeSubtreeMermaid(subNode)}\n\`\`\`\n</readingspace-mindmap-subtree>\n${t('settings.mindShell.collabSubtreePrompt', { mapTitle: activeMap.title, nodeText: subNode.text, mapId: activeMap.id, nodeId: subNode.id })}`,
             })
           }}
           onChangeDoc={async (nextDoc) => {
@@ -807,22 +813,81 @@ export function MindSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
         />
       ) : (
         <div className="rs-card" style={{ color: 'var(--rs-ink-3)' }}>
-          暂无思维导图，点击上方「新建」或「AI 从文献提炼导图」开启结构化梳理想法。
+          {t('settings.mindShell.emptyMapsHint')}
         </div>
       )}
     </div>
   )
 }
 
-const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string; icon: RsIconName }> = [
-  { id: 'appearance', label: '外观与导航', icon: 'palette' },
-  { id: 'reading', label: '阅读与卡片', icon: 'highlights' },
-  { id: 'ai', label: 'AI 模型与提示词', icon: 'cpu' },
-  { id: 'tts', label: 'Edge TTS 与语音', icon: 'audio' },
-  { id: 'storage', label: '存储与备份', icon: 'folder' },
-  { id: 'connectors', label: '生态连接器', icon: 'link' },
-  { id: 'about', label: '关于与联系', icon: 'info' },
-]
+const SETTINGS_TABS = [
+  { id: 'appearance' as SettingsTabId, labelKey: 'settings.tabs.appearance', icon: 'palette' as RsIconName },
+  { id: 'reading' as SettingsTabId, labelKey: 'settings.tabs.reading', icon: 'highlights' as RsIconName },
+  { id: 'ai' as SettingsTabId, labelKey: 'settings.tabs.ai', icon: 'cpu' as RsIconName },
+  { id: 'tts' as SettingsTabId, labelKey: 'settings.tabs.tts', icon: 'audio' as RsIconName },
+  { id: 'storage' as SettingsTabId, labelKey: 'settings.tabs.storage', icon: 'folder' as RsIconName },
+  { id: 'connectors' as SettingsTabId, labelKey: 'settings.tabs.connectors', icon: 'link' as RsIconName },
+  { id: 'about' as SettingsTabId, labelKey: 'settings.tabs.about', icon: 'info' as RsIconName },
+] as const
+
+const READING_STATUS_LABEL_KEYS: Record<ReadingStatus, MessageKey> = {
+  reading: 'settings.appearance.readingStatusReading',
+  unread: 'settings.appearance.readingStatusUnread',
+  finished: 'settings.appearance.readingStatusFinished',
+}
+
+const STATUS_ICON_LABEL_KEYS: Partial<Record<RsIconName, MessageKey>> = {
+  reader: 'settings.appearance.statusIcons.reader',
+  clock: 'settings.appearance.statusIcons.clock',
+  check: 'settings.appearance.statusIcons.check',
+  bookMarked: 'settings.appearance.statusIcons.bookMarked',
+  star: 'settings.appearance.statusIcons.star',
+  flame: 'settings.appearance.statusIcons.flame',
+  target: 'settings.appearance.statusIcons.target',
+  lightbulb: 'settings.appearance.statusIcons.lightbulb',
+  sparkles: 'settings.appearance.statusIcons.sparkles',
+  heart: 'settings.appearance.statusIcons.heart',
+}
+
+const PRESET_SWATCH_LABEL_KEYS: Record<string, MessageKey> = {
+  '#0d9488': 'settings.reading.presetSwatches.quote',
+  '#ea580c': 'settings.reading.presetSwatches.action',
+  '#db2777': 'settings.reading.presetSwatches.counter',
+  '#4f46e5': 'settings.reading.presetSwatches.definition',
+  '#65a30d': 'settings.reading.presetSwatches.evidence',
+  '#0284c7': 'settings.reading.presetSwatches.context',
+  '#c026d3': 'settings.reading.presetSwatches.crosslink',
+  '#64748b': 'settings.reading.presetSwatches.reference',
+}
+
+const DEFAULT_QUOTE_SWATCH_LABELS = new Set(
+  LOCALE_IDS.map((l) => translate(l, 'settings.reading.presetSwatches.quote')),
+)
+
+const MIND_CARD_STYLE_KEYS: Record<MindCardStyle, { labelKey: MessageKey; descKey: MessageKey }> = {
+  classic: { labelKey: 'settings.reading.mindCardStyles.classicLabel', descKey: 'settings.reading.mindCardStyles.classicDesc' },
+  'minimal-underline': {
+    labelKey: 'settings.reading.mindCardStyles.minimalUnderlineLabel',
+    descKey: 'settings.reading.mindCardStyles.minimalUnderlineDesc',
+  },
+  'filled-pill': {
+    labelKey: 'settings.reading.mindCardStyles.filledPillLabel',
+    descKey: 'settings.reading.mindCardStyles.filledPillDesc',
+  },
+  'crisp-outline': {
+    labelKey: 'settings.reading.mindCardStyles.crispOutlineLabel',
+    descKey: 'settings.reading.mindCardStyles.crispOutlineDesc',
+  },
+  compact: { labelKey: 'settings.reading.mindCardStyles.compactLabel', descKey: 'settings.reading.mindCardStyles.compactDesc' },
+}
+
+const TTS_CLOUD_PRESET_KEYS: Record<TtsCloudPresetId, { labelKey: MessageKey; hintKey: MessageKey }> = {
+  azure: { labelKey: 'settings.tts.presets.azureLabel', hintKey: 'settings.tts.presets.azureHint' },
+  openai: { labelKey: 'settings.tts.presets.openaiLabel', hintKey: 'settings.tts.presets.openaiHint' },
+  dashscope: { labelKey: 'settings.tts.presets.dashscopeLabel', hintKey: 'settings.tts.presets.dashscopeHint' },
+  siliconflow: { labelKey: 'settings.tts.presets.siliconflowLabel', hintKey: 'settings.tts.presets.siliconflowHint' },
+  custom: { labelKey: 'settings.tts.presets.customLabel', hintKey: 'settings.tts.presets.customHint' },
+}
 
 export function SettingsSpaceView({
   overview,
@@ -830,12 +895,14 @@ export function SettingsSpaceView({
   onConfigSaved,
   uiStore,
   onReloadOverview,
+  onInsertToComposer,
 }: SpaceCommonProps & {
   config: ReadingSpacePluginConfig | null
   onConfigSaved: (cfg: ReadingSpacePluginConfig) => void
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
+  const { t, locale } = useI18n()
   const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance')
   const [focusedSection, setFocusedSection] = useState<string | null>(null)
   const settingsRoot = useRef<HTMLDivElement>(null)
@@ -872,7 +939,7 @@ export function SettingsSpaceView({
   )
   const [addingCustomColor, setAddingCustomColor] = useState(false)
   const [newColorHex, setNewColorHex] = useState('#0d9488')
-  const [newColorLabel, setNewColorLabel] = useState('金句摘抄')
+  const [newColorLabel, setNewColorLabel] = useState(() => t('settings.reading.presetSwatches.quote'))
   const [discoveredVaults, setDiscoveredVaults] = useState<DiscoveredVault[]>([])
   const [obsPathInput, setObsPathInput] = useState(config?.integrations.obsidianVaultPath || '')
   const [syncing, setSyncing] = useState(false)
@@ -913,7 +980,7 @@ export function SettingsSpaceView({
 
   // Global AI Prompts & Quote Follow-Up Prefix Draft State
   const [quotePrefixDraft, setQuotePrefixDraft] = useState(
-    config?.aiPrompts?.quoteFollowUpPrefix ?? ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：',
+    config?.aiPrompts?.quoteFollowUpPrefix ?? ui.aiPrompts?.quoteFollowUpPrefix ?? t('settings.ai.defaultQuotePrefix'),
   )
   const [mindAutoPrompt, setMindAutoPrompt] = useState(
     config?.aiPrompts?.mindMapAutoGenPrompt || CLIENT_DEFAULT_AI_PROMPTS.mindMapAutoGenPrompt,
@@ -952,13 +1019,17 @@ export function SettingsSpaceView({
       setHttpsModel(config.tts?.httpsModel || 'azure-neural')
       setHttpsVoice(config.tts?.httpsVoice || 'zh-CN-XiaoxiaoNeural')
       if (config.aiPrompts) {
-        setQuotePrefixDraft(config.aiPrompts.quoteFollowUpPrefix ?? '追问：')
+        setQuotePrefixDraft(config.aiPrompts.quoteFollowUpPrefix ?? t('settings.ai.defaultQuotePrefix'))
         setMindAutoPrompt(config.aiPrompts.mindMapAutoGenPrompt)
         setReviewQuizPrompt(config.aiPrompts.reviewQuizPrompt)
         setMindCollabPrompt(config.aiPrompts.mindMapCollabPrompt)
       }
     }
-  }, [config])
+  }, [config, t])
+
+  useEffect(() => {
+    setNewColorLabel((prev) => (DEFAULT_QUOTE_SWATCH_LABELS.has(prev) ? t('settings.reading.presetSwatches.quote') : prev))
+  }, [locale, t])
 
   // Lightly poll Edge TTS service status while user is viewing the TTS tab
   useEffect(() => {
@@ -1024,21 +1095,39 @@ export function SettingsSpaceView({
 
   const handleSelectSkin = (uiSkin: RsSkinId, skinName: string) => {
     const nextTheme = uiStore.setUiSkin(uiSkin, true)
-    const matchedThemeMeta = RS_THEME_DEFINITIONS.find((t) => t.id === nextTheme)
+    const matchedThemeMeta = RS_THEME_DEFINITIONS.find((th) => th.id === nextTheme)
     void patchConfig(
       { uiSkin, theme: nextTheme },
-      `界面皮肤已切换为「${skinName}」（搭配 ${matchedThemeMeta?.name || nextTheme} 色盘，可在下方自由混搭任意色盘）`,
+      t('settings.appearance.skinSaved', { skin: skinName, theme: matchedThemeMeta?.name || nextTheme }),
     )
   }
 
   const handleSelectTheme = (theme: RsThemeId, name: string) => {
     uiStore.setTheme(theme)
-    void patchConfig({ theme }, `主题色盘已切换为「${name}」`)
+    void patchConfig({ theme }, t('settings.appearance.themeSaved', { name }))
   }
 
   const handleSelectColorMode = (colorMode: RsColorMode, label: string) => {
     uiStore.setColorMode(colorMode)
-    void patchConfig({ colorMode }, `明暗模式已设为：${label}`)
+    void patchConfig({ colorMode }, t('settings.appearance.colorModeSaved', { label }))
+  }
+
+  const handleSelectLanguage = (language: LanguagePreference) => {
+    uiStore.setLanguage(language, false)
+    const nextLocale = i18nStore.getResolvedLocale()
+    const langNameKey: MessageKey =
+      language === 'zh-CN'
+        ? 'common.language.zhCN'
+        : language === 'en'
+          ? 'common.language.en'
+          : language === 'ja'
+            ? 'common.language.ja'
+            : 'common.language.auto'
+    const langLabel = translateDynamic(nextLocale, langNameKey)
+    void patchConfig(
+      { language },
+      translate(nextLocale, 'settings.appearance.languageSaved', { lang: langLabel }),
+    )
   }
 
   const handleSelectCloudPreset = (presetId: TtsCloudPresetId) => {
@@ -1069,7 +1158,7 @@ export function SettingsSpaceView({
       if (next === effectiveTemplates) return
       setOrderingTemplates(true)
       try {
-        await patchConfig({ quickTemplates: next }, '已更新速查模板顺序')
+        await patchConfig({ quickTemplates: next }, t('settings.ai.templatesReorderedToast'))
       } catch (error) {
         uiStore.showToast(error instanceof Error ? error.message : String(error))
       } finally {
@@ -1100,89 +1189,90 @@ export function SettingsSpaceView({
 
   const handleSaveEditedTemplate = async () => {
     if (!editingTplId || !editTplLabel.trim() || !editTplPrompt.trim()) return
-    const updatedList = effectiveTemplates.map((t) =>
-      t.id === editingTplId
+    const updatedList = effectiveTemplates.map((item) =>
+      item.id === editingTplId
         ? {
-            ...t,
+            ...item,
             label: editTplLabel.trim(),
             shortLabel: editTplShortLabel.trim() || editTplLabel.trim().slice(0, 4),
             engine: editTplEngine,
             prompt: editTplPrompt,
           }
-        : t,
+        : item,
     )
     setEditingTplId(null)
-    await patchConfig({ quickTemplates: updatedList }, '已保存速查子功能提示词设置')
+    await patchConfig({ quickTemplates: updatedList }, t('settings.ai.templateSavedToast'))
   }
 
   const handleTemplateInlineModelChange = async (tpl: QuickQueryTemplate, rawKey: string) => {
     const nextRoute = parseRouteKey(rawKey)
-    const updatedList = effectiveTemplates.map((t) =>
-      t.id === tpl.id ? { ...t, modelOverride: nextRoute } : t,
+    const updatedList = effectiveTemplates.map((item) =>
+      item.id === tpl.id ? { ...item, modelOverride: nextRoute } : item,
     )
     await patchConfig(
       { quickTemplates: updatedList },
       nextRoute
-        ? `已将「${tpl.label}」独立模型设为 ${nextRoute.model}`
-        : `「${tpl.label}」已恢复跟随 AI 速查总默认模型`,
+        ? t('settings.ai.templateModelSetToast', { label: tpl.label, model: nextRoute.model })
+        : t('settings.ai.templateModelResetToast', { label: tpl.label }),
     )
   }
 
   const handleAddPaletteColor = async () => {
     const cleanHex = newColorHex.trim().toLowerCase()
     if (!/^#[0-9a-f]{6}$/.test(cleanHex)) {
-      uiStore.showToast('请选择有效的 6 位十六进制颜色')
+      uiStore.showToast(t('settings.reading.invalidHexToast'))
       return
     }
     if (paletteDraft.length >= 12) {
-      uiStore.showToast('色板最多支持 12 种高亮颜色')
+      uiStore.showToast(t('settings.reading.maxColorsToast'))
       return
     }
     const id = `c-${cleanHex}` as HighlightColor
     if (paletteDraft.some((p) => p.id === id)) {
-      uiStore.showToast('该颜色已在当前色板中')
+      uiStore.showToast(t('settings.reading.colorExistsToast'))
       return
     }
+    const resolvedLabel = newColorLabel.trim() || t('workbench.highlightColors.customDefault')
     const nextPalette: HighlightPaletteItem[] = [
       ...paletteDraft,
       {
         id,
-        label: newColorLabel.trim() || '自定义标注',
+        label: resolvedLabel,
         hex: cleanHex,
         builtin: false,
       },
     ]
     setPaletteDraft(nextPalette)
     setAddingCustomColor(false)
-    await patchConfig({ highlightPalette: nextPalette }, `已新增高亮颜色：「${newColorLabel.trim() || '自定义标注'}」`)
+    await patchConfig({ highlightPalette: nextPalette }, t('settings.reading.colorAddedToast', { label: resolvedLabel }))
   }
 
   const handleRemovePaletteColor = async (id: HighlightColor) => {
     const nextPalette = paletteDraft.filter((p) => p.id !== id)
     setPaletteDraft(nextPalette)
-    await patchConfig({ highlightPalette: nextPalette }, '已从工具栏移除该自定义色（历史已标注卡片仍保留原色显示）')
+    await patchConfig({ highlightPalette: nextPalette }, t('settings.reading.removeCustomColorToast'))
   }
 
   const handleCopyCompanionUrl = async () => {
     const st = (await uiStore.refreshEdgeCompanionStatus(true)) ?? ui.edgeCompanion
     if (!st?.companionUrl) {
-      uiStore.showToast('获取 Edge TTS 服务地址失败')
+      uiStore.showToast(t('settings.tts.copyServiceUrlFailedToast'))
       return
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(st.companionUrl)
-      uiStore.showToast('已复制 Edge TTS 语音服务地址，请粘贴到 Microsoft Edge 浏览器打开并点击连接')
+      uiStore.showToast(t('settings.tts.copyServiceUrlSuccessToast'))
     }
   }
 
   const handleResetBuiltinTemplates = async () => {
-    const customOnly = effectiveTemplates.filter((t) => !t.builtin)
+    const customOnly = effectiveTemplates.filter((item) => !item.builtin)
     const restored = [
-      ...CLIENT_DEFAULT_QUICK_TEMPLATES.map((t) => ({ ...t })),
+      ...CLIENT_DEFAULT_QUICK_TEMPLATES.map((item) => ({ ...item })),
       ...customOnly,
     ]
     setEditingTplId(null)
-    await patchConfig({ quickTemplates: restored }, '已恢复全部内置速查模板默认设置')
+    await patchConfig({ quickTemplates: restored }, t('settings.ai.resetTemplatesToast'))
   }
 
   const handleAddCustomTemplate = async () => {
@@ -1197,22 +1287,22 @@ export function SettingsSpaceView({
       enabled: true,
       prompt: newTplPrompt.trim(),
     }
-    await patchConfig({ quickTemplates: [...effectiveTemplates, added] }, `已新增速查微模板：「${added.label}」`)
+    await patchConfig({ quickTemplates: [...effectiveTemplates, added] }, t('settings.ai.templateAddedToast', { label: added.label }))
     setNewTplLabel('')
     setNewTplPrompt('')
   }
 
   const handleToggleTemplate = async (id: string) => {
-    const list = effectiveTemplates.map((t) =>
-      t.id === id ? { ...t, enabled: !t.enabled } : t,
+    const list = effectiveTemplates.map((item) =>
+      item.id === id ? { ...item, enabled: !item.enabled } : item,
     )
     await patchConfig({ quickTemplates: list })
   }
 
   const handleDeleteTemplate = async (id: string) => {
-    const list = effectiveTemplates.filter((t) => t.id !== id)
+    const list = effectiveTemplates.filter((item) => item.id !== id)
     if (editingTplId === id) setEditingTplId(null)
-    await patchConfig({ quickTemplates: list }, '已删除自定义微模板')
+    await patchConfig({ quickTemplates: list }, t('settings.ai.templateDeletedToast'))
   }
 
   const handleSaveGlobalAiPrompts = async () => {
@@ -1222,26 +1312,30 @@ export function SettingsSpaceView({
       mindMapCollabPrompt: mindCollabPrompt.trim() || CLIENT_DEFAULT_AI_PROMPTS.mindMapCollabPrompt,
       quoteFollowUpPrefix: quotePrefixDraft,
     }
-    await patchConfig({ aiPrompts: nextPrompts }, '已保存引用引导语与全局提示词设置')
+    await patchConfig({ aiPrompts: nextPrompts }, t('settings.ai.globalPromptsSavedToast'))
   }
 
   const handleResetGlobalAiPrompts = async () => {
-    setQuotePrefixDraft('追问：')
+    const defaultPrefix = t('settings.ai.defaultQuotePrefix')
+    setQuotePrefixDraft(defaultPrefix)
     setMindAutoPrompt(CLIENT_DEFAULT_AI_PROMPTS.mindMapAutoGenPrompt)
     setReviewQuizPrompt(CLIENT_DEFAULT_AI_PROMPTS.reviewQuizPrompt)
     setMindCollabPrompt(CLIENT_DEFAULT_AI_PROMPTS.mindMapCollabPrompt)
-    await patchConfig({ aiPrompts: { ...CLIENT_DEFAULT_AI_PROMPTS } }, '已恢复默认引用引导语与提示词')
+    await patchConfig(
+      { aiPrompts: { ...CLIENT_DEFAULT_AI_PROMPTS, quoteFollowUpPrefix: defaultPrefix } },
+      t('settings.ai.resetGlobalPromptsToast'),
+    )
   }
 
   const handleToggleObsidian = async (enabled: boolean) => {
     setConfirmPurgeObsidian(false)
     const disableToast =
       importedObsidianCount > 0
-        ? `已关闭外部 Obsidian 连接；下方可按需删除此前已导入 DSH 的 ${importedObsidianCount} 条内容`
-        : '已关闭外部 Obsidian 连接，恢复纯独立模式'
+        ? t('settings.connectors.obsDisabledWithImportsToast', { count: importedObsidianCount })
+        : t('settings.connectors.obsDisabledStandaloneToast')
     await patchConfig(
       { integrations: { obsidianEnabled: enabled } },
-      enabled ? '已开启 Obsidian 连接器配置' : disableToast,
+      enabled ? t('settings.connectors.obsEnabledToast') : disableToast,
     )
     if (enabled) {
       const scanned = await rsApi.scanObsidianVaults()
@@ -1260,8 +1354,8 @@ export function SettingsSpaceView({
       await onReloadOverview()
       uiStore.showToast(
         res.removedHighlights > 0
-          ? `已从 DSH 独立空间删除 ${res.removedHighlights} 条 Obsidian 导入内容（原 Obsidian 库不受影响）`
-          : '当前 DSH 独立空间内没有待清理的 Obsidian 导入内容',
+          ? t('settings.connectors.obsPurgedToast', { count: res.removedHighlights })
+          : t('settings.connectors.obsNothingToPurgeToast'),
       )
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -1273,19 +1367,24 @@ export function SettingsSpaceView({
   const handleScanVaults = async () => {
     const scanned = await rsApi.scanObsidianVaults()
     setDiscoveredVaults(scanned.vaults)
-    uiStore.showToast(`扫描完成，发现 ${scanned.vaults.length} 个本地库`)
+    uiStore.showToast(t('settings.connectors.obsScanDoneToast', { count: scanned.vaults.length }))
   }
 
   const handleRunModeBSync = async (direction: 'import' | 'export' | 'both') => {
     if (!obsPathInput.trim()) {
-      uiStore.showToast('请先选择或输入目标 Obsidian 库路径')
+      uiStore.showToast(t('settings.connectors.obsPathRequiredToast'))
       return
     }
     setSyncing(true)
     try {
       await patchConfig({ integrations: { obsidianVaultPath: obsPathInput.trim() } })
       const res = await rsApi.syncObsidianVault(obsPathInput.trim(), direction)
-      uiStore.showToast(`同步完成：导入 ${res.importedHighlights} 张卡片 · 导出 ${res.exportedHighlights} 张卡片`)
+      uiStore.showToast(
+        t('settings.connectors.obsSyncDoneToast', {
+          imported: res.importedHighlights,
+          exported: res.exportedHighlights,
+        }),
+      )
       await onReloadOverview()
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -1296,7 +1395,7 @@ export function SettingsSpaceView({
 
   const handleFetchDidaProjects = async () => {
     if (!didaTokenDraft.trim()) {
-      uiStore.showToast('请先填写你的滴答清单 / TickTick OpenAPI Access Token')
+      uiStore.showToast(t('settings.connectors.didaTokenRequiredToast'))
       return
     }
     setLoadingDidaProjects(true)
@@ -1306,7 +1405,7 @@ export function SettingsSpaceView({
         didaAccessToken: didaTokenDraft.trim(),
       })
       setDidaProjects(res.projects)
-      uiStore.showToast(`成功读取 ${res.projects.length} 个清单项目`)
+      uiStore.showToast(t('settings.connectors.didaProjectsLoadedToast', { count: res.projects.length }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -1323,7 +1422,7 @@ export function SettingsSpaceView({
     a.download = `readingspace-snapshot-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
-    uiStore.showToast('已导出全量 JSON 数据快照（无条数截断）')
+    uiStore.showToast(t('settings.storage.exportJsonToast'))
   }
 
   const handleDownloadFullZipBackup = async () => {
@@ -1336,7 +1435,7 @@ export function SettingsSpaceView({
       a.download = `readingspace-library-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
       URL.revokeObjectURL(url)
-      uiStore.showToast('已导出完整知识库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件与封面)')
+      uiStore.showToast(t('settings.storage.exportZipToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -1364,10 +1463,23 @@ export function SettingsSpaceView({
       uiStore.bumpRefresh()
       await onReloadOverview()
       uiStore.showToast(
-        `备份恢复完成（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 导图 ${res.result.counts.mindMaps} 张`,
+        t('settings.storage.restoreDoneToast', {
+          mode:
+            res.result.mode === 'replace'
+              ? t('settings.storage.restoreModeReplace')
+              : t('settings.storage.restoreModeMerge'),
+          archives: res.result.counts.archives,
+          files: res.result.restoredFiles,
+          highlights: res.result.counts.highlights,
+          mindMaps: res.result.counts.mindMaps,
+        }),
       )
     } catch (err) {
-      uiStore.showToast(`导入备份失败：${err instanceof Error ? err.message : String(err)}`)
+      uiStore.showToast(
+        t('settings.storage.restoreFailedToast', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+      )
     } finally {
       setImportingBackup(false)
     }
@@ -1383,28 +1495,31 @@ export function SettingsSpaceView({
   const unifiedQuickModel = Boolean(config?.quickQueryUnifiedModel ?? ui.quickQueryUnifiedModel)
   const autoContinueQueue = Boolean(config?.audioQueueAutoContinue ?? ui.audioQueueAutoContinue)
   const defaultModelHint = ui.dshDefaultRoute
-    ? `跟随 DSH 当前默认模型 (${ui.dshDefaultRoute.provider}/${ui.dshDefaultRoute.model})`
-    : '跟随 DSH 当前默认模型'
+    ? t('settings.ai.defaultModelWithRoute', {
+        route: `${ui.dshDefaultRoute.provider}/${ui.dshDefaultRoute.model}`,
+      })
+    : t('settings.ai.defaultModelSimple')
 
   return (
     <div ref={settingsRoot} style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 900 }}>
       {/* Obsidian-Inspired 7-Tab Horizontal Settings Header (Zero Endless Vertical Scrolling!) */}
-      <div className="rs-settings-tabs" role="tablist" aria-label="ReadingSpace 设置分类">
+      <div className="rs-settings-tabs" role="tablist" aria-label={t('settings.tabs.tablistAria')}>
         {SETTINGS_TABS.map((tab) => {
           const active = activeTab === tab.id
+          const tabLabel = t(tab.labelKey)
           return (
             <button
               key={tab.id}
               type="button"
               role="tab"
               aria-selected={active}
-              aria-label={tab.label}
-              title={tab.label}
+              aria-label={tabLabel}
+              title={tabLabel}
               className="rs-settings-tab"
               data-active={active ? 'true' : 'false'}
               onClick={() => setActiveTab(tab.id)}
             >
-              <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon={tab.icon} label={tab.label} size={13.5} />
+              <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon={tab.icon} label={tabLabel} size={13.5} />
             </button>
           )
         })}
@@ -1418,14 +1533,14 @@ export function SettingsSpaceView({
             uiStore={uiStore}
             icon="palette"
             watermark="palette"
-            title="界面皮肤、主题色盘与导航定制"
+            title={t('settings.appearance.sectionTitle')}
             actions={
               <div className="rs-segmented">
                 {(
                   [
-                    ['auto', 'monitor', '跟随宿主'],
-                    ['light', 'sun', '始终浅色'],
-                    ['dark', 'moon', '始终深色'],
+                    ['auto', 'monitor', t('settings.appearance.colorModeAuto')],
+                    ['light', 'sun', t('settings.appearance.colorModeAlwaysLight')],
+                    ['dark', 'moon', t('settings.appearance.colorModeAlwaysDark')],
                   ] as const
                 ).map(([m, ic, label]) => (
                   <button
@@ -1434,7 +1549,7 @@ export function SettingsSpaceView({
                     className="rs-segmented-item"
                     data-active={ui.colorMode === m ? 'true' : 'false'}
                     aria-label={label}
-                    title={`明暗模式：${label}`}
+                    title={t('settings.appearance.colorModeTitle', { label })}
                     onClick={() => handleSelectColorMode(m, label)}
                   >
                     <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={12} />
@@ -1446,15 +1561,17 @@ export function SettingsSpaceView({
 
           <div className="rs-card-body" style={{ gap: 15 }}>
           <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: -4 }}>
-            采用「整体 UI 皮肤架构 × 通用主题色盘」双层自由解耦设计：切换皮肤将重塑全局导航、卡片构造、统计舱与交互形态，所有色盘跨皮肤互通
+            {t('settings.appearance.decoupledIntro')}
           </div>
 
           {/* Layer 1: 3 Distinct Structural UI Skins (#34 Plan A) */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, fontWeight: 650 }}>1. 界面皮肤（3 套独立整体 UI 设计）</span>
+              <span style={{ fontSize: 13, fontWeight: 650 }}>{t('settings.appearance.skinHeading')}</span>
               <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                当前皮肤：{RS_SKIN_DEFINITIONS.find((s) => s.id === ui.uiSkin)?.name || '书斋原典'}
+                {t('settings.appearance.currentSkin', {
+                  name: RS_SKIN_DEFINITIONS.find((s) => s.id === ui.uiSkin)?.name || RS_SKIN_DEFINITIONS[0].name,
+                })}
               </span>
             </div>
 
@@ -1462,14 +1579,14 @@ export function SettingsSpaceView({
               {RS_SKIN_DEFINITIONS.map((sk) => {
                 const active = ui.uiSkin === sk.id
                 const activePaletteMeta =
-                  RS_THEME_DEFINITIONS.find((t) => t.id === (active ? ui.theme : sk.defaultTheme)) ??
+                  RS_THEME_DEFINITIONS.find((th) => th.id === (active ? ui.theme : sk.defaultTheme)) ??
                   RS_THEME_DEFINITIONS[0]
                 return (
                   <button
                     key={sk.id}
                     type="button"
                     data-testid={`settings-skin-card-${sk.id}`}
-                    aria-label={`选择界面皮肤：${sk.name}`}
+                    aria-label={t('settings.appearance.selectSkinAria', { name: sk.name })}
                     title={`${sk.name} · ${sk.tagline}`}
                     onClick={() => handleSelectSkin(sk.id, sk.name)}
                     style={{
@@ -1528,26 +1645,28 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 13, fontWeight: 650 }}>2. 主题色盘（7 款配色 · 任意皮肤可自由混搭）</span>
+              <span style={{ fontSize: 13, fontWeight: 650 }}>{t('settings.appearance.themeHeading')}</span>
               <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                当前色盘：{RS_THEME_DEFINITIONS.find((t) => t.id === ui.theme)?.name || '纸墨编年'}
+                {t('settings.appearance.currentTheme', {
+                  name: RS_THEME_DEFINITIONS.find((th) => th.id === ui.theme)?.name || RS_THEME_DEFINITIONS[0].name,
+                })}
               </span>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 9 }}>
-              {RS_THEME_DEFINITIONS.map((t) => {
-                const active = ui.theme === t.id
+              {RS_THEME_DEFINITIONS.map((th) => {
+                const active = ui.theme === th.id
                 const isDark = resolvedScheme === 'dark'
-                const miniCanvas = isDark ? t.preview.darkCanvas : t.preview.canvas
-                const miniSurface = isDark ? '#222126' : t.preview.surface
+                const miniCanvas = isDark ? th.preview.darkCanvas : th.preview.canvas
+                const miniSurface = isDark ? '#222126' : th.preview.surface
                 return (
                   <button
-                    key={t.id}
+                    key={th.id}
                     type="button"
-                    data-testid={`settings-theme-card-${t.id}`}
-                    aria-label={`选择主题色盘：${t.name}`}
-                    title={`${t.name} · ${t.tagline}`}
-                    onClick={() => handleSelectTheme(t.id, t.name)}
+                    data-testid={`settings-theme-card-${th.id}`}
+                    aria-label={t('settings.appearance.selectThemeAria', { name: th.name })}
+                    title={`${th.name} · ${th.tagline}`}
+                    onClick={() => handleSelectTheme(th.id, th.name)}
                     style={{
                       padding: 10,
                       borderRadius: 'var(--rs-radius-card)',
@@ -1585,13 +1704,13 @@ export function SettingsSpaceView({
                               border: '1px solid rgba(128,128,128,0.16)',
                             }}
                           />
-                          <div style={{ width: 22, height: 9, borderRadius: 3, background: t.preview.primary }} />
+                          <div style={{ width: 22, height: 9, borderRadius: 3, background: th.preview.primary }} />
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <div style={{ display: 'flex', gap: 4 }}>
-                            <span style={{ width: 13, height: 5, borderRadius: 2, background: t.preview.accent }} />
-                            <span style={{ width: 9, height: 5, borderRadius: 2, background: t.preview.accent, opacity: 0.55 }} />
-                            <span style={{ width: 7, height: 5, borderRadius: 2, background: t.preview.accent, opacity: 0.28 }} />
+                            <span style={{ width: 13, height: 5, borderRadius: 2, background: th.preview.accent }} />
+                            <span style={{ width: 9, height: 5, borderRadius: 2, background: th.preview.accent, opacity: 0.55 }} />
+                            <span style={{ width: 7, height: 5, borderRadius: 2, background: th.preview.accent, opacity: 0.28 }} />
                           </div>
                           {active && ui.buttonDisplayMode === 'icon' && (
                             <SpaceIcon uiStore={uiStore} name="check" size={12} style={{ color: 'var(--rs-accent)' }} />
@@ -1603,14 +1722,63 @@ export function SettingsSpaceView({
                     {ui.buttonDisplayMode !== 'icon' && (
                       <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>{t.name}</span>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>{th.name}</span>
                           {active && ui.buttonDisplayMode !== 'text' && (
                             <SpaceIcon uiStore={uiStore} name="check" size={12.5} style={{ color: 'var(--rs-accent)' }} />
                           )}
                         </div>
-                        <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', marginTop: 2, lineHeight: 1.4 }}>{t.tagline}</div>
+                        <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', marginTop: 2, lineHeight: 1.4 }}>{th.tagline}</div>
                       </div>
                     )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.language')}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{t('settings.appearance.languageHint')}</div>
+            </div>
+            <div className="rs-segmented">
+              {(
+                [
+                  ['auto', 'common.language.auto'],
+                  ['zh-CN', 'common.language.zhCN'],
+                  ['en', 'common.language.en'],
+                  ['ja', 'common.language.ja'],
+                ] as Array<[LanguagePreference, MessageKey]>
+              ).map(([lang, key]) => {
+                const active = (config?.language ?? ui.language) === lang
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    className="rs-segmented-item"
+                    data-active={active ? 'true' : 'false'}
+                    aria-label={translateDynamic(i18nStore.getResolvedLocale(), key)}
+                    title={t('settings.appearance.languageOptionTitle', {
+                      label: t('settings.appearance.language'),
+                      value: translateDynamic(i18nStore.getResolvedLocale(), key),
+                    })}
+                    onClick={() => handleSelectLanguage(lang)}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="languages"
+                      label={translateDynamic(i18nStore.getResolvedLocale(), key)}
+                      size={12}
+                    />
                   </button>
                 )
               })}
@@ -1629,14 +1797,14 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>界面图标风格</div>
-              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>全局统一使用 Lucide 线性图标或 Emoji 图标（零混用）</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.iconStyleHeading')}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{t('settings.appearance.iconStyleHint')}</div>
             </div>
             <div className="rs-segmented">
               {(
                 [
-                  ['lucide', 'Lucide 线性图标'],
-                  ['emoji', 'Emoji 表情图标'],
+                  ['lucide', t('settings.appearance.iconStyleLucideFull')],
+                  ['emoji', t('settings.appearance.iconStyleEmojiFull')],
                 ] as Array<[IconStyle, string]>
               ).map(([styleKey, label]) => {
                 const active = (config?.iconStyle ?? ui.iconStyle) === styleKey
@@ -1647,10 +1815,10 @@ export function SettingsSpaceView({
                     className="rs-segmented-item"
                     data-active={active ? 'true' : 'false'}
                     aria-label={label}
-                    title={`切换为 ${label}`}
+                    title={t('settings.appearance.iconStyleSwitchTitle', { label })}
                     onClick={() => {
                       uiStore.setIconStyle(styleKey)
-                      void patchConfig({ iconStyle: styleKey }, `图标风格已切换为：${label}`)
+                      void patchConfig({ iconStyle: styleKey }, t('settings.appearance.iconStyleSaved', { label }))
                     }}
                   >
                     <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={styleKey} icon="highlights" label={label} size={13} />
@@ -1672,17 +1840,17 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>操作按钮显示模式</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.buttonDisplayHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                普通操作按钮跟随此设置。导航、菜单及选项会保留名称，便于辨认。
+                {t('settings.appearance.buttonDisplayHint')}
               </div>
             </div>
             <div className="rs-segmented">
               {(
                 [
-                  ['both', 'layout', '图标 + 文字'],
-                  ['icon', 'eye', '仅显示图标'],
-                  ['text', 'type', '仅显示文字'],
+                  ['both', 'layout', t('settings.appearance.buttonDisplayBoth')],
+                  ['icon', 'eye', t('settings.appearance.buttonDisplayIconFull')],
+                  ['text', 'type', t('settings.appearance.buttonDisplayTextFull')],
                 ] as Array<[ButtonDisplayMode, RsIconName, string]>
               ).map(([m, ic, label]) => {
                 const active = (config?.buttonDisplayMode ?? ui.buttonDisplayMode) === m
@@ -1693,10 +1861,10 @@ export function SettingsSpaceView({
                     className="rs-segmented-item"
                     data-active={active ? 'true' : 'false'}
                     aria-label={label}
-                    title={`切换操作按钮显示模式为：${label}`}
+                    title={t('settings.appearance.buttonDisplaySwitchTitle', { label })}
                     onClick={() => {
                       uiStore.setButtonDisplayMode(m)
-                      void patchConfig({ buttonDisplayMode: m }, `按钮显示模式已切换为：${label}`)
+                      void patchConfig({ buttonDisplayMode: m }, t('settings.appearance.buttonDisplaySaved', { label }))
                     }}
                   >
                     <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={12} />
@@ -1710,6 +1878,8 @@ export function SettingsSpaceView({
             <SelectionToolbarRowsControl uiStore={uiStore} />
           </div>
 
+          <ToolbarVisibilityOverviewPanel uiStore={uiStore} />
+
           <div
             style={{
               display: 'flex',
@@ -1722,14 +1892,14 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>默认展开形态</div>
-              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>点击对话顶栏 ReadingSpace 入口时的默认打开模式</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.presentationHeading')}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{t('settings.appearance.presentationHint')}</div>
             </div>
             <div className="rs-segmented">
               {(
                 [
-                  ['workspace', 'fullscreen', '全屏主工作台'],
-                  ['companion', 'sidebar', '轻量伴读侧栏'],
+                  ['workspace', 'fullscreen', t('settings.appearance.presentationWorkspace')],
+                  ['companion', 'sidebar', t('settings.appearance.presentationCompanion')],
                 ] as const
               ).map(([mode, iconName, label]) => (
                 <button
@@ -1738,8 +1908,8 @@ export function SettingsSpaceView({
                   className="rs-segmented-item"
                   data-active={config?.defaultPresentation === mode ? 'true' : 'false'}
                   aria-label={label}
-                  title={`默认打开形态：${label}`}
-                  onClick={() => void patchConfig({ defaultPresentation: mode }, `默认形态已设为：${label}`)}
+                  title={t('settings.appearance.presentationTitle', { label })}
+                  onClick={() => void patchConfig({ defaultPresentation: mode }, t('settings.appearance.presentationSaved', { label }))}
                 >
                   <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={iconName} label={label} size={12.5} />
                 </button>
@@ -1760,17 +1930,17 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>对话页「停靠角」常驻入口与默认方位</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.miniDockHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                关闭全部小浮窗后仍在对话角落保留「停靠角」胶囊，点击可随时唤起速记板、可视画布、快捷工具等 7 大模块或切换四角方位
+                {t('settings.appearance.miniDockHint')}
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div className="rs-segmented">
                 {(
                   [
-                    [true, 'pin', '常驻保留'],
-                    [false, 'eyeOff', '无浮窗时隐藏'],
+                    [true, 'pin', t('settings.appearance.miniDockPersistOn')],
+                    [false, 'eyeOff', t('settings.appearance.miniDockPersistOff')],
                   ] as const
                 ).map(([persistVal, ic, lb]) => {
                   const active = (config?.persistentMiniDock ?? ui.persistentMiniDock) !== false === persistVal
@@ -1786,7 +1956,7 @@ export function SettingsSpaceView({
                         uiStore.setPersistentMiniDock(persistVal, false)
                         void patchConfig(
                           { persistentMiniDock: persistVal },
-                          persistVal ? '已开启对话页停靠角常驻入口' : '已设为无打开浮窗时自动隐藏停靠角',
+                          persistVal ? t('settings.appearance.miniDockPersistOnToast') : t('settings.appearance.miniDockPersistOffToast'),
                         )
                       }}
                     >
@@ -1799,10 +1969,10 @@ export function SettingsSpaceView({
               <div className="rs-segmented">
                 {(
                   [
-                    ['bottom-right', '右下角'],
-                    ['top-right', '右上角'],
-                    ['bottom-left', '左下角'],
-                    ['top-left', '左上角'],
+                    ['bottom-right', t('settings.appearance.cornerBottomRight')],
+                    ['top-right', t('settings.appearance.cornerTopRight')],
+                    ['bottom-left', t('settings.appearance.cornerBottomLeft')],
+                    ['top-left', t('settings.appearance.cornerTopLeft')],
                   ] as Array<[import('../../core/types.ts').MiniDockChatCorner, string]>
                 ).map(([cornerKey, lb]) => {
                   const active = (config?.miniDockChatCorner ?? ui.miniDockChatCorner) === cornerKey
@@ -1812,11 +1982,11 @@ export function SettingsSpaceView({
                       type="button"
                       className="rs-segmented-item"
                       data-active={active ? 'true' : 'false'}
-                      aria-label={`停靠方位：${lb}`}
-                      title={`设置迷你浮窗默认停靠于${lb}`}
+                      aria-label={t('settings.appearance.cornerAria', { corner: lb })}
+                      title={t('settings.appearance.cornerTitle', { corner: lb })}
                       onClick={() => {
                         uiStore.setMiniDockChatCorner(cornerKey, false)
-                        void patchConfig({ miniDockChatCorner: cornerKey }, `迷你浮窗停靠位置已设为：${lb}`)
+                        void patchConfig({ miniDockChatCorner: cornerKey }, t('settings.appearance.cornerSaved', { corner: lb }))
                       }}
                     >
                       <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={lb} size={12} />
@@ -1839,17 +2009,17 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>藏书文献默认视图与卡片版式</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.archiveViewHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                与「藏书文献」工具栏实时双向同步，支持高密度列表视图及致敬原版 Obsidian 的纵向进度柱经典卡片
+                {t('settings.appearance.archiveViewHint')}
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div className="rs-segmented">
                 {(
                   [
-                    ['card', 'layoutGrid', '卡片视图'],
-                    ['list', 'toc', '列表视图'],
+                    ['card', 'layoutGrid', t('settings.appearance.archiveViewCard')],
+                    ['list', 'toc', t('settings.appearance.archiveViewList')],
                   ] as Array<[ArchiveViewMode, RsIconName, string]>
                 ).map(([vMode, ic, lb]) => {
                   const active = (config?.archiveViewMode ?? ui.archiveViewMode) === vMode
@@ -1860,10 +2030,10 @@ export function SettingsSpaceView({
                       className="rs-segmented-item"
                       data-active={active ? 'true' : 'false'}
                       aria-label={lb}
-                      title={`切换藏书文献默认视图为：${lb}`}
+                      title={t('settings.appearance.archiveViewTitle', { label: lb })}
                       onClick={() => {
                         uiStore.setArchiveViewMode(vMode, false)
-                        void patchConfig({ archiveViewMode: vMode }, `藏书文献视图已切换为：${lb}`)
+                        void patchConfig({ archiveViewMode: vMode }, t('settings.appearance.archiveViewSaved', { label: lb }))
                       }}
                     >
                       <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={12} />
@@ -1875,8 +2045,8 @@ export function SettingsSpaceView({
               <div className="rs-segmented">
                 {(
                   [
-                    ['gallery', 'layout', '现代画廊卡'],
-                    ['classic', 'gauge', '经典进度柱卡'],
+                    ['gallery', 'layout', t('settings.appearance.archiveCardGallery')],
+                    ['classic', 'gauge', t('settings.appearance.archiveCardClassic')],
                   ] as Array<[ArchiveCardStyle, RsIconName, string]>
                 ).map(([cStyle, ic, lb]) => {
                   const active = (config?.archiveCardStyle ?? ui.archiveCardStyle) === cStyle
@@ -1887,10 +2057,10 @@ export function SettingsSpaceView({
                       className="rs-segmented-item"
                       data-active={active ? 'true' : 'false'}
                       aria-label={lb}
-                      title={`切换卡片视图版式为：${lb}`}
+                      title={t('settings.appearance.archiveCardTitle', { label: lb })}
                       onClick={() => {
                         uiStore.setArchiveCardStyle(cStyle, false)
-                        void patchConfig({ archiveCardStyle: cStyle }, `藏书卡片版式已切换为：${lb}`)
+                        void patchConfig({ archiveCardStyle: cStyle }, t('settings.appearance.archiveCardSaved', { label: lb }))
                       }}
                     >
                       <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={lb} size={12} />
@@ -1913,25 +2083,25 @@ export function SettingsSpaceView({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>阅读状态标签配色与图标定制</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.readingStatusHeading')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                  自定义藏书文献右上角「在读 / 待读 / 已读」胶囊颜色与图标（自动兼容 Lucide 线性与 Emoji 图标风格）
+                  {t('settings.appearance.readingStatusHint')}
                 </div>
               </div>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="恢复默认状态样式"
-                title="恢复在读（蓝）、待读（橙）、已读（绿）默认颜色与图标"
+                aria-label={t('settings.appearance.readingStatusResetAria')}
+                title={t('settings.appearance.readingStatusResetTitle')}
                 onClick={() => {
                   uiStore.setReadingStatusStyles(DEFAULT_READING_STATUS_STYLES, false)
                   void patchConfig(
                     { readingStatusStyles: DEFAULT_READING_STATUS_STYLES },
-                    '已恢复阅读状态默认配色与图标',
+                    t('settings.appearance.readingStatusResetToast'),
                   )
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复默认状态样式" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('settings.appearance.readingStatusResetLabel')} size={11.5} />
               </button>
             </div>
 
@@ -1939,6 +2109,7 @@ export function SettingsSpaceView({
               {(['reading', 'unread', 'finished'] as Array<ReadingStatus>).map((stKey) => {
                 const curMap = normalizeReadingStatusStyles(config?.readingStatusStyles ?? ui.readingStatusStyles)
                 const vis = resolveReadingStatusVisual(stKey, curMap)
+                const statusLabel = translateDynamic(locale, READING_STATUS_LABEL_KEYS[stKey])
                 const applyStatusPatch = (nextColor: string, nextIcon: RsIconName) => {
                   const nextMap = {
                     ...curMap,
@@ -1976,16 +2147,16 @@ export function SettingsSpaceView({
                         }}
                       >
                         <RsIcon name={vis.icon} mode={ui.iconStyle} size={11.5} />
-                        <span>{vis.label}</span>
+                        <span>{statusLabel}</span>
                       </span>
 
                       <label
-                        title={`自由选取「${vis.label}」颜色`}
+                        title={t('settings.appearance.readingStatusColorPickerTitle', { label: statusLabel })}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--rs-ink-3)', cursor: 'pointer' }}
                       >
                         <input
                           type="color"
-                          aria-label={`${vis.label}状态颜色`}
+                          aria-label={t('settings.appearance.readingStatusColorAria', { label: statusLabel })}
                           value={vis.color}
                           onChange={(e) => applyStatusPatch(e.target.value, vis.icon)}
                           style={{ width: 22, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
@@ -2001,7 +2172,7 @@ export function SettingsSpaceView({
                           <button
                             key={hex}
                             type="button"
-                            aria-label={`将${vis.label}设为 ${hex}`}
+                            aria-label={t('settings.appearance.readingStatusSetColorAria', { label: statusLabel, hex })}
                             title={hex}
                             onClick={() => applyStatusPatch(hex, vis.icon)}
                             style={{
@@ -2022,14 +2193,16 @@ export function SettingsSpaceView({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                       {READING_STATUS_ICON_OPTIONS.map((opt) => {
                         const activeIcon = vis.icon === opt.icon
+                        const iconKey = STATUS_ICON_LABEL_KEYS[opt.icon]
+                        const iconLabel = iconKey ? translateDynamic(locale, iconKey) : opt.label
                         return (
                           <button
                             key={opt.icon}
                             type="button"
                             className="rs-btn rs-btn-pill"
                             data-active={activeIcon ? 'true' : 'false'}
-                            aria-label={`将${vis.label}图标设为${opt.label}`}
-                            title={`${opt.label}图标`}
+                            aria-label={t('settings.appearance.readingStatusSetIconAria', { status: statusLabel, icon: iconLabel })}
+                            title={t('settings.appearance.readingStatusIconTitle', { icon: iconLabel })}
                             onClick={() => applyStatusPatch(vis.color, opt.icon)}
                             style={{ height: 23, padding: '0 6px', fontSize: 10.5 }}
                           >
@@ -2037,7 +2210,7 @@ export function SettingsSpaceView({
                               mode={ui.buttonDisplayMode}
                               iconStyle={ui.iconStyle}
                               icon={opt.icon}
-                              label={opt.label}
+                              label={iconLabel}
                               size={11}
                             />
                           </button>
@@ -2062,16 +2235,16 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>导航栏与各处工具栏显隐恢复</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.appearance.navResetHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                各处工具栏末端均带有独立「显示/隐藏按钮」图标，顶部 Tab 支持直接拖动调序；也可在此一键恢复默认布局
+                {t('settings.appearance.navResetHint')}
               </div>
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="恢复全部导航与工具栏默认显示"
-              title="恢复全部导航 Tab 顺序与各处工具栏默认显示"
+              aria-label={t('settings.appearance.navResetAria')}
+              title={t('settings.appearance.navResetTitle')}
               onClick={() => {
                 uiStore.setNavTabsConfig(CLIENT_DEFAULT_NAV_TAB_ORDER, [])
                 void patchConfig(
@@ -2080,7 +2253,7 @@ export function SettingsSpaceView({
                     hiddenNavTabs: [],
                     toolbarHiddenItems: {},
                   },
-                  '已恢复全部导航 Tab 与各处工具栏默认显示',
+                  t('settings.appearance.navResetToast'),
                 )
               }}
             >
@@ -2088,7 +2261,7 @@ export function SettingsSpaceView({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="undo"
-                label="恢复全部导航与工具栏默认显示"
+                label={t('settings.appearance.navResetLabel')}
                 size={12}
               />
             </button>
@@ -2105,10 +2278,10 @@ export function SettingsSpaceView({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
                 <div style={{ fontSize: 14.5, fontWeight: 600 }}>
-                  可扩展高亮色板与语义标签（当前 {paletteDraft.length} / 12 色）
+                  {t('settings.reading.paletteHeading', { count: paletteDraft.length })}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                  拖动把手或使用上移、下移调整颜色顺序，保存后应用到划词工具栏。
+                  {t('settings.reading.paletteHint')}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -2117,15 +2290,15 @@ export function SettingsSpaceView({
                     type="button"
                     className="rs-btn rs-btn-pill"
                     data-active={addingCustomColor ? 'true' : 'false'}
-                    aria-label={addingCustomColor ? '收起取色板' : '新增颜色'}
-                    title={addingCustomColor ? '收起自定义取色板' : '新增自定义高亮颜色'}
+                    aria-label={addingCustomColor ? t('settings.reading.collapsePickerAria') : t('settings.reading.addColorAria')}
+                    title={addingCustomColor ? t('settings.reading.collapsePickerTitle') : t('settings.reading.addColorTitle')}
                     onClick={() => setAddingCustomColor((v) => !v)}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="plus"
-                      label={addingCustomColor ? '收起取色板' : '新增颜色'}
+                      label={addingCustomColor ? t('settings.reading.collapsePickerAria') : t('settings.reading.addColorAria')}
                       size={11.5}
                     />
                   </button>
@@ -2133,31 +2306,42 @@ export function SettingsSpaceView({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="恢复默认色板"
-                  title="恢复默认五色色板与名称"
+                  aria-label={t('settings.reading.resetPaletteAria')}
+                  title={t('settings.reading.resetPaletteTitle')}
                   onClick={() => {
-                    const resetPalette = DEFAULT_HIGHLIGHT_PALETTE.map((p) => ({ ...p }))
+                    const defaultLabels = getDefaultColorLabels(locale)
+                    const resetPalette = DEFAULT_HIGHLIGHT_PALETTE.map((p) => ({
+                      ...p,
+                      label: resolveHighlightColorLabel(p.id, p.label, locale),
+                    }))
                     setPaletteDraft(resetPalette)
                     setAddingCustomColor(false)
                     void patchConfig(
                       {
-                        colorLabels: { ...CLIENT_DEFAULT_COLOR_LABELS },
+                        colorLabels: defaultLabels,
                         highlightPalette: resetPalette,
                       },
-                      '已恢复默认五色色板与名称',
+                      t('settings.reading.resetPaletteToast'),
                     )
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复默认" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('settings.reading.resetPaletteLabel')} size={11.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
-                  aria-label="保存色板"
-                  title="保存高亮色板顺序与语义名称"
-                  onClick={() => void patchConfig({ highlightPalette: paletteDraft }, '已保存高亮色板与语义名称')}
+                  aria-label={t('settings.reading.savePaletteAria')}
+                  title={t('settings.reading.savePaletteTitle')}
+                  onClick={() => {
+                    const normalizedToSave = paletteDraft.map((p) => ({
+                      ...p,
+                      label: p.label.trim() ? p.label : resolveHighlightColorLabel(p.id, p.label, locale),
+                    }))
+                    setPaletteDraft(normalizedToSave)
+                    void patchConfig({ highlightPalette: normalizedToSave }, t('settings.reading.savePaletteToast'))
+                  }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存色板" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('settings.reading.savePaletteLabel')} size={12} />
                 </button>
               </div>
             </div>
@@ -2165,7 +2349,9 @@ export function SettingsSpaceView({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(246px, 100%), 1fr))', gap: 8 }}>
               {paletteDraft.map((item) => {
                 const row = getPaletteOrder(item.id)
-                const reorderProps = { row, label: item.label, mode: ui.buttonDisplayMode, iconStyle: ui.iconStyle }
+                const resolvedLabel = resolveHighlightColorLabel(item.id, item.label, locale)
+                const inputLabel = item.label === '' ? '' : resolvedLabel
+                const reorderProps = { row, label: resolvedLabel, mode: ui.buttonDisplayMode, iconStyle: ui.iconStyle }
                 return (
                   <div
                     key={item.id}
@@ -2182,7 +2368,7 @@ export function SettingsSpaceView({
                   >
                     <ReorderHandle {...reorderProps} />
                     <span
-                      title={item.builtin ? '内置主题色' : item.hex}
+                      title={item.builtin ? t('settings.reading.builtinColorTitle') : item.hex}
                       style={{
                         width: 12,
                         height: 12,
@@ -2195,7 +2381,7 @@ export function SettingsSpaceView({
                     <input
                       type="text"
                       className="rs-input"
-                      value={item.label}
+                      value={inputLabel}
                       onChange={(e) => {
                         const val = e.target.value
                         setPaletteDraft((prev) =>
@@ -2209,8 +2395,8 @@ export function SettingsSpaceView({
                     {!item.builtin && (
                       <button
                         type="button"
-                        aria-label={`移除自定义色 ${item.label}`}
-                        title="移除此自定义颜色（已标注卡片仍保留原色）"
+                        aria-label={t('settings.reading.removeCustomColorAria', { label: resolvedLabel })}
+                        title={t('settings.reading.removeCustomColorTitle')}
                         onClick={() => void handleRemovePaletteColor(item.id)}
                         style={{
                           border: 'none',
@@ -2244,27 +2430,29 @@ export function SettingsSpaceView({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', fontWeight: 600 }}>精选学术色卡：</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', fontWeight: 600 }}>{t('settings.reading.presetSwatchesLabel')}</span>
                   {PRESET_CUSTOM_PALETTE_SWATCHES.map((sw) => {
                     const exists = paletteDraft.some((p) => p.id === `c-${sw.hex.toLowerCase()}`)
                     const selected = newColorHex.toLowerCase() === sw.hex.toLowerCase()
+                    const swatchKey = PRESET_SWATCH_LABEL_KEYS[sw.hex.toLowerCase()]
+                    const swatchLabel = swatchKey ? translateDynamic(locale, swatchKey) : sw.suggestedLabel
                     return (
                       <button
                         key={sw.hex}
                         type="button"
                         disabled={exists}
-                        aria-label={`精选学术色：${sw.suggestedLabel}`}
-                        title={sw.suggestedLabel}
+                        aria-label={t('settings.reading.presetSwatchAria', { label: swatchLabel })}
+                        title={swatchLabel}
                         onClick={() => {
                           setNewColorHex(sw.hex)
-                          setNewColorLabel(sw.suggestedLabel)
+                          setNewColorLabel(swatchLabel)
                         }}
                         className="rs-btn rs-btn-pill"
                         data-active={selected ? 'true' : 'false'}
                         style={{ padding: '3px 8px', fontSize: 11, opacity: exists ? 0.42 : 1 }}
                       >
                         <span style={{ width: 9, height: 9, borderRadius: '50%', background: sw.hex, flexShrink: 0 }} />
-                        {ui.buttonDisplayMode !== 'icon' && <span>{sw.suggestedLabel}</span>}
+                        {ui.buttonDisplayMode !== 'icon' && <span>{swatchLabel}</span>}
                       </button>
                     )
                   })}
@@ -2272,7 +2460,7 @@ export function SettingsSpaceView({
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
-                    <span style={{ color: 'var(--rs-ink-2)' }}>自由选色：</span>
+                    <span style={{ color: 'var(--rs-ink-2)' }}>{t('settings.reading.freeColorLabel')}</span>
                     <input
                       type="color"
                       value={newColorHex}
@@ -2290,7 +2478,7 @@ export function SettingsSpaceView({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void handleAddPaletteColor()
                     }}
-                    placeholder="输入该颜色的语义名称（如：金句摘抄）"
+                    placeholder={t('settings.reading.customColorPlaceholder')}
                     maxLength={14}
                     style={{ flex: 1, minWidth: 160, fontSize: 12 }}
                   />
@@ -2298,11 +2486,11 @@ export function SettingsSpaceView({
                   <button
                     type="button"
                     className="rs-btn rs-btn-primary"
-                    aria-label="添加到色板"
-                    title="添加该自定义颜色到色板"
+                    aria-label={t('settings.reading.addToPaletteLabel')}
+                    title={t('settings.reading.addToPaletteTitle')}
                     onClick={() => void handleAddPaletteColor()}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="添加到色板" size={12} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('settings.reading.addToPaletteLabel')} size={12} />
                   </button>
                 </div>
               </div>
@@ -2320,9 +2508,9 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>思维导图默认节点卡片样式</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{t('settings.reading.mindCardHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                新建导图及未单独指定样式的导图默认使用此节点样式（也可在每张导图的工具栏单独切换）
+                {t('settings.reading.mindCardHint')}
               </div>
             </div>
 
@@ -2331,15 +2519,18 @@ export function SettingsSpaceView({
                 const currentStyle: MindCardStyle =
                   config?.defaultMindCardStyle ?? ui.defaultMindCardStyle ?? 'classic'
                 const active = currentStyle === opt.id
+                const styleKeys = MIND_CARD_STYLE_KEYS[opt.id]
+                const styleLabel = styleKeys ? translateDynamic(locale, styleKeys.labelKey) : opt.label
+                const styleDesc = styleKeys ? translateDynamic(locale, styleKeys.descKey) : opt.desc
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    aria-label={`默认导图卡片样式：${opt.label}`}
-                    title={`${opt.label} · ${opt.desc}`}
+                    aria-label={t('settings.reading.mindCardAria', { label: styleLabel })}
+                    title={`${styleLabel} · ${styleDesc}`}
                     onClick={() => {
                       uiStore.setDefaultMindCardStyle(opt.id, false)
-                      void patchConfig({ defaultMindCardStyle: opt.id }, `默认导图卡片样式已设为：${opt.label}`)
+                      void patchConfig({ defaultMindCardStyle: opt.id }, t('settings.reading.mindCardSaved', { label: styleLabel }))
                     }}
                     style={{
                       padding: '10px 12px',
@@ -2357,13 +2548,13 @@ export function SettingsSpaceView({
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                       <span style={{ fontWeight: 600, fontSize: 12.5, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon="mind" label={opt.label} size={13} />
+                        <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon="mind" label={styleLabel} size={13} />
                       </span>
                       {active && ui.buttonDisplayMode !== 'text' && (
                         <SpaceIcon uiStore={uiStore} name="check" size={12} style={{ color: 'var(--rs-accent)' }} />
                       )}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', lineHeight: 1.4 }}>{opt.desc}</div>
+                    <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', lineHeight: 1.4 }}>{styleDesc}</div>
                   </button>
                 )
               })}
@@ -2383,17 +2574,17 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 600 }}>速记板转为「闪念 / 阅读待办」时的默认处理</div>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>{t('settings.reading.synapseConvertHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                当在弹窗勾选「以后不再提醒」后会自动记录于此，您也可随时在此改回弹窗询问或切换默认行为
+                {t('settings.reading.synapseConvertHint')}
               </div>
             </div>
             <div className="rs-segmented">
               {(
                 [
-                  ['ask', 'helpCircle', '每次弹窗询问'],
-                  ['move', 'archiveRestore', '转存并移除原速记'],
-                  ['keep', 'copy', '转存并保留原速记'],
+                  ['ask', 'helpCircle', t('settings.reading.synapseConvertAsk')],
+                  ['move', 'archiveRestore', t('settings.reading.synapseConvertMove')],
+                  ['keep', 'copy', t('settings.reading.synapseConvertKeep')],
                 ] as const
               ).map(([modeKey, ic, lb]) => {
                 const curBehavior = config?.synapseConvertBehavior ?? ui.synapseConvertBehavior ?? 'ask'
@@ -2410,7 +2601,7 @@ export function SettingsSpaceView({
                       uiStore.setSynapseConvertBehavior(modeKey, false)
                       void patchConfig(
                         { synapseConvertBehavior: modeKey },
-                        `已将速记板转存行为设为：${lb}`,
+                        t('settings.reading.synapseConvertSaved', { label: lb }),
                       )
                     }}
                   >
@@ -2433,9 +2624,9 @@ export function SettingsSpaceView({
             }}
           >
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 600 }}>藏书文献与摘录卡片默认排序及时间显示</div>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>{t('settings.reading.sortSectionHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                在各空间工具栏修改排序时会自动同步保存至此；在「摘录卡片」选中单本书籍时将智能切换为按「原书章节位置（升序）」排列，切回全库后恢复下方默认排序
+                {t('settings.reading.sortSectionHint')}
               </div>
             </div>
 
@@ -2451,32 +2642,32 @@ export function SettingsSpaceView({
                   gap: 6,
                 }}
               >
-                <span style={{ fontSize: 12, fontWeight: 600 }}>藏书文献默认排序</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{t('settings.reading.archiveSortLabel')}</span>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                   <select
                     className="rs-input"
-                    aria-label="藏书文献默认排序维度"
+                    aria-label={t('settings.reading.archiveSortAria')}
                     value={config?.archiveSortBy ?? ui.archiveSortBy}
                     onChange={(e) => {
                       const nextBy = e.target.value as ArchiveSortBy
                       const curOrder: SortDirection = config?.archiveSortOrder ?? ui.archiveSortOrder
                       uiStore.setArchiveSortPrefs(nextBy, curOrder, false)
-                      void patchConfig({ archiveSortBy: nextBy }, '已更新藏书文献默认排序')
+                      void patchConfig({ archiveSortBy: nextBy }, t('settings.reading.archiveSortSaved'))
                     }}
                     style={{ flex: 1, minWidth: 0, fontSize: 12 }}
                   >
-                    <option value="lastRead">最近阅读（保鲜度）</option>
-                    <option value="createdAt">新入库时间</option>
-                    <option value="progress">阅读进度</option>
-                    <option value="noteCount">笔记与卡片数</option>
-                    <option value="readingTime">累计阅读时长</option>
-                    <option value="title">书名排序</option>
+                    <option value="lastRead">{t('settings.reading.archiveSortLastRead')}</option>
+                    <option value="createdAt">{t('settings.reading.archiveSortCreatedAt')}</option>
+                    <option value="progress">{t('settings.reading.archiveSortProgress')}</option>
+                    <option value="noteCount">{t('settings.reading.archiveSortNoteCount')}</option>
+                    <option value="readingTime">{t('settings.reading.archiveSortReadingTime')}</option>
+                    <option value="title">{t('settings.reading.archiveSortTitle')}</option>
                   </select>
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="切换藏书文献默认升序或降序"
-                    title="切换默认正逆序"
+                    aria-label={t('settings.reading.archiveSortOrderAria')}
+                    title={t('settings.reading.sortOrderToggleTitle')}
                     onClick={() => {
                       const curBy: ArchiveSortBy = config?.archiveSortBy ?? ui.archiveSortBy
                       const curOrder: SortDirection = config?.archiveSortOrder ?? ui.archiveSortOrder
@@ -2484,7 +2675,9 @@ export function SettingsSpaceView({
                       uiStore.setArchiveSortPrefs(curBy, nextOrder, false)
                       void patchConfig(
                         { archiveSortOrder: nextOrder },
-                        `藏书默认排序方向已设为：${nextOrder === 'asc' ? '升序' : '降序'}`,
+                        t('settings.reading.archiveSortOrderSaved', {
+                          dir: nextOrder === 'asc' ? t('settings.reading.sortAsc') : t('settings.reading.sortDesc'),
+                        }),
                       )
                     }}
                   >
@@ -2492,7 +2685,7 @@ export function SettingsSpaceView({
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon={(config?.archiveSortOrder ?? ui.archiveSortOrder) === 'asc' ? 'arrowUp' : 'arrowDown'}
-                      label={(config?.archiveSortOrder ?? ui.archiveSortOrder) === 'asc' ? '升序' : '降序'}
+                      label={(config?.archiveSortOrder ?? ui.archiveSortOrder) === 'asc' ? t('settings.reading.sortAsc') : t('settings.reading.sortDesc')}
                       size={11.5}
                     />
                   </button>
@@ -2511,13 +2704,13 @@ export function SettingsSpaceView({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>摘录默认视图与卡片布局</span>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>{t('settings.reading.highlightViewHeading')}</span>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                     <div className="rs-segmented" style={{ padding: 2 }}>
                       {(
                         [
-                          ['card', 'layout', '卡片'],
-                          ['list', 'listOrdered', '列表'],
+                          ['card', 'layout', t('settings.reading.highlightViewCard')],
+                          ['list', 'listOrdered', t('settings.reading.highlightViewList')],
                         ] as Array<[ArchiveViewMode, RsIconName, string]>
                       ).map(([vMode, ic, lb]) => {
                         const curMode = config?.highlightViewMode ?? ui.highlightViewMode
@@ -2528,11 +2721,11 @@ export function SettingsSpaceView({
                             type="button"
                             className="rs-segmented-item"
                             data-active={active ? 'true' : 'false'}
-                            aria-label={`摘录视图：${lb}`}
-                            title={`摘录默认视图：${lb}`}
+                            aria-label={t('settings.reading.highlightViewAria', { label: lb })}
+                            title={t('settings.reading.highlightViewTitle', { label: lb })}
                             onClick={() => {
                               uiStore.setHighlightViewMode(vMode, false)
-                              void patchConfig({ highlightViewMode: vMode }, `摘录默认视图已设为：${lb}`)
+                              void patchConfig({ highlightViewMode: vMode }, t('settings.reading.highlightViewSaved', { label: lb }))
                             }}
                             style={{ padding: '2px 8px', fontSize: 11.5 }}
                           >
@@ -2546,8 +2739,8 @@ export function SettingsSpaceView({
                       <div className="rs-segmented" style={{ padding: 2 }}>
                         {(
                           [
-                            ['grid', 'layoutGrid', '网格'],
-                            ['masonry', 'columns', '瀑布流'],
+                            ['grid', 'layoutGrid', t('settings.reading.highlightLayoutGrid')],
+                            ['masonry', 'columns', t('settings.reading.highlightLayoutMasonry')],
                           ] as Array<[HighlightCardLayout, RsIconName, string]>
                         ).map(([layKey, ic, lb]) => {
                           const curLay = config?.highlightCardLayout ?? ui.highlightCardLayout
@@ -2558,11 +2751,11 @@ export function SettingsSpaceView({
                               type="button"
                               className="rs-segmented-item"
                               data-active={active ? 'true' : 'false'}
-                              aria-label={`摘录卡片布局：${lb}`}
-                              title={`摘录卡片布局：${lb}`}
+                              aria-label={t('settings.reading.highlightLayoutAria', { label: lb })}
+                              title={t('settings.reading.highlightLayoutTitle', { label: lb })}
                               onClick={() => {
                                 uiStore.setHighlightCardLayout(layKey, false)
-                                void patchConfig({ highlightCardLayout: layKey }, `摘录卡片布局已设为：${lb}`)
+                                void patchConfig({ highlightCardLayout: layKey }, t('settings.reading.highlightLayoutSaved', { label: lb }))
                               }}
                               style={{ padding: '2px 8px', fontSize: 11.5 }}
                             >
@@ -2574,30 +2767,30 @@ export function SettingsSpaceView({
                     )}
                   </div>
                 </div>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>摘录卡片全库默认排序</span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{t('settings.reading.highlightSortLabel')}</span>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                   <select
                     className="rs-input"
-                    aria-label="摘录卡片全库默认排序维度"
+                    aria-label={t('settings.reading.highlightSortAria')}
                     value={config?.highlightSortBy ?? ui.highlightSortBy}
                     onChange={(e) => {
                       const nextBy = e.target.value as HighlightSortBy
                       const curOrder: SortDirection = config?.highlightSortOrder ?? ui.highlightSortOrder
                       uiStore.setHighlightSortPrefs(nextBy, curOrder, false)
-                      void patchConfig({ highlightSortBy: nextBy }, '已更新摘录卡片全库默认排序')
+                      void patchConfig({ highlightSortBy: nextBy }, t('settings.reading.highlightSortSaved'))
                     }}
                     style={{ flex: 1, minWidth: 0, fontSize: 12 }}
                   >
-                    <option value="updated">最近更新</option>
-                    <option value="created">划线与涂鸦时间</option>
-                    <option value="bookOrder">原书章节位置</option>
-                    <option value="commentCount">批注数量</option>
+                    <option value="updated">{t('settings.reading.highlightSortUpdated')}</option>
+                    <option value="created">{t('settings.reading.highlightSortCreated')}</option>
+                    <option value="bookOrder">{t('settings.reading.highlightSortBookOrder')}</option>
+                    <option value="commentCount">{t('settings.reading.highlightSortCommentCount')}</option>
                   </select>
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="切换摘录卡片默认升序或降序"
-                    title="切换默认正逆序"
+                    aria-label={t('settings.reading.highlightSortOrderAria')}
+                    title={t('settings.reading.sortOrderToggleTitle')}
                     onClick={() => {
                       const curBy: HighlightSortBy = config?.highlightSortBy ?? ui.highlightSortBy
                       const curOrder: SortDirection = config?.highlightSortOrder ?? ui.highlightSortOrder
@@ -2605,7 +2798,9 @@ export function SettingsSpaceView({
                       uiStore.setHighlightSortPrefs(curBy, nextOrder, false)
                       void patchConfig(
                         { highlightSortOrder: nextOrder },
-                        `摘录默认排序方向已设为：${nextOrder === 'asc' ? '升序' : '降序'}`,
+                        t('settings.reading.highlightSortOrderSaved', {
+                          dir: nextOrder === 'asc' ? t('settings.reading.sortAsc') : t('settings.reading.sortDesc'),
+                        }),
                       )
                     }}
                   >
@@ -2613,7 +2808,7 @@ export function SettingsSpaceView({
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon={(config?.highlightSortOrder ?? ui.highlightSortOrder) === 'asc' ? 'arrowUp' : 'arrowDown'}
-                      label={(config?.highlightSortOrder ?? ui.highlightSortOrder) === 'asc' ? '升序' : '降序'}
+                      label={(config?.highlightSortOrder ?? ui.highlightSortOrder) === 'asc' ? t('settings.reading.sortAsc') : t('settings.reading.sortDesc')}
                       size={11.5}
                     />
                   </button>
@@ -2635,16 +2830,16 @@ export function SettingsSpaceView({
               }}
             >
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>显示卡片时间戳（默认关闭）</div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.reading.timestampHeading')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                  开启后在藏书卡与摘录卡片角落展示柔和时间戳（微信读书卡片优先展示远端划线/涂鸦时间）
+                  {t('settings.reading.timestampHint')}
                 </div>
               </div>
               <div className="rs-segmented">
                 {(
                   [
-                    [false, 'eyeOff', '隐藏时间（清爽）'],
-                    [true, 'clock', '显示时间'],
+                    [false, 'eyeOff', t('settings.reading.timestampHide')],
+                    [true, 'clock', t('settings.reading.timestampShow')],
                   ] as const
                 ).map(([showTs, ic, lb]) => {
                   const curShow = Boolean(config?.showCardTimestamp ?? ui.showCardTimestamp)
@@ -2661,7 +2856,7 @@ export function SettingsSpaceView({
                         uiStore.setShowCardTimestamp(showTs, false)
                         void patchConfig(
                           { showCardTimestamp: showTs },
-                          showTs ? '已开启卡片时间戳显示' : '已隐藏卡片时间戳',
+                          showTs ? t('settings.reading.timestampShownToast') : t('settings.reading.timestampHiddenToast'),
                         )
                       }}
                     >
@@ -2686,16 +2881,16 @@ export function SettingsSpaceView({
               }}
             >
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>卡片角落显示已有标签（默认收纳至更多）</div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.reading.cardTagsHeading')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                  默认将卡片标签管理收纳至底部「更多 → 标签」，使版面聚焦标注类型、高亮内容与批注；开启后同时在卡片底部角落轻量显示已有 #标签
+                  {t('settings.reading.cardTagsHint')}
                 </div>
               </div>
               <div className="rs-segmented">
                 {(
                   [
-                    [false, 'eyeOff', '收纳至更多（清爽）'],
-                    [true, 'tag', '角落显示标签'],
+                    [false, 'eyeOff', t('settings.reading.cardTagsCollapse')],
+                    [true, 'tag', t('settings.reading.cardTagsShow')],
                   ] as const
                 ).map(([showTags, ic, lb]) => {
                   const curShow = Boolean(config?.showCardTags ?? ui.showCardTags)
@@ -2712,7 +2907,7 @@ export function SettingsSpaceView({
                         uiStore.setShowCardTags(showTags, false)
                         void patchConfig(
                           { showCardTags: showTags },
-                          showTags ? '已开启卡片角落 #标签 轻量显示' : '已将卡片标签收纳至「更多 → 标签」',
+                          showTags ? t('settings.reading.cardTagsShownToast') : t('settings.reading.cardTagsCollapsedToast'),
                         )
                       }}
                     >
@@ -2730,14 +2925,22 @@ export function SettingsSpaceView({
       {activeTab === 'ai' && (
         <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 15 }}>
           {config && <ChatIntegrationSettingsView config={config} uiStore={uiStore} save={patchConfig} />}
+          {config && (
+            <NoteOrganizerSettingsSection
+              config={config}
+              uiStore={uiStore}
+              save={patchConfig}
+              onInsertToComposer={onInsertToComposer}
+            />
+          )}
           {config && <ChatPromptDirectorySettings config={config} uiStore={uiStore} save={patchConfig} />}
           <div data-rs-settings-section="ai-models">
             <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
               <SpaceIcon uiStore={uiStore} name="cpu" size={15.5} />
-              <span>AI 模型分配（总—分两级）与提示词中心</span>
+              <span>{t('settings.ai.sectionTitle')}</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-              支持一键「统一使用 AI 速查模型」，也可按需为划词「快解」、页边批注卡「解释」、「快译」等子功能独立指定模型与提示词
+              {t('settings.ai.sectionHint')}
             </div>
           </div>
 
@@ -2760,13 +2963,13 @@ export function SettingsSpaceView({
               }}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>「AI 速查」总默认模型（统管全部速查子功能）</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.ai.quickQueryModelLabel')}</span>
                 <select
                   className="rs-input"
                   value={serializeRouteKey(config?.quickQueryModelOverride ?? ui.quickQueryModelOverride)}
                   onChange={(e) => {
                     const route = parseRouteKey(e.target.value)
-                    void patchConfig({ quickQueryModelOverride: route }, '已更新「AI 速查」总默认模型')
+                    void patchConfig({ quickQueryModelOverride: route }, t('settings.ai.quickQueryModelSaved'))
                   }}
                 >
                   <option value="">{defaultModelHint}</option>
@@ -2782,13 +2985,13 @@ export function SettingsSpaceView({
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600 }}>「思维导图」自动生成导图默认模型</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.ai.mindMapModelLabel')}</span>
                 <select
                   className="rs-input"
                   value={serializeRouteKey(config?.mindMapModelOverride ?? ui.mindMapModelOverride)}
                   onChange={(e) => {
                     const route = parseRouteKey(e.target.value)
-                    void patchConfig({ mindMapModelOverride: route }, '已更新「自动生成导图」默认模型')
+                    void patchConfig({ mindMapModelOverride: route }, t('settings.ai.mindMapModelSaved'))
                   }}
                 >
                   <option value="">{defaultModelHint}</option>
@@ -2816,25 +3019,25 @@ export function SettingsSpaceView({
               }}
             >
               <div style={{ flex: '1 1 260px' }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>统一使用 AI 速查模型</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.ai.unifiedModelHeading')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                  开启后隐藏各子功能专属模型选择框，所有 AI 速查与批注解释统一使用上方「AI 速查总默认模型」（已配置的子功能专属模型会安全保留，关闭开关即可恢复）
+                  {t('settings.ai.unifiedModelHint')}
                 </div>
               </div>
-              <div className="rs-segmented" role="group" aria-label="AI 速查模型分配">
+              <div className="rs-segmented" role="group" aria-label={t('settings.ai.unifiedModelAria')}>
                 {([
-                  [true, 'layout', '统一使用总默认模型'],
-                  [false, 'sliders', '按子功能独立分配'],
+                  [true, 'layout', t('settings.ai.unifiedModelAll')],
+                  [false, 'sliders', t('settings.ai.unifiedModelPerFeature')],
                 ] as const).map(([unified, icon, label]) => (
                   <button
-                    key={label}
+                    key={String(unified)}
                     type="button"
                     className="rs-segmented-item"
                     data-active={unifiedQuickModel === unified ? 'true' : 'false'}
                     aria-pressed={unifiedQuickModel === unified}
                     onClick={() => {
                       if (unifiedQuickModel !== unified) {
-                        void patchConfig({ quickQueryUnifiedModel: unified }, 'AI 速查模型分配已更新')
+                        void patchConfig({ quickQueryUnifiedModel: unified }, t('settings.ai.unifiedModelSaved'))
                       }
                     }}
                   >
@@ -2860,9 +3063,11 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ flex: '1 1 220px' }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>点击「引用」默认追问引导语</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.ai.quotePrefixHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                划选对话或文章点击「引用」填入输入框时附带的默认引导文字（默认：<code>追问：</code>，留空则仅插入引用块）
+                {t('settings.ai.quotePrefixHintBefore')}
+                <code>{t('settings.ai.defaultQuotePrefix')}</code>
+                {t('settings.ai.quotePrefixHintAfter')}
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2871,17 +3076,17 @@ export function SettingsSpaceView({
                 className="rs-input"
                 value={quotePrefixDraft}
                 onChange={(e) => setQuotePrefixDraft(e.target.value)}
-                placeholder="例如：追问：（留空则不加引导语）"
+                placeholder={t('settings.ai.quotePrefixPlaceholder')}
                 style={{ width: 190 }}
               />
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                aria-label="保存引导语"
-                title="保存默认追问引导语"
+                aria-label={t('settings.ai.quotePrefixSaveAria')}
+                title={t('settings.ai.quotePrefixSaveTitle')}
                 onClick={() => void handleSaveGlobalAiPrompts()}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('common.action.save')} size={12} />
               </button>
             </div>
           </div>
@@ -2891,24 +3096,31 @@ export function SettingsSpaceView({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-                  AI 速查与批注子功能提示词（划词「快解」与页边批注卡「批注解释」各自独立）
+                  {t('settings.ai.templatesHeading')}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-                  支持变量 <code>{'{selectedText}'}</code>、<code>{'{context}'}</code>、<code>{'{bookTitle}'}</code>、<code>{'{location}'}</code>
+                  {t('settings.ai.templatesVarPrefix')}
+                  <code>{'{selectedText}'}</code>
+                  {t('settings.ai.templatesVarSep')}
+                  <code>{'{context}'}</code>
+                  {t('settings.ai.templatesVarSep')}
+                  <code>{'{bookTitle}'}</code>
+                  {t('settings.ai.templatesVarSep')}
+                  <code>{'{location}'}</code>
                 </div>
               </div>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="恢复默认速查子功能"
-                title="恢复全部内置速查与批注解释模板默认设置"
+                aria-label={t('settings.ai.resetTemplatesAria')}
+                title={t('settings.ai.resetTemplatesTitle')}
                 onClick={() => void handleResetBuiltinTemplates()}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="undo"
-                  label="恢复默认速查子功能"
+                  label={t('settings.ai.resetTemplatesLabel')}
                   size={11.5}
                 />
               </button>
@@ -2920,9 +3132,11 @@ export function SettingsSpaceView({
                 const row = getTemplateOrder(tpl.id)
                 const reorderProps = { row, label: tpl.label, mode: ui.buttonDisplayMode, iconStyle: ui.iconStyle }
                 const isCardExplain = tpl.id === 'card-explain' || Boolean(tpl.hiddenInCapsule)
-                const masterFallbackLabel = (config?.quickQueryModelOverride ?? ui.quickQueryModelOverride)?.model
-                  ? `跟随速查总默认 (${(config?.quickQueryModelOverride ?? ui.quickQueryModelOverride)!.model})`
-                  : `跟随速查总默认 (${ui.dshDefaultRoute?.model || 'DSH 当前模型'})`
+                const masterModelName =
+                  (config?.quickQueryModelOverride ?? ui.quickQueryModelOverride)?.model ||
+                  ui.dshDefaultRoute?.model ||
+                  t('settings.ai.dshCurrentModel')
+                const masterFallbackLabel = t('settings.ai.followMasterModel', { model: masterModelName })
                 return (
                   <div
                     key={tpl.id}
@@ -2956,7 +3170,7 @@ export function SettingsSpaceView({
                             <span style={{ fontSize: 11, color: 'var(--rs-ink-2)' }}>({tpl.shortLabel})</span>
                           )}
                           <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
-                            [{tpl.engine === 'dsh-agent' ? '全库关联' : '极速直查'}]
+                            [{tpl.engine === 'dsh-agent' ? t('settings.ai.engineAgentShort') : t('settings.ai.engineFastShort')}]
                           </span>
                           {isCardExplain && (
                             <span
@@ -2969,7 +3183,7 @@ export function SettingsSpaceView({
                                 fontWeight: 600,
                               }}
                             >
-                              阅读器页边批注卡「解释」专属（不在划词胶囊栏展示）
+                              {t('settings.ai.cardExplainBadge')}
                             </span>
                           )}
                         </label>
@@ -2978,7 +3192,7 @@ export function SettingsSpaceView({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         {!isCardExplain && <ReorderArrows {...reorderProps} />}
                         {unifiedQuickModel ? (
-                          <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>统一跟随总默认模型</span>
+                          <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>{t('settings.ai.unifiedModelNote')}</span>
                         ) : (
                           <select
                             className="rs-input"
@@ -2991,7 +3205,10 @@ export function SettingsSpaceView({
                               const k = `${m.provider}::${m.model}`
                               return (
                                 <option key={k} value={k}>
-                                  专属 · {m.providerName} / {m.modelName}
+                                  {t('settings.ai.dedicatedModelOption', {
+                                    provider: m.providerName,
+                                    model: m.modelName,
+                                  })}
                                 </option>
                               )
                             })}
@@ -3001,8 +3218,8 @@ export function SettingsSpaceView({
                         <button
                           type="button"
                           className="rs-btn rs-btn-pill"
-                          aria-label={isEditing ? '收起提示词编辑' : '编辑提示词'}
-                          title={isEditing ? '收起提示词编辑面板' : `编辑「${tpl.label}」提示词`}
+                          aria-label={isEditing ? t('settings.ai.collapsePromptAria') : t('settings.ai.editPromptAria')}
+                          title={isEditing ? t('settings.ai.collapsePromptTitle') : t('settings.ai.editPromptTitle', { label: tpl.label })}
                           onClick={() => startEditingTemplate(tpl)}
                           style={{ padding: '3px 8px', fontSize: 11 }}
                         >
@@ -3010,7 +3227,7 @@ export function SettingsSpaceView({
                             mode={ui.buttonDisplayMode}
                             iconStyle={ui.iconStyle}
                             icon="pencil"
-                            label={isEditing ? '收起' : '编辑提示词'}
+                            label={isEditing ? t('settings.ai.collapseLabel') : t('settings.ai.editPromptLabel')}
                             size={11}
                           />
                         </button>
@@ -3018,12 +3235,12 @@ export function SettingsSpaceView({
                           <button
                             type="button"
                             className="rs-btn rs-btn-ghost"
-                            aria-label="删除自定义模板"
-                            title="删除该自定义微模板"
+                            aria-label={t('settings.ai.deleteCustomTplAria')}
+                            title={t('settings.ai.deleteCustomTplTitle')}
                             onClick={() => void handleDeleteTemplate(tpl.id)}
                             style={{ padding: '3px 7px', color: 'var(--rs-danger)' }}
                           >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11} />
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.delete')} size={11} />
                           </button>
                         )}
                       </div>
@@ -3045,7 +3262,7 @@ export function SettingsSpaceView({
                             className="rs-input"
                             value={editTplLabel}
                             onChange={(e) => setEditTplLabel(e.target.value)}
-                            placeholder="子功能名称"
+                            placeholder={t('settings.ai.tplNamePlaceholder')}
                             style={{ flex: 1, minWidth: 130 }}
                           />
                           <input
@@ -3053,7 +3270,7 @@ export function SettingsSpaceView({
                             className="rs-input"
                             value={editTplShortLabel}
                             onChange={(e) => setEditTplShortLabel(e.target.value)}
-                            placeholder="胶囊短名"
+                            placeholder={t('settings.ai.tplShortNamePlaceholder')}
                             style={{ width: 105 }}
                           />
                           <select
@@ -3061,8 +3278,8 @@ export function SettingsSpaceView({
                             value={editTplEngine}
                             onChange={(e) => setEditTplEngine(e.target.value as QuickQueryEngineMode)}
                           >
-                            <option value="fast-llm">极速直查 (Fast LLM)</option>
-                            <option value="dsh-agent">全库知识关联 (Agent)</option>
+                            <option value="fast-llm">{t('settings.ai.engineFastOption')}</option>
+                            <option value="dsh-agent">{t('settings.ai.engineAgentOption')}</option>
                           </select>
                         </div>
                         <textarea
@@ -3076,24 +3293,24 @@ export function SettingsSpaceView({
                           <button
                             type="button"
                             className="rs-btn rs-btn-secondary"
-                            aria-label="取消编辑模板"
-                            title="取消编辑"
+                            aria-label={t('settings.ai.cancelEditTplAria')}
+                            title={t('settings.ai.cancelEditTplTitle')}
                             onClick={() => setEditingTplId(null)}
                           >
-                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
                           </button>
                           <button
                             type="button"
                             className="rs-btn rs-btn-primary"
-                            aria-label="保存提示词设置"
-                            title="保存提示词设置"
+                            aria-label={t('settings.ai.savePromptSettingsLabel')}
+                            title={t('settings.ai.savePromptSettingsLabel')}
                             onClick={() => void handleSaveEditedTemplate()}
                           >
                             <RsBtnLabel
                               mode={ui.buttonDisplayMode}
                               iconStyle={ui.iconStyle}
                               icon="save"
-                              label="保存提示词设置"
+                              label={t('settings.ai.savePromptSettingsLabel')}
                               size={12}
                             />
                           </button>
@@ -3121,7 +3338,7 @@ export function SettingsSpaceView({
                   className="rs-input"
                   value={newTplLabel}
                   onChange={(e) => setNewTplLabel(e.target.value)}
-                  placeholder="新增自定义微模板名称（如：苏格拉底反问 / 公式推导）..."
+                  placeholder={t('settings.ai.newTplNamePlaceholder')}
                   style={{ flex: 1, minWidth: 200 }}
                 />
                 <select
@@ -3129,8 +3346,8 @@ export function SettingsSpaceView({
                   value={newTplEngine}
                   onChange={(e) => setNewTplEngine(e.target.value as QuickQueryEngineMode)}
                 >
-                  <option value="fast-llm">极速直查 (Fast LLM)</option>
-                  <option value="dsh-agent">全库知识关联 (Agent)</option>
+                  <option value="fast-llm">{t('settings.ai.engineFastOption')}</option>
+                  <option value="dsh-agent">{t('settings.ai.engineAgentOption')}</option>
                 </select>
               </div>
               <textarea
@@ -3138,7 +3355,7 @@ export function SettingsSpaceView({
                 className="rs-input"
                 value={newTplPrompt}
                 onChange={(e) => setNewTplPrompt(e.target.value)}
-                placeholder="输入提示词模板，例如：请指出下述论断的隐含前提与潜在反例：\n{selectedText}"
+                placeholder={t('settings.ai.newTplPromptPlaceholder', { selectedText: '{selectedText}' })}
                 style={{ width: '100%', resize: 'vertical' }}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -3146,15 +3363,15 @@ export function SettingsSpaceView({
                   type="button"
                   className="rs-btn rs-btn-secondary"
                   disabled={!newTplLabel.trim() || !newTplPrompt.trim()}
-                  aria-label="添加到速查胶囊栏"
-                  title="新增自定义微模板到速查胶囊栏"
+                  aria-label={t('settings.ai.addToCapsuleLabel')}
+                  title={t('settings.ai.addToCapsuleTitle')}
                   onClick={() => void handleAddCustomTemplate()}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="plus"
-                    label="添加到速查胶囊栏"
+                    label={t('settings.ai.addToCapsuleLabel')}
                     size={12}
                   />
                 </button>
@@ -3172,21 +3389,21 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600 }}>思维导图与伴读预置提示词设置</div>
+              <div style={{ fontSize: 13.5, fontWeight: 600 }}>{t('settings.ai.globalPromptsHeading')}</div>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="恢复默认提示词"
-                title="恢复全局伴读与导图默认提示词"
+                aria-label={t('settings.ai.resetGlobalPromptsLabel')}
+                title={t('settings.ai.resetGlobalPromptsTitle')}
                 onClick={() => void handleResetGlobalAiPrompts()}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复默认提示词" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('settings.ai.resetGlobalPromptsLabel')} size={11.5} />
               </button>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
-                思维导图 · 自动生成导图提示词
+                {t('settings.ai.mindAutoPromptLabel')}
               </span>
               <textarea
                 rows={4}
@@ -3199,7 +3416,7 @@ export function SettingsSpaceView({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
-                思维导图 ·「发给 AI 协同推演」引导词
+                {t('settings.ai.mindCollabPromptLabel')}
               </span>
               <textarea
                 rows={2}
@@ -3214,15 +3431,15 @@ export function SettingsSpaceView({
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                aria-label="保存全局提示词设置"
-                title="保存全局提示词设置"
+                aria-label={t('settings.ai.saveGlobalPromptsLabel')}
+                title={t('settings.ai.saveGlobalPromptsLabel')}
                 onClick={() => void handleSaveGlobalAiPrompts()}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="save"
-                  label="保存全局提示词设置"
+                  label={t('settings.ai.saveGlobalPromptsLabel')}
                   size={12}
                 />
               </button>
@@ -3238,16 +3455,16 @@ export function SettingsSpaceView({
             <div>
               <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
                 <SpaceIcon uiStore={uiStore} name="audio" size={15.5} />
-                <span>Edge TTS 语音与云端语音 API 设置</span>
+                <span>{t('settings.tts.sectionTitle')}</span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                当前生效引擎：
+                {t('settings.tts.activeEngineLabel')}
                 <strong style={{ color: 'var(--rs-accent)', marginLeft: 4 }}>
                   {activeSavedTtsProvider === 'edge'
-                    ? 'Edge TTS 语音（免密钥 · 晓晓/云希在线音色）'
+                    ? t('settings.tts.engineEdgeDesc')
                     : activeSavedTtsProvider === 'https'
-                      ? `云端语音 API (${config?.tts?.httpsModel || 'Azure / AI TTS'})`
-                      : '系统本地离线语音'}
+                      ? t('settings.tts.engineHttpsDesc', { model: config?.tts?.httpsModel || 'Azure / AI TTS' })
+                      : t('settings.tts.engineBrowserDesc')}
                 </strong>
               </div>
             </div>
@@ -3255,9 +3472,9 @@ export function SettingsSpaceView({
             <div className="rs-segmented">
               {(
                 [
-                  ['edge', 'volume', 'Edge TTS 语音'],
-                  ['https', 'cloud', '云端语音 API'],
-                  ['browser', 'monitor', '系统本地语音'],
+                  ['edge', 'volume', t('settings.tts.tabEdge')],
+                  ['https', 'cloud', t('settings.tts.tabHttps')],
+                  ['browser', 'monitor', t('settings.tts.tabBrowser')],
                 ] as Array<[TtsProviderKind, RsIconName, string]>
               ).map(([p, ic, label]) => (
                 <button
@@ -3266,11 +3483,11 @@ export function SettingsSpaceView({
                   className="rs-segmented-item"
                   data-active={ttsViewTab === p ? 'true' : 'false'}
                   aria-label={label}
-                  title={`切换语音通道：${label}`}
+                  title={t('settings.tts.switchProviderTitle', { label })}
                   onClick={() => {
                     setTtsViewTab(p)
                     if (p === 'edge' || p === 'browser' || httpsEndpoint.trim() !== '') {
-                      void patchConfig({ tts: { provider: p } }, `音频朗读已切换为：${label}`)
+                      void patchConfig({ tts: { provider: p } }, t('settings.tts.switchProviderToast', { label }))
                     }
                   }}
                 >
@@ -3293,7 +3510,10 @@ export function SettingsSpaceView({
                   lineHeight: 1.55,
                 }}
               >
-                <strong>重要使用提醒：</strong>启用 Edge TTS 神经语音期间，请尽量<strong>不要关闭 Microsoft Edge 浏览器及语音服务标签页</strong>（将其最小化放在后台即可）。若关闭浏览器或标签页导致服务断开，系统会自动弹窗提醒并可在工作台顶栏一键重新连接。
+                <strong>{t('settings.tts.edgeNoticeStrong')}</strong>
+                {t('settings.tts.edgeNoticePrefix')}
+                <strong>{t('settings.tts.edgeNoticeBold')}</strong>
+                {t('settings.tts.edgeNoticeSuffix')}
               </div>
 
               <div
@@ -3316,27 +3536,27 @@ export function SettingsSpaceView({
                       <>
                         <span className="rs-status-dot" data-tone="online" />
                         <span style={{ color: 'var(--rs-accent)' }}>
-                          当前运行于 Microsoft Edge 浏览器 · 已直连微软 Online (Natural) 语音
+                          {t('settings.tts.edgeStatusNative')}
                         </span>
                       </>
                     ) : ui.edgeCompanion?.activated ? (
                       <>
                         <span className="rs-status-dot" data-tone="online" />
                         <span style={{ color: 'var(--rs-accent)' }}>
-                          Edge TTS 语音服务已连接就绪 · 晓晓 / 云希原版语音在线
+                          {t('settings.tts.edgeStatusReady')}
                         </span>
                       </>
                     ) : (ui.edgeCompanion?.connectedClients ?? 0) > 0 ? (
                       <>
                         <span className="rs-status-dot" data-tone="warn" />
                         <span style={{ color: '#D97706' }}>
-                          Edge 浏览器服务页已打开 · 请切换到 Edge 标签页点击一次「启用语音服务」
+                          {t('settings.tts.edgeStatusPending')}
                         </span>
                       </>
                     ) : (
                       <>
                         <span className="rs-status-dot" data-tone="muted" />
-                        <span>本机 Microsoft Edge 语音伴随页尚未连接</span>
+                        <span>{t('settings.tts.edgeStatusDisconnected')}</span>
                       </>
                     )}
                   </div>
@@ -3347,8 +3567,8 @@ export function SettingsSpaceView({
                         type="button"
                         className="rs-btn rs-btn-primary"
                         disabled={!canConnectEdge}
-                        aria-label={ui.edgeCompanion?.activated ? '重新打开 Edge TTS 服务页' : '在 Edge 中启用语音服务'}
-                        title="在 Microsoft Edge 浏览器打开或重连本地语音服务页"
+                        aria-label={ui.edgeCompanion?.activated ? t('settings.tts.reopenEdgeLabel') : t('settings.tts.enableEdgeLabel')}
+                        title={t('settings.tts.openEdgeTitle')}
                         onClick={() => void uiStore.openEdgeCompanionInBrowser()}
                         style={{ fontSize: 12, padding: '5px 11px' }}
                       >
@@ -3356,23 +3576,23 @@ export function SettingsSpaceView({
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon="arrowUpRight"
-                          label={ui.edgeCompanion?.activated ? '重新打开 Edge TTS 服务页' : '在 Edge 中启用语音服务'}
+                          label={ui.edgeCompanion?.activated ? t('settings.tts.reopenEdgeLabel') : t('settings.tts.enableEdgeLabel')}
                           size={12}
                         />
                       </button>
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label="复制服务地址"
+                        aria-label={t('settings.tts.copyServiceUrlLabel')}
                         disabled={!canConnectEdge}
                         onClick={() => void handleCopyCompanionUrl()}
-                        title="复制本机安全回环地址，手动粘贴到 Microsoft Edge 打开"
+                        title={t('settings.tts.copyServiceUrlTitle')}
                       >
                         <RsBtnLabel
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon="copy"
-                          label="复制服务地址"
+                          label={t('settings.tts.copyServiceUrlLabel')}
                           size={11.5}
                         />
                       </button>
@@ -3382,12 +3602,12 @@ export function SettingsSpaceView({
 
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', lineHeight: 1.55 }}>
                   {canConnectEdge
-                    ? '伴随页适用于 Windows / macOS 桌面端和本机 Web，请使用同一台电脑的 Microsoft Edge。也可切换至'
-                    : '当前 Web 端无法打开本机 Edge 伴随页。可以使用系统本地语音，或切换至'}
+                    ? t('settings.tts.edgePlatformSupportedPrefix')
+                    : t('settings.tts.edgePlatformUnsupportedPrefix')}
                   <button
                     type="button"
-                    aria-label="切换至云端语音 API"
-                    title="切换至云端语音 API 配置"
+                    aria-label={t('settings.tts.switchToCloudAria')}
+                    title={t('settings.tts.switchToCloudTitle')}
                     onClick={() => {
                       setTtsViewTab('https')
                       handleSelectCloudPreset('azure')
@@ -3411,20 +3631,20 @@ export function SettingsSpaceView({
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="cloud"
-                      label="云端语音 API（Azure / 百炼 / 硅基流动）"
+                      label={t('settings.tts.cloudApiShortBadge')}
                       size={11.5}
                     />
                   </button>
-                  免开浏览器直接发声。
+                  {t('settings.tts.edgePlatformSuffix')}
                 </div>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>首选普通话 / 英文音色：</span>
+                <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>{t('settings.tts.preferredVoiceLabel')}</span>
                 <select
                   className="rs-input"
                   value={config?.tts?.edgeVoice ?? ui.ttsConfig?.edgeVoice ?? 'zh-CN-XiaoxiaoNeural'}
-                  onChange={(e) => void patchConfig({ tts: { provider: 'edge', edgeVoice: e.target.value } }, '已更新首选 Edge TTS 音色')}
+                  onChange={(e) => void patchConfig({ tts: { provider: 'edge', edgeVoice: e.target.value } }, t('settings.tts.edgeVoiceSavedToast'))}
                 >
                   {voiceList.map((v) => (
                     <option key={v.id} value={v.id}>
@@ -3435,13 +3655,13 @@ export function SettingsSpaceView({
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label="单次试听音色"
-                  title="单次试听当前音色（播完即停，不会污染或续播待播队列）"
+                  aria-label={t('settings.tts.previewVoiceAria')}
+                  title={t('settings.tts.previewVoiceTitle')}
                   onClick={() =>
                     uiStore.playOneShotPreview({
                       id: `edge-tts-preview-${Date.now()}`,
-                      title: 'Edge TTS 音色试听',
-                      text: '你好，欢迎来到 ReadingSpace 深度阅读空间，现在播放的是 Edge TTS 语音。',
+                      title: t('settings.tts.edgePreviewTitle'),
+                      text: t('settings.tts.edgePreviewSampleText'),
                       ephemeral: true,
                       ttsConfigOverride: {
                         provider: 'edge',
@@ -3450,7 +3670,7 @@ export function SettingsSpaceView({
                     })
                   }
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="试听音色" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('settings.tts.previewVoiceLabel')} size={12} />
                 </button>
               </div>
             </div>
@@ -3471,29 +3691,37 @@ export function SettingsSpaceView({
               }}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>选择云端语音预设：</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('settings.tts.selectCloudPresetLabel')}</span>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {CLIENT_TTS_CLOUD_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className="rs-btn rs-btn-pill"
-                      data-active={httpsPreset === preset.id ? 'true' : 'false'}
-                      aria-label={preset.label}
-                      title={preset.label}
-                      onClick={() => handleSelectCloudPreset(preset.id)}
-                    >
-                      <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon="cloud" label={preset.label} size={11.5} />
-                    </button>
-                  ))}
+                  {CLIENT_TTS_CLOUD_PRESETS.map((preset) => {
+                    const presetKeys = TTS_CLOUD_PRESET_KEYS[preset.id]
+                    const presetLabel = presetKeys ? translateDynamic(locale, presetKeys.labelKey) : preset.label
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className="rs-btn rs-btn-pill"
+                        data-active={httpsPreset === preset.id ? 'true' : 'false'}
+                        aria-label={presetLabel}
+                        title={presetLabel}
+                        onClick={() => handleSelectCloudPreset(preset.id)}
+                      >
+                        <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon="cloud" label={presetLabel} size={11.5} />
+                      </button>
+                    )
+                  })}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{activePresetMeta.hint}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
+                  {TTS_CLOUD_PRESET_KEYS[activePresetMeta.id]
+                    ? translateDynamic(locale, TTS_CLOUD_PRESET_KEYS[activePresetMeta.id].hintKey)
+                    : activePresetMeta.hint}
+                </div>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
-                    {httpsPreset === 'azure' ? 'Azure 区域终结点或区域名 (如 eastasia)' : 'API 接口地址 (Endpoint)'}
+                    {httpsPreset === 'azure' ? t('settings.tts.azureEndpointLabel') : t('settings.tts.genericEndpointLabel')}
                   </span>
                   <input
                     type="text"
@@ -3517,12 +3745,12 @@ export function SettingsSpaceView({
                     className="rs-input"
                     value={httpsApiKey}
                     onChange={(e) => setHttpsApiKey(e.target.value)}
-                    placeholder={httpsPreset === 'azure' ? '填入 Azure 语音资源密钥...' : 'sk-...'}
+                    placeholder={httpsPreset === 'azure' ? t('settings.tts.azureKeyPlaceholder') : 'sk-...'}
                   />
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>语音模型标识 (Model)</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>{t('settings.tts.voiceModelLabel')}</span>
                   <input
                     type="text"
                     className="rs-input"
@@ -3532,7 +3760,7 @@ export function SettingsSpaceView({
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>发音人 / 音色 ID (Voice)</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>{t('settings.tts.voiceIdLabel')}</span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     {activePresetMeta.recommendedVoices.length > 0 && (
                       <select
@@ -3545,7 +3773,7 @@ export function SettingsSpaceView({
                         onChange={(e) => e.target.value && setHttpsVoice(e.target.value)}
                         style={{ maxWidth: 145, fontSize: 12 }}
                       >
-                        <option value="">推荐音色…</option>
+                        <option value="">{t('settings.tts.recommendedVoicesOption')}</option>
                         {activePresetMeta.recommendedVoices.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.label}
@@ -3568,13 +3796,13 @@ export function SettingsSpaceView({
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label="单次试听验证"
-                  title="单次试听云端语音配置（播完即停，不会自动续播队列）"
+                  aria-label={t('settings.tts.verifyVoiceAria')}
+                  title={t('settings.tts.verifyVoiceTitle')}
                   onClick={() =>
                     uiStore.playOneShotPreview({
                       id: `https-tts-preview-${Date.now()}`,
-                      title: '云端语音试听测试',
-                      text: '你好，当前正在测试云端语音合成接口，音色自然清晰。',
+                      title: t('settings.tts.cloudPreviewTitle'),
+                      text: t('settings.tts.cloudPreviewSampleText'),
                       ephemeral: true,
                       ttsConfigOverride: {
                         provider: 'https',
@@ -3587,14 +3815,14 @@ export function SettingsSpaceView({
                     })
                   }
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="试听验证" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('settings.tts.verifyVoiceLabel')} size={12} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
                   disabled={!httpsEndpoint.trim()}
-                  aria-label="保存并启用语音配置"
-                  title="保存并启用云端语音配置"
+                  aria-label={t('settings.tts.saveCloudConfigLabel')}
+                  title={t('settings.tts.saveCloudConfigTitle')}
                   onClick={() =>
                     void patchConfig(
                       {
@@ -3607,7 +3835,7 @@ export function SettingsSpaceView({
                           httpsVoice: httpsVoice.trim() || 'zh-CN-XiaoxiaoNeural',
                         },
                       },
-                      '已保存并启用云端语音配置',
+                      t('settings.tts.saveCloudConfigToast'),
                     )
                   }
                 >
@@ -3615,7 +3843,7 @@ export function SettingsSpaceView({
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="save"
-                    label="保存并启用语音配置"
+                    label={t('settings.tts.saveCloudConfigLabel')}
                     size={12}
                   />
                 </button>
@@ -3625,7 +3853,7 @@ export function SettingsSpaceView({
 
           {ttsViewTab === 'browser' && (
             <div style={{ fontSize: 12.5, color: 'var(--rs-ink-2)', lineHeight: 1.6, padding: '6px 2px' }}>
-              已启用系统本地离线语音（macOS Siri / Tingting 或 Windows 本地语音包），无需联网即可流畅朗读。
+              {t('settings.tts.browserVoiceDesc')}
             </div>
           )}
 
@@ -3641,9 +3869,9 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ flex: '1 1 260px' }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>队列连续播放</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.tts.autoContinueHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                默认关闭：单章或单篇文献朗读结束后自动停止。开启后将按待播队列自动连播下一章/下一篇（音色试听与查词发音始终单次停止，绝不续播队列）
+                {t('settings.tts.autoContinueHint')}
               </div>
             </div>
             <label
@@ -3665,12 +3893,12 @@ export function SettingsSpaceView({
                   uiStore.setAudioQueueAutoContinueLocal(checked)
                   void patchConfig(
                     { audioQueueAutoContinue: checked },
-                    checked ? '已开启队列连续播放' : '已关闭队列连续播放（单篇播完即停）',
+                    checked ? t('settings.tts.autoContinueOnToast') : t('settings.tts.autoContinueOffToast'),
                   )
                 }}
                 style={{ accentColor: 'var(--rs-accent)' }}
               />
-              <span>{autoContinueQueue ? '已开启连续播放' : '已关闭（单篇播完即停）'}</span>
+              <span>{autoContinueQueue ? t('settings.tts.autoContinueOnLabel') : t('settings.tts.autoContinueOffLabel')}</span>
             </label>
           </div>
         </section>
@@ -3682,10 +3910,12 @@ export function SettingsSpaceView({
           <div>
             <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
               <SpaceIcon uiStore={uiStore} name="folder" size={15.5} />
-              <span>独立空间本地存储目录与完整知识库备份</span>
+              <span>{t('settings.storage.sectionTitle')}</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-              默认统一存放于 <code>~/.dsh/readingspace</code>，所有书籍、PDF/EPUB/Markdown 原件、摘录卡片与导图均保存在本地
+              {t('settings.storage.sectionHintBefore')}
+              <code>~/.dsh/readingspace</code>
+              {t('settings.storage.sectionHintAfter')}
             </div>
           </div>
 
@@ -3700,11 +3930,11 @@ export function SettingsSpaceView({
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="保存存储目录"
-              title="保存独立空间本地存储目录"
-              onClick={() => void patchConfig({ standaloneLibraryPath: standalonePath }, '已更新独立空间存储目录')}
+              aria-label={t('settings.storage.saveDirAria')}
+              title={t('settings.storage.saveDirTitle')}
+              onClick={() => void patchConfig({ standaloneLibraryPath: standalonePath }, t('settings.storage.saveDirToast'))}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存目录" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('settings.storage.saveDirLabel')} size={12} />
             </button>
           </div>
 
@@ -3720,9 +3950,13 @@ export function SettingsSpaceView({
             }}
           >
             <div style={{ flex: '1 1 260px' }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>导出知识库备份（可选包含全部书籍原件或仅轻量快照）</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.storage.exportHeading')}</div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                完整包（<code>.zip</code>）包含全部已导入 PDF / EPUB / Markdown 书籍原件、封面与全量数据；轻量快照（<code>.json</code>）包含无上限的全量卡片、导图、待办、查词与书目元数据
+                {t('settings.storage.exportHintBeforeZip')}
+                <code>.zip</code>
+                {t('settings.storage.exportHintBetween')}
+                <code>.json</code>
+                {t('settings.storage.exportHintAfterJson')}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -3730,30 +3964,30 @@ export function SettingsSpaceView({
                 type="button"
                 className="rs-btn rs-btn-primary"
                 disabled={exportingZip}
-                aria-label="导出完整知识库备份包 (.zip)"
-                title="包含全部 PDF / EPUB / Markdown 书籍原件、封面与全量元数据"
+                aria-label={t('settings.storage.exportZipAria')}
+                title={t('settings.storage.exportZipTitle')}
                 onClick={() => void handleDownloadFullZipBackup()}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="download"
-                  label={exportingZip ? '正在打包…' : '导出完整知识库 (.zip 含书籍原件)'}
+                  label={exportingZip ? t('settings.storage.exportZipPackaging') : t('settings.storage.exportZipLabel')}
                   size={12.5}
                 />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="导出轻量数据快照 (.json)"
-                title="仅导出全量 JSON 数据快照（无 2,000 条截断上限，不含二进制书籍原件）"
+                aria-label={t('settings.storage.exportJsonAria')}
+                title={t('settings.storage.exportJsonTitle')}
                 onClick={() => void handleDownloadFullBackup()}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="fileText"
-                  label="导出轻量快照 (.json)"
+                  label={t('settings.storage.exportJsonLabel')}
                   size={12.5}
                 />
               </button>
@@ -3772,12 +4006,12 @@ export function SettingsSpaceView({
             <div>
               <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <SpaceIcon uiStore={uiStore} name="archiveRestore" size={14} />
-                <span>导入全库备份（支持 .zip 完整知识库或 .json 数据快照）</span>
+                <span>{t('settings.storage.importHeading')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
                 {isStandalone
-                  ? '导入 .zip 完整备份包时，会将包内所有 PDF / EPUB / Markdown 书籍原件与封面一并恢复进藏书文献书架；支持「合并导入」与二次确认「全量覆盖恢复」。'
-                  : '当前处于外部 Obsidian 库挂载模式，为严格保护外部库数据安全，已禁用全库备份覆盖与导入；请先切回 DSH 独立空间。'}
+                  ? t('settings.storage.importHintStandalone')
+                  : t('settings.storage.importHintExternal')}
               </div>
             </div>
 
@@ -3801,7 +4035,7 @@ export function SettingsSpaceView({
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="upload"
-                      label={pendingRestoreFile ? pendingRestoreFile.name : '选择 .zip 或 .json 备份文件'}
+                      label={pendingRestoreFile ? pendingRestoreFile.name : t('settings.storage.chooseBackupFile')}
                       size={12}
                     />
                     <input
@@ -3822,29 +4056,29 @@ export function SettingsSpaceView({
                       type="button"
                       className="rs-segmented-item"
                       data-active={restoreMode === 'merge' ? 'true' : 'false'}
-                      aria-label="合并导入"
-                      title="合并导入：保留现有内容并按 ID 合并恢复书籍原件、卡片与导图"
+                      aria-label={t('settings.storage.mergeModeAria')}
+                      title={t('settings.storage.mergeModeTitle')}
                       onClick={() => {
                         setRestoreMode('merge')
                         setConfirmReplaceReady(false)
                       }}
                       style={{ padding: '3px 9px', fontSize: 11.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="合并导入（推荐）" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('settings.storage.mergeModeLabel')} size={11.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-segmented-item"
                       data-active={restoreMode === 'replace' ? 'true' : 'false'}
-                      aria-label="全量覆盖恢复"
-                      title="全量覆盖恢复：仅清空 DSH 独立空间现有数据并完整还原备份包（绝不触碰含 .obsidian 的外部库）"
+                      aria-label={t('settings.storage.replaceModeAria')}
+                      title={t('settings.storage.replaceModeTitle')}
                       onClick={() => {
                         setRestoreMode('replace')
                         setConfirmReplaceReady(false)
                       }}
                       style={{ padding: '3px 9px', fontSize: 11.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="全量覆盖恢复" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label={t('settings.storage.replaceModeLabel')} size={11.5} />
                     </button>
                   </div>
                 </div>
@@ -3854,14 +4088,14 @@ export function SettingsSpaceView({
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="取消所选备份"
-                      title="清除已选备份文件"
+                      aria-label={t('settings.storage.clearSelectionAria')}
+                      title={t('settings.storage.clearSelectionTitle')}
                       onClick={() => {
                         setPendingRestoreFile(null)
                         setConfirmReplaceReady(false)
                       }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="清除选择" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('settings.storage.clearSelectionLabel')} size={11.5} />
                     </button>
                   )}
                   <button
@@ -3872,8 +4106,8 @@ export function SettingsSpaceView({
                         : 'rs-btn rs-btn-primary'
                     }
                     disabled={!pendingRestoreFile || importingBackup}
-                    aria-label="执行备份导入"
-                    title="执行备份恢复"
+                    aria-label={t('settings.storage.executeRestoreAria')}
+                    title={t('settings.storage.executeRestoreTitle')}
                     onClick={() => void handleExecuteImportBackup()}
                   >
                     <RsBtnLabel
@@ -3882,12 +4116,12 @@ export function SettingsSpaceView({
                       icon="check"
                       label={
                         importingBackup
-                          ? '正在恢复…'
+                          ? t('settings.storage.restoringLabel')
                           : restoreMode === 'replace' && confirmReplaceReady
-                            ? '确认清空独立库并覆盖恢复'
+                            ? t('settings.storage.confirmReplaceLabel')
                             : restoreMode === 'replace'
-                              ? '覆盖恢复（需二次确认）'
-                              : '开始合并导入'
+                              ? t('settings.storage.replaceNeedsConfirmLabel')
+                              : t('settings.storage.startMergeLabel')
                       }
                       size={12}
                     />
@@ -3903,9 +4137,9 @@ export function SettingsSpaceView({
       {activeTab === 'connectors' && (
         <section className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 15 }}>可选外部生态连接器与账号会话管理</div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>{t('settings.connectors.sectionTitle')}</div>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-              按需管理微信读书在线同步、滴答清单 / TickTick、Obsidian 知识库或浏览器剪藏插件；未开启时保持 100% 本地独立零外部依赖
+              {t('settings.connectors.sectionHint')}
             </div>
           </div>
 
@@ -3931,9 +4165,9 @@ export function SettingsSpaceView({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>连接滴答清单 / TickTick 官方待办同步</div>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>{t('settings.connectors.didaTitle')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                  支持新建待办自动同步、内容/优先级/提醒修改同步、完成勾选双向同步
+                  {t('settings.connectors.didaSubtitle')}
                 </div>
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 600, fontSize: 12.5 }}>
@@ -3943,12 +4177,12 @@ export function SettingsSpaceView({
                   onChange={(e) =>
                     void patchConfig(
                       { integrations: { didaEnabled: e.target.checked } },
-                      e.target.checked ? '已开启滴答清单 / TickTick 连接器配置' : '已关闭滴答清单 / TickTick 连接器',
+                      e.target.checked ? t('settings.connectors.didaEnabledToast') : t('settings.connectors.didaDisabledToast'),
                     )
                   }
                   style={{ accentColor: 'var(--rs-accent)' }}
                 />
-                <span>{integrations?.didaEnabled ? '已开启' : '未开启'}</span>
+                <span>{integrations?.didaEnabled ? t('settings.connectors.enabled') : t('settings.connectors.disabled')}</span>
               </label>
             </div>
 
@@ -3967,8 +4201,8 @@ export function SettingsSpaceView({
                   <div className="rs-segmented">
                     {(
                       [
-                        ['dida365', '滴答清单国内版 (dida365.com)'],
-                        ['ticktick', 'TickTick 国际版 (ticktick.com)'],
+                        ['dida365', t('settings.connectors.didaServerCn')],
+                        ['ticktick', t('settings.connectors.didaServerGlobal')],
                       ] as Array<[DidaServerRegion, string]>
                     ).map(([srv, label]) => (
                       <button
@@ -3985,7 +4219,7 @@ export function SettingsSpaceView({
                     ))}
                   </div>
                   <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                    在官方开发者中心（developer.dida365.com 或 developer.ticktick.com）获取个人 Access Token
+                    {t('settings.connectors.didaTokenHelp')}
                   </span>
                 </div>
 
@@ -3995,22 +4229,22 @@ export function SettingsSpaceView({
                     className="rs-input"
                     value={didaTokenDraft}
                     onChange={(e) => setDidaTokenDraft(e.target.value)}
-                    placeholder="填入你的官方 OpenAPI Access Token..."
+                    placeholder={t('settings.connectors.didaTokenPlaceholder')}
                     style={{ flex: 1, minWidth: 220 }}
                   />
                   <button
                     type="button"
                     className="rs-btn rs-btn-secondary"
                     disabled={loadingDidaProjects}
-                    aria-label="拉取我的清单列表"
-                    title="拉取滴答清单项目列表"
+                    aria-label={t('settings.connectors.didaFetchProjectsLabel')}
+                    title={t('settings.connectors.didaFetchProjectsTitle')}
                     onClick={() => void handleFetchDidaProjects()}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="refresh"
-                      label={loadingDidaProjects ? '读取中…' : '拉取我的清单列表'}
+                      label={loadingDidaProjects ? t('settings.connectors.didaFetchingProjects') : t('settings.connectors.didaFetchProjectsLabel')}
                       size={12}
                     />
                   </button>
@@ -4018,21 +4252,21 @@ export function SettingsSpaceView({
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
-                    <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>默认同步目标清单：</span>
+                    <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>{t('settings.connectors.didaTargetListLabel')}</span>
                     <select
                       className="rs-input"
                       value={didaProjectIdDraft}
                       onChange={(e) => setDidaProjectIdDraft(e.target.value)}
                       style={{ minWidth: 180 }}
                     >
-                      <option value="">默认收集箱 (Inbox)</option>
+                      <option value="">{t('settings.connectors.didaDefaultInbox')}</option>
                       {didaProjects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
                       ))}
                       {didaProjectIdDraft && !didaProjects.some((p) => p.id === didaProjectIdDraft) && (
-                        <option value={didaProjectIdDraft}>已保存清单 ({didaProjectIdDraft})</option>
+                        <option value={didaProjectIdDraft}>{t('settings.connectors.didaSavedListFallback', { id: didaProjectIdDraft })}</option>
                       )}
                     </select>
                   </div>
@@ -4040,8 +4274,8 @@ export function SettingsSpaceView({
                   <button
                     type="button"
                     className="rs-btn rs-btn-primary"
-                    aria-label="保存滴答连接配置"
-                    title="保存滴答清单 / TickTick 连接配置"
+                    aria-label={t('settings.connectors.didaSaveLabel')}
+                    title={t('settings.connectors.didaSaveTitle')}
                     onClick={() =>
                       void patchConfig(
                         {
@@ -4052,7 +4286,7 @@ export function SettingsSpaceView({
                             didaProjectId: didaProjectIdDraft.trim(),
                           },
                         },
-                        '已保存滴答清单 / TickTick 连接设置',
+                        t('settings.connectors.didaSaveToast'),
                       )
                     }
                   >
@@ -4060,7 +4294,7 @@ export function SettingsSpaceView({
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="save"
-                      label="保存滴答连接配置"
+                      label={t('settings.connectors.didaSaveLabel')}
                       size={12}
                     />
                   </button>
@@ -4080,14 +4314,14 @@ export function SettingsSpaceView({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
-                      自动同步策略设置
+                      {t('settings.connectors.didaPolicyHeading')}
                     </span>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
                       disabled={pullingDidaStatus}
-                      aria-label="立即拉取滴答完成状态"
-                      title="立即拉取滴答清单中的任务完成状态"
+                      aria-label={t('settings.connectors.didaPullStatusLabel')}
+                      title={t('settings.connectors.didaPullStatusTitle')}
                       onClick={async () => {
                         setPullingDidaStatus(true)
                         try {
@@ -4095,8 +4329,8 @@ export function SettingsSpaceView({
                           uiStore.bumpRefresh()
                           uiStore.showToast(
                             res.syncedCount > 0
-                              ? `已从滴答同步更新 ${res.syncedCount} 条待办完成状态`
-                              : '本地待办状态已与滴答保持最新',
+                              ? t('settings.connectors.didaPulledToast', { count: res.syncedCount })
+                              : t('settings.connectors.didaUpToDateToast'),
                           )
                         } catch (err) {
                           uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -4110,7 +4344,7 @@ export function SettingsSpaceView({
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="refresh"
-                        label={pullingDidaStatus ? '对账中…' : '立即拉取滴答完成状态'}
+                        label={pullingDidaStatus ? t('settings.connectors.didaPullingStatus') : t('settings.connectors.didaPullStatusLabel')}
                         size={11}
                       />
                     </button>
@@ -4123,12 +4357,12 @@ export function SettingsSpaceView({
                       onChange={(e) =>
                         void patchConfig(
                           { integrations: { didaAutoSync: e.target.checked } },
-                          e.target.checked ? '已开启新建待办自动同步滴答' : '已关闭新建自动同步（保留手动按钮）',
+                          e.target.checked ? t('settings.connectors.didaAutoSyncOnToast') : t('settings.connectors.didaAutoSyncOffToast'),
                         )
                       }
                       style={{ accentColor: 'var(--rs-accent)' }}
                     />
-                    <span>新建阅读待办时自动同步到滴答清单（无需逐条手动点同步）</span>
+                    <span>{t('settings.connectors.didaAutoSyncLabel')}</span>
                   </label>
 
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
@@ -4138,12 +4372,12 @@ export function SettingsSpaceView({
                       onChange={(e) =>
                         void patchConfig(
                           { integrations: { didaSyncUpdates: e.target.checked } },
-                          e.target.checked ? '已开启修改与完成状态自动同步' : '已关闭修改与完成状态自动同步',
+                          e.target.checked ? t('settings.connectors.didaSyncUpdatesOnToast') : t('settings.connectors.didaSyncUpdatesOffToast'),
                         )
                       }
                       style={{ accentColor: 'var(--rs-accent)' }}
                     />
-                    <span>修改待办内容/时间或勾选完成时，自动同步更新滴答清单并双向对账</span>
+                    <span>{t('settings.connectors.didaSyncUpdatesLabel')}</span>
                   </label>
 
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
@@ -4153,12 +4387,12 @@ export function SettingsSpaceView({
                       onChange={(e) =>
                         void patchConfig(
                           { integrations: { didaSyncDelete: e.target.checked } },
-                          e.target.checked ? '已开启删除待办同步移除滴答任务' : '已设为仅删除本地待办（保留滴答任务）',
+                          e.target.checked ? t('settings.connectors.didaSyncDeleteOnToast') : t('settings.connectors.didaSyncDeleteOffToast'),
                         )
                       }
                       style={{ accentColor: 'var(--rs-accent)' }}
                     />
-                    <span>删除本地阅读待办时，同步删除滴答清单中的对应任务</span>
+                    <span>{t('settings.connectors.didaSyncDeleteLabel')}</span>
                   </label>
                 </div>
               </div>
@@ -4177,9 +4411,9 @@ export function SettingsSpaceView({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>连接 Obsidian 知识库</div>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>{t('settings.connectors.obsTitle')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                  支持「方式 A：直接挂载共用」与「方式 B：保持独立库 + 按需导入/导出同步」
+                  {t('settings.connectors.obsSubtitle')}
                 </div>
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 600, fontSize: 12.5 }}>
@@ -4189,7 +4423,7 @@ export function SettingsSpaceView({
                   onChange={(e) => void handleToggleObsidian(e.target.checked)}
                   style={{ accentColor: 'var(--rs-accent)' }}
                 />
-                <span>{integrations?.obsidianEnabled ? '已开启' : '未开启'}</span>
+                <span>{integrations?.obsidianEnabled ? t('settings.connectors.enabled') : t('settings.connectors.disabled')}</span>
               </label>
             </div>
 
@@ -4207,8 +4441,8 @@ export function SettingsSpaceView({
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {(
                     [
-                      ['mount', 'folder', '方式 A：直接挂载模式（直接读写所选 Obsidian 库）'],
-                      ['sync', 'swap', '方式 B：独立库 + 同步模式（保持 DSH 自有库，按需导入/导出）'],
+                      ['mount', 'folder', t('settings.connectors.obsModeMount')],
+                      ['sync', 'swap', t('settings.connectors.obsModeSync')],
                     ] as Array<[ObsidianIntegrationMode, RsIconName, string]>
                   ).map(([m, ic, desc]) => (
                     <button
@@ -4221,7 +4455,7 @@ export function SettingsSpaceView({
                       onClick={() =>
                         void patchConfig(
                           { integrations: { obsidianMode: m } },
-                          `已切换为${m === 'mount' ? '直接挂载模式' : '独立库同步模式'}`,
+                          m === 'mount' ? t('settings.connectors.obsModeSwitchedMount') : t('settings.connectors.obsModeSwitchedSync'),
                         )
                       }
                     >
@@ -4236,29 +4470,29 @@ export function SettingsSpaceView({
                     className="rs-input"
                     value={obsPathInput}
                     onChange={(e) => setObsPathInput(e.target.value)}
-                    placeholder="输入 Obsidian Vault 绝对路径，或点击右侧扫描本机库..."
+                    placeholder={t('settings.connectors.obsPathPlaceholder')}
                     style={{ flex: 1, minWidth: 220 }}
                   />
                   <button
                     type="button"
                     className="rs-btn rs-btn-secondary"
-                    aria-label="查找本机库"
-                    title="自动扫描本机已安装的 Obsidian 库（覆盖 Windows 与 macOS）"
+                    aria-label={t('settings.connectors.obsScanLabel')}
+                    title={t('settings.connectors.obsScanTitle')}
                     onClick={() => void handleScanVaults()}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="search" label="查找本机库" size={12} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="search" label={t('settings.connectors.obsScanLabel')} size={12} />
                   </button>
                   {integrations.obsidianMode === 'mount' && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-primary"
-                      aria-label="确认挂载"
-                      title="确认挂载所选 Obsidian 库"
+                      aria-label={t('settings.connectors.obsConfirmMountLabel')}
+                      title={t('settings.connectors.obsConfirmMountTitle')}
                       onClick={() =>
-                        void patchConfig({ integrations: { obsidianVaultPath: obsPathInput.trim() } }, '已挂载所选 Obsidian 库')
+                        void patchConfig({ integrations: { obsidianVaultPath: obsPathInput.trim() } }, t('settings.connectors.obsMountedToast'))
                       }
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认挂载" size={12} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('settings.connectors.obsConfirmMountLabel')} size={12} />
                     </button>
                   )}
                 </div>
@@ -4270,7 +4504,7 @@ export function SettingsSpaceView({
                         key={v.path}
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label={`选择 Obsidian 库 ${v.name}`}
+                        aria-label={t('settings.connectors.obsPickVaultAria', { name: v.name })}
                         title={v.path}
                         onClick={() => setObsPathInput(v.path)}
                       >
@@ -4278,7 +4512,7 @@ export function SettingsSpaceView({
                           mode={namedMode}
                           iconStyle={ui.iconStyle}
                           icon={v.hasReadingSpaceData ? 'check' : 'folder'}
-                          label={`选择：${v.name}`}
+                          label={t('settings.connectors.obsPickVaultLabel', { name: v.name })}
                           size={11.5}
                         />
                       </button>
@@ -4292,15 +4526,15 @@ export function SettingsSpaceView({
                       type="button"
                       className="rs-btn rs-btn-primary"
                       disabled={syncing}
-                      aria-label="从该库增量导入卡片至 DSH"
-                      title="从所选 Obsidian 库增量导入卡片至 DSH 独立空间"
+                      aria-label={t('settings.connectors.obsImportLabel')}
+                      title={t('settings.connectors.obsImportTitle')}
                       onClick={() => void handleRunModeBSync('import')}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="arrowDownLeft"
-                        label="从该库增量导入卡片至 DSH"
+                        label={t('settings.connectors.obsImportLabel')}
                         size={12.5}
                       />
                     </button>
@@ -4308,15 +4542,15 @@ export function SettingsSpaceView({
                       type="button"
                       className="rs-btn rs-btn-secondary"
                       disabled={syncing}
-                      aria-label="将 DSH 卡片导出至该库"
-                      title="将 DSH 独立空间卡片导出至所选 Obsidian 库"
+                      aria-label={t('settings.connectors.obsExportLabel')}
+                      title={t('settings.connectors.obsExportTitle')}
                       onClick={() => void handleRunModeBSync('export')}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="arrowUpRight"
-                        label="将 DSH 卡片导出至该库"
+                        label={t('settings.connectors.obsExportLabel')}
                         size={12.5}
                       />
                     </button>
@@ -4324,15 +4558,15 @@ export function SettingsSpaceView({
                       type="button"
                       className="rs-btn rs-btn-secondary"
                       disabled={syncing}
-                      aria-label="双向合并同步"
-                      title="执行双向合并同步"
+                      aria-label={t('settings.connectors.obsSyncBothLabel')}
+                      title={t('settings.connectors.obsSyncBothTitle')}
                       onClick={() => void handleRunModeBSync('both')}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="swap"
-                        label="双向合并同步"
+                        label={t('settings.connectors.obsSyncBothLabel')}
                         size={12.5}
                       />
                     </button>
@@ -4363,11 +4597,11 @@ export function SettingsSpaceView({
                 <div style={{ flex: 1, minWidth: 220 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 600 }}>
                     {importedObsidianCount > 0
-                      ? `DSH 独立空间内已导入 ${importedObsidianCount} 条 Obsidian 内容`
-                      : 'DSH 独立空间内暂无已导入的 Obsidian 内容'}
+                      ? t('settings.connectors.obsImportedCountTitle', { count: importedObsidianCount })
+                      : t('settings.connectors.obsImportedNoneTitle')}
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', marginTop: 2 }}>
-                    仅删除导入至 DSH 本地的副本数据，绝不会删除或修改原 Obsidian ReadingSpace 库中的任何内容。
+                    {t('settings.connectors.obsPurgeSafetyNote')}
                   </div>
                 </div>
 
@@ -4380,15 +4614,15 @@ export function SettingsSpaceView({
                           data-testid="settings-confirm-purge-obsidian-imports"
                           className="rs-btn rs-btn-danger-solid"
                           disabled={purgingObsidian}
-                          aria-label={`确认仅从 DSH 删除 (${importedObsidianCount} 条)`}
-                          title="确认仅从 DSH 独立空间移除导入副本"
+                          aria-label={t('settings.connectors.obsPurgeConfirmAria', { count: importedObsidianCount })}
+                          title={t('settings.connectors.obsPurgeConfirmTitle')}
                           onClick={() => void handlePurgeObsidianImports()}
                         >
                           <RsBtnLabel
                             mode={ui.buttonDisplayMode}
                             iconStyle={ui.iconStyle}
                             icon="check"
-                            label={purgingObsidian ? '正在移除...' : `确认仅从 DSH 删除 (${importedObsidianCount} 条)`}
+                            label={purgingObsidian ? t('settings.connectors.obsPurgingLabel') : t('settings.connectors.obsPurgeConfirmAria', { count: importedObsidianCount })}
                             size={12.5}
                           />
                         </button>
@@ -4396,11 +4630,11 @@ export function SettingsSpaceView({
                           type="button"
                           className="rs-btn rs-btn-secondary"
                           disabled={purgingObsidian}
-                          aria-label="取消移除"
-                          title="取消移除"
+                          aria-label={t('settings.connectors.obsCancelPurgeAria')}
+                          title={t('settings.connectors.obsCancelPurgeAria')}
                           onClick={() => setConfirmPurgeObsidian(false)}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
                         </button>
                       </>
                     ) : (
@@ -4408,15 +4642,15 @@ export function SettingsSpaceView({
                         type="button"
                         data-testid="settings-purge-obsidian-imports"
                         className="rs-btn rs-btn-danger-outline"
-                        aria-label={`删除已导入 DSH 的内容 (${importedObsidianCount})`}
-                        title="仅从 DSH 本地独立空间删除已导入的 Obsidian 内容"
+                        aria-label={t('settings.connectors.obsPurgeBtnLabel', { count: importedObsidianCount })}
+                        title={t('settings.connectors.obsPurgeBtnTitle')}
                         onClick={() => setConfirmPurgeObsidian(true)}
                       >
                         <RsBtnLabel
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon="trash"
-                          label={`删除已导入 DSH 的内容 (${importedObsidianCount})`}
+                          label={t('settings.connectors.obsPurgeBtnLabel', { count: importedObsidianCount })}
                           size={12.5}
                         />
                       </button>
@@ -4439,9 +4673,9 @@ export function SettingsSpaceView({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>接收 ReadingSpace Web 浏览器扩展 / MarginNote 4 推送</div>
+                <div style={{ fontWeight: 600, fontSize: 13.5 }}>{t('settings.connectors.bridgeTitle')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                  开启后将在本机 127.0.0.1:{integrations?.bridgePort ?? 27124} 启动本地接收服务
+                  {t('settings.connectors.bridgeSubtitle', { port: integrations?.bridgePort ?? 27124 })}
                 </div>
               </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 600, fontSize: 12.5 }}>
@@ -4451,12 +4685,12 @@ export function SettingsSpaceView({
                   onChange={(e) =>
                     void patchConfig(
                       { integrations: { webMnBridgeEnabled: e.target.checked } },
-                      e.target.checked ? '已启动本地接收服务' : '已关闭本地接收服务',
+                      e.target.checked ? t('settings.connectors.bridgeEnabledToast') : t('settings.connectors.bridgeDisabledToast'),
                     )
                   }
                   style={{ accentColor: 'var(--rs-accent)' }}
                 />
-                <span>{integrations?.webMnBridgeEnabled ? '已开启' : '未开启'}</span>
+                <span>{integrations?.webMnBridgeEnabled ? t('settings.connectors.enabled') : t('settings.connectors.disabled')}</span>
               </label>
             </div>
 
@@ -4498,6 +4732,7 @@ function WeReadConnectorSettingsCard({
   onReloadOverview: () => Promise<void>
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t, formatDate } = useI18n()
   const [session, setSession] = useState<WeReadAuthSessionInfo | null>(null)
   const [syncStatus, setSyncStatus] = useState<WeReadSyncStatus | null>(null)
   const retryTime = useWeReadRetryTime(syncStatus?.retryAfterAt)
@@ -4544,7 +4779,7 @@ function WeReadConnectorSettingsCard({
           setSession(res.qrState.session)
           setQrOpen(false)
           setQrState(null)
-          uiStore.showToast('微信读书扫码绑定成功')
+          uiStore.showToast(t('settings.connectors.wereadQrBoundToast'))
           await refreshState()
         }
       } catch (err) {
@@ -4560,7 +4795,7 @@ function WeReadConnectorSettingsCard({
       cancelled = true
       clearInterval(timer)
     }
-  }, [qrOpen, qrState?.uid, qrState?.status, refreshState, uiStore])
+  }, [qrOpen, qrState?.uid, qrState?.status, refreshState, uiStore, t])
 
   const handleStartQr = async () => {
     setQrOpen(true)
@@ -4588,7 +4823,7 @@ function WeReadConnectorSettingsCard({
       setQrOpen(false)
       setQrState(null)
       await refreshState()
-      uiStore.showToast('微信读书登录 Cookie 已保存并生效')
+      uiStore.showToast(t('settings.connectors.wereadCookieSavedToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -4603,7 +4838,7 @@ function WeReadConnectorSettingsCard({
       const res = await rsApi.wereadVerifySession(Boolean(syncStatus?.pauseReason))
       setSession(res.session)
       setSyncStatus(res.sync)
-      uiStore.showToast('微信读书连接验证通过，会话已单飞续期就绪')
+      uiStore.showToast(t('settings.connectors.wereadVerifiedToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
       await refreshState()
@@ -4620,7 +4855,7 @@ function WeReadConnectorSettingsCard({
       setConfirmLogout(false)
       setQrOpen(false)
       setQrState(null)
-      uiStore.showToast('已退出微信读书账号并彻底清除本地 Cookie（本地已入库书籍与卡片完整保留）')
+      uiStore.showToast(t('settings.connectors.wereadLogoutDoneToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     }
@@ -4645,8 +4880,13 @@ function WeReadConnectorSettingsCard({
       await onReloadOverview()
       uiStore.showToast(
         action === 'delete'
-          ? `已同步清理 ${res.removedCount} 条远端已删卡片${res.taggedCount ? `（另保护保留 ${res.taggedCount} 条标 #远端已删）` : ''}`
-          : `已保留 ${res.taggedCount} 条卡片并打上 #远端已删 标签`,
+          ? res.taggedCount
+            ? t('settings.connectors.wereadResolvedDeleteWithProtectedToast', {
+                removed: res.removedCount,
+                tagged: res.taggedCount,
+              })
+            : t('settings.connectors.wereadResolvedDeleteToast', { removed: res.removedCount })
+          : t('settings.connectors.wereadResolvedTagToast', { tagged: res.taggedCount }),
       )
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -4659,6 +4899,17 @@ function WeReadConnectorSettingsCard({
   const pendingCount = pendingDeletes.reduce((s, g) => s + g.highlightIds.length, 0)
   const loggedIn = Boolean(session?.loggedIn)
   const dotTone = !loggedIn ? 'muted' : syncStatus?.pauseReason ? 'warn' : 'online'
+  const boundName = session?.userName || t('settings.connectors.wereadStatusBoundFallback')
+  const formatTs = (ts: number) =>
+    formatDate(ts, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    })
 
   return (
     <div
@@ -4679,10 +4930,10 @@ function WeReadConnectorSettingsCard({
         <div style={{ flex: '1 1 260px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
             <SpaceIcon uiStore={uiStore} name="weread" size={15} />
-            <span>连接微信读书（账号免扫码续期 · 同步策略 · 防风控软护栏）</span>
+            <span>{t('settings.connectors.wereadTitle')}</span>
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 3, lineHeight: 1.5 }}>
-            同步划线、想法与涂鸦书页。账号登录凭据保存在本机 DSH 独立库。
+            {t('settings.connectors.wereadSubtitle')}
           </div>
         </div>
 
@@ -4690,19 +4941,19 @@ function WeReadConnectorSettingsCard({
           <span className="rs-status-dot" data-tone={dotTone} />
           <span style={{ fontSize: 12, fontWeight: 600, color: loggedIn ? 'var(--rs-ink-1)' : 'var(--rs-ink-3)' }}>
             {loadingStatus
-              ? '读取状态…'
+              ? t('settings.connectors.wereadStatusLoading')
               : !loggedIn
-                ? '未绑定账号'
+                ? t('settings.connectors.wereadStatusUnbound')
                 : syncStatus?.pauseReason
-                  ? `${session?.userName || '已绑定'}（已暂停）`
-                  : `${session?.userName || '已绑定'}${session?.vid ? ` · VID ${session.vid}` : ''}`}
+                  ? t('settings.connectors.wereadStatusPaused', { name: boundName })
+                  : `${boundName}${session?.vid ? ` · VID ${session.vid}` : ''}`}
           </span>
         </div>
       </div>
 
       {!isStandalone ? (
         <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>
-          当前处于外部 Obsidian 库只读挂载模式；请先切回 DSH 独立空间后再管理微信读书账号与同步。
+          {t('settings.connectors.wereadExternalDisabled')}
         </div>
       ) : (
         <>
@@ -4724,15 +4975,19 @@ function WeReadConnectorSettingsCard({
               {loggedIn ? (
                 <>
                   <span>
-                    会话更新时间：{session?.updatedAt ? new Date(session.updatedAt).toLocaleString('zh-CN') : '刚刚'}
-                    {syncStatus?.lastSyncedAt ? ` · 最近入库 ${new Date(syncStatus.lastSyncedAt).toLocaleString('zh-CN')}` : ''}
+                    {t('settings.connectors.wereadSessionUpdated', {
+                      time: session?.updatedAt ? formatTs(session.updatedAt) : t('settings.connectors.wereadJustNow'),
+                    })}
+                    {syncStatus?.lastSyncedAt
+                      ? t('settings.connectors.wereadLastSynced', { time: formatTs(syncStatus.lastSyncedAt) })
+                      : ''}
                   </span>
                   <span style={{ color: 'var(--rs-ink-3)' }}>
-                    近 10 分钟手动同步 {syncStatus?.recentManualCount10m ?? 0} 次。批量同步按书目间隔请求。
+                    {t('settings.connectors.wereadRecentManualSync', { count: syncStatus?.recentManualCount10m ?? 0 })}
                   </span>
                 </>
               ) : (
-                <span>尚未保存微信读书登录会话，可直接在下方扫码绑定或粘贴浏览器 Cookie 登录</span>
+                <span>{t('settings.connectors.wereadNoSessionHint')}</span>
               )}
             </div>
 
@@ -4742,15 +4997,21 @@ function WeReadConnectorSettingsCard({
                   type="button"
                   className="rs-btn rs-btn-secondary"
                   disabled={checkingConn || Boolean(retryTime)}
-                  aria-label="检测并续期微信读书连接"
-                  title="主动校验微信读书连接并刷新会话 Cookie"
+                  aria-label={t('settings.connectors.wereadVerifyAria')}
+                  title={t('settings.connectors.wereadVerifyTitle')}
                   onClick={() => void handleVerifySession()}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="check"
-                    label={checkingConn ? '检测中…' : syncStatus?.pauseReason ? '立即尝试恢复同步' : '检测并续期连接'}
+                    label={
+                      checkingConn
+                        ? t('settings.connectors.wereadVerifying')
+                        : syncStatus?.pauseReason
+                          ? t('settings.connectors.wereadResumeSync')
+                          : t('settings.connectors.wereadVerifyLabel')
+                    }
                     size={11.5}
                   />
                 </button>
@@ -4759,8 +5020,8 @@ function WeReadConnectorSettingsCard({
                 type="button"
                 className={loggedIn ? 'rs-btn rs-btn-pill' : 'rs-btn rs-btn-primary'}
                 disabled={loadingQr}
-                aria-label={loggedIn ? '扫码换绑账号' : '扫码绑定账号'}
-                title={loggedIn ? '使用手机微信重新扫码或更换微信读书账号' : '获取微信读书扫码登录二维码'}
+                aria-label={loggedIn ? t('settings.connectors.wereadRebindAria') : t('settings.connectors.wereadBindAria')}
+                title={loggedIn ? t('settings.connectors.wereadRebindTitle') : t('settings.connectors.wereadBindTitle')}
                 onClick={() => {
                   if (qrOpen) {
                     setQrOpen(false)
@@ -4773,15 +5034,21 @@ function WeReadConnectorSettingsCard({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="qrcode"
-                  label={qrOpen ? '收起二维码' : loggedIn ? '扫码换绑' : '扫码绑定账号'}
+                  label={
+                    qrOpen
+                      ? t('settings.connectors.wereadHideQr')
+                      : loggedIn
+                        ? t('settings.connectors.wereadRebindShort')
+                        : t('settings.connectors.wereadBindAria')
+                  }
                   size={11.5}
                 />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="Cookie 粘贴授权"
-                title="手动粘贴浏览器 weread.qq.com 登录 Cookie"
+                aria-label={t('settings.connectors.wereadCookieAria')}
+                title={t('settings.connectors.wereadCookieTitle')}
                 onClick={() => {
                   setCookieOpen((v) => !v)
                   setQrOpen(false)
@@ -4791,22 +5058,22 @@ function WeReadConnectorSettingsCard({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="link"
-                  label={cookieOpen ? '收起 Cookie' : 'Cookie 粘贴'}
+                  label={cookieOpen ? t('settings.connectors.wereadHideCookie') : t('settings.connectors.wereadCookieShort')}
                   size={11.5}
                 />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="打开微信读书书架同步面板"
-                title="跳转至藏书文献打开微信读书书架同步面板"
+                aria-label={t('settings.connectors.wereadOpenShelfAria')}
+                title={t('settings.connectors.wereadOpenShelfTitle')}
                 onClick={() => uiStore.openArchiveImportModal('weread', { tab: 'qr' })}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="arrowUpRight"
-                  label="打开书架同步面板"
+                  label={t('settings.connectors.wereadOpenShelfLabel')}
                   size={11.5}
                 />
               </button>
@@ -4814,15 +5081,15 @@ function WeReadConnectorSettingsCard({
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-outline"
-                  aria-label="退出账号并清除本地 Cookie"
-                  title="退出当前账号并彻底删除本地保存的微信读书 Cookie"
+                  aria-label={t('settings.connectors.wereadLogoutAria')}
+                  title={t('settings.connectors.wereadLogoutTitle')}
                   onClick={() => setConfirmLogout(true)}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="logOut"
-                    label="退出并清除 Cookie"
+                    label={t('settings.connectors.wereadLogoutLabel')}
                     size={11.5}
                   />
                 </button>
@@ -4832,7 +5099,7 @@ function WeReadConnectorSettingsCard({
 
           {syncStatus?.pauseReason && (
             <div role="status" style={{ fontSize: 12, color: 'var(--rs-danger)', lineHeight: 1.5 }}>
-              {syncStatus.pauseReason}{retryTime && ` 可在本地时间 ${retryTime} 后重新检测。`}
+              {syncStatus.pauseReason}{retryTime && t('settings.connectors.wereadRetryAfter', { time: retryTime })}
             </div>
           )}
 
@@ -4851,25 +5118,25 @@ function WeReadConnectorSettingsCard({
                 fontSize: 12,
               }}
             >
-              <span>确认退出并彻底删除本地微信读书 Cookie？已同步入库的书籍、摘录卡片与涂鸦图片将完整保留。</span>
+              <span>{t('settings.connectors.wereadLogoutConfirmMsg')}</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-solid"
-                  aria-label="确认退出并清除 Cookie"
-                  title="确认清除本地微信读书 Cookie"
+                  aria-label={t('settings.connectors.wereadLogoutConfirmAria')}
+                  title={t('settings.connectors.wereadLogoutConfirmTitle')}
                   onClick={() => void handleConfirmLogout()}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认退出并清除" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('settings.connectors.wereadLogoutConfirmBtn')} size={11.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label="取消退出"
-                  title="取消"
+                  aria-label={t('settings.connectors.wereadCancelLogoutAria')}
+                  title={t('common.action.cancel')}
                   onClick={() => setConfirmLogout(false)}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11.5} />
                 </button>
               </div>
             </div>
@@ -4891,36 +5158,36 @@ function WeReadConnectorSettingsCard({
               {qrState?.qrSvgDataUrl ? (
                 <img
                   src={qrState.qrSvgDataUrl}
-                  alt="微信读书登录二维码"
+                  alt={t('settings.connectors.wereadQrAlt')}
                   style={{ width: 124, height: 124, borderRadius: 8, border: '1px solid var(--rs-border)', background: '#fff' }}
                 />
               ) : (
-                <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>正在生成登录二维码…</div>
+                <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>{t('settings.connectors.wereadQrLoading')}</div>
               )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 200 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600 }}>使用手机微信扫码授权登录微信读书</div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.connectors.wereadQrHeading')}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
-                  {qrState?.message || '扫码并在手机点击确认后，将自动保存长效续期凭据。'}
+                  {qrState?.message || t('settings.connectors.wereadQrDefaultMsg')}
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="rs-btn rs-btn-secondary"
                     disabled={loadingQr}
-                    aria-label="刷新二维码"
-                    title="刷新二维码"
+                    aria-label={t('settings.connectors.wereadQrRefresh')}
+                    title={t('settings.connectors.wereadQrRefresh')}
                     onClick={() => void handleStartQr()}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="刷新二维码" size={11.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label={t('settings.connectors.wereadQrRefresh')} size={11.5} />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label="取消扫码"
-                    title="收起二维码"
+                    aria-label={t('settings.connectors.wereadQrCancelAria')}
+                    title={t('settings.connectors.wereadHideQr')}
                     onClick={() => setQrOpen(false)}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11.5} />
                   </button>
                 </div>
               </div>
@@ -4934,18 +5201,18 @@ function WeReadConnectorSettingsCard({
                 className="rs-input"
                 value={cookieDraft}
                 onChange={(e) => setCookieDraft(e.target.value)}
-                placeholder="粘贴浏览器已登录 weread.qq.com 的 Cookie（含 wr_vid=...; wr_skey=...）"
+                placeholder={t('settings.connectors.wereadCookiePlaceholder')}
                 style={{ flex: 1, minWidth: 220 }}
               />
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
                 disabled={!cookieDraft.trim() || savingCookie}
-                aria-label="验证并保存微信读书 Cookie"
-                title="验证并保存微信读书登录 Cookie"
+                aria-label={t('settings.connectors.wereadCookieSaveAria')}
+                title={t('settings.connectors.wereadCookieSaveTitle')}
                 onClick={() => void handleSaveCookie()}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="验证并保存" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('settings.connectors.wereadCookieSaveLabel')} size={12} />
               </button>
             </div>
           )}
@@ -4965,27 +5232,27 @@ function WeReadConnectorSettingsCard({
                 fontSize: 12,
               }}
             >
-              <span>当前有 {pendingCount} 条微信读书远端已删除笔记等待确认处理：</span>
+              <span>{t('settings.connectors.wereadPendingDeletesMsg', { count: pendingCount })}</span>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-outline"
                   disabled={resolvingDeletes}
-                  aria-label={`同步从本地删除 (${pendingCount})`}
-                  title="同步从本地删除（自动保护含本地加工卡片）"
+                  aria-label={t('settings.connectors.wereadSyncDeleteAria', { count: pendingCount })}
+                  title={t('settings.connectors.wereadSyncDeleteTitle')}
                   onClick={() => void handleResolveDeletes('delete')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={`同步删除 (${pendingCount})`} size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('settings.connectors.wereadSyncDeleteLabel', { count: pendingCount })} size={11.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
                   disabled={resolvingDeletes}
-                  aria-label="保留并标 #远端已删"
-                  title="保留本地卡片并打 #远端已删 标签"
+                  aria-label={t('settings.connectors.wereadKeepTagLabel')}
+                  title={t('settings.connectors.wereadKeepTagTitle')}
                   onClick={() => void handleResolveDeletes('tag')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="保留并标 #远端已删" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={t('settings.connectors.wereadKeepTagLabel')} size={11.5} />
                 </button>
               </div>
             </div>
@@ -5004,10 +5271,10 @@ function WeReadConnectorSettingsCard({
               fontSize: 12,
             }}
           >
-            <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)' }}>同步策略与远端删除默认规则（与书架导入面板实时互通）</div>
+            <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)' }}>{t('settings.connectors.wereadPolicyHeading')}</div>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span>定时自动同步：</span>
+                <span>{t('settings.connectors.wereadScheduleLabel')}</span>
                 <select
                   className="rs-input"
                   value={syncStatus?.schedule ?? 'off'}
@@ -5015,20 +5282,20 @@ function WeReadConnectorSettingsCard({
                   onChange={(e) =>
                     void handlePatchSyncOptions(
                       { schedule: e.target.value as WeReadSyncOptions['schedule'] },
-                      '已更新微信读书定时同步周期',
+                      t('settings.connectors.wereadScheduleUpdatedToast'),
                     )
                   }
                 >
-                  <option value="off">关闭</option>
-                  <option value="startup">启动时同步一次</option>
-                  <option value="6h">每 6 小时</option>
-                  <option value="12h">每 12 小时</option>
-                  <option value="daily">每天一次</option>
+                  <option value="off">{t('settings.connectors.wereadScheduleOff')}</option>
+                  <option value="startup">{t('settings.connectors.wereadScheduleStartup')}</option>
+                  <option value="6h">{t('settings.connectors.wereadSchedule6h')}</option>
+                  <option value="12h">{t('settings.connectors.wereadSchedule12h')}</option>
+                  <option value="daily">{t('settings.connectors.wereadScheduleDaily')}</option>
                 </select>
               </label>
 
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span>远端删除默认策略：</span>
+                <span>{t('settings.connectors.wereadDeletePolicyLabel')}</span>
                 <select
                   className="rs-input"
                   value={syncStatus?.remoteDeletePolicy ?? 'ask'}
@@ -5036,13 +5303,13 @@ function WeReadConnectorSettingsCard({
                   onChange={(e) =>
                     void handlePatchSyncOptions(
                       { remoteDeletePolicy: e.target.value as WeReadRemoteDeletePolicy },
-                      '已更新微信读书远端删除默认策略',
+                      t('settings.connectors.wereadDeletePolicyUpdatedToast'),
                     )
                   }
                 >
-                  <option value="ask">每次询问确认（默认）</option>
-                  <option value="tag">保留卡片并标 #远端已删</option>
-                  <option value="delete">自动同步删除（保护含本地加工卡片）</option>
+                  <option value="ask">{t('settings.connectors.wereadDeletePolicyAsk')}</option>
+                  <option value="tag">{t('settings.connectors.wereadDeletePolicyTag')}</option>
+                  <option value="delete">{t('settings.connectors.wereadDeletePolicyDelete')}</option>
                 </select>
               </label>
             </div>
@@ -5053,11 +5320,11 @@ function WeReadConnectorSettingsCard({
                 checked={Boolean(syncStatus?.includeShelf)}
                 disabled={!syncStatus}
                 onChange={(e) =>
-                  void handlePatchSyncOptions({ includeShelf: e.target.checked }, '已更新微信读书书架包含范围')
+                  void handlePatchSyncOptions({ includeShelf: e.target.checked }, t('settings.connectors.wereadIncludeShelfToast'))
                 }
                 style={{ accentColor: 'var(--rs-accent)' }}
               />
-              <span>包含微信读书书架中暂无划线的在读/待读书籍</span>
+              <span>{t('settings.connectors.wereadIncludeShelfLabel')}</span>
             </label>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -5066,11 +5333,11 @@ function WeReadConnectorSettingsCard({
                 checked={Boolean(syncStatus?.includeDailyReading)}
                 disabled={!syncStatus}
                 onChange={(e) =>
-                  void handlePatchSyncOptions({ includeDailyReading: e.target.checked }, '已更新按日阅读时长计入设置')
+                  void handlePatchSyncOptions({ includeDailyReading: e.target.checked }, t('settings.connectors.wereadIncludeDailyToast'))
                 }
                 style={{ accentColor: 'var(--rs-accent)' }}
               />
-              <span>将微信读书按日阅读时长计入概览热力图与每日阅读目标</span>
+              <span>{t('settings.connectors.wereadIncludeDailyLabel')}</span>
             </label>
           </div>
         </>

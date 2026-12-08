@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import type { ArchiveItem, MindMapDoc, MindMapNode } from '../../core/types.ts'
+import { getResolvedLocale, translate, useI18n } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, SpaceIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
@@ -28,20 +29,21 @@ function collectMindText(doc: MindMapDoc): string {
 }
 
 function serializeMindMapMarkdownOutline(doc: MindMapDoc, archiveTitle?: string): string {
+  const loc = getResolvedLocale()
   const lines: string[] = [
     `# ${doc.title}`,
-    ...(archiveTitle ? [`> 关联文献：《${archiveTitle}》`] : []),
+    ...(archiveTitle ? [translate(loc, 'mind.gallery.linkedArchiveQuote', { title: archiveTitle })] : []),
     '',
   ]
   const walk = (n: MindMapNode, depth: number) => {
-    const clean = (n.text || '未命名节点').replace(/\s+/g, ' ').trim()
+    const clean = (n.text || translate(loc, 'mind.gallery.untitledNode')).replace(/\s+/g, ' ').trim()
     if (depth === 0) {
-      lines.push(`## 中心主题：${clean}`, '')
+      lines.push(translate(loc, 'mind.gallery.centerTopicHeading', { title: clean }), '')
     } else {
       const indent = '  '.repeat(Math.max(0, depth - 1))
       lines.push(`${indent}- ${clean}`)
       if (n.note?.trim()) {
-        lines.push(`${indent}  - 备注：${n.note.trim().replace(/\n+/g, ' ')}`)
+        lines.push(`${indent}  ${translate(loc, 'mind.gallery.notePrefix', { note: n.note.trim().replace(/\n+/g, ' ') })}`)
       }
     }
     for (const c of n.children ?? []) walk(c, depth + 1)
@@ -51,10 +53,11 @@ function serializeMindMapMarkdownOutline(doc: MindMapDoc, archiveTitle?: string)
 }
 
 function serializeMindMapMermaidSource(doc: MindMapDoc): string {
+  const fallback = translate(getResolvedLocale(), 'mind.gallery.fallbackNode')
   const lines = ['mindmap']
   const walk = (n: MindMapNode, depth: number) => {
     const pad = '  '.repeat(depth)
-    const safe = (n.text || '节点').replace(/[()[\]{}"`]/g, ' ').replace(/\s+/g, ' ').trim() || '节点'
+    const safe = (n.text || fallback).replace(/[()[\]{}"`]/g, ' ').replace(/\s+/g, ' ').trim() || fallback
     lines.push(depth === 1 ? `${pad}root((${safe}))` : `${pad}${safe}`)
     for (const c of n.children ?? []) walk(c, depth + 1)
   }
@@ -66,6 +69,7 @@ function serializeMindMapMermaidSource(doc: MindMapDoc): string {
  * Miniature SVG Structural Skeleton Preview for a MindMapDoc (#32)
  */
 export function MindMapMiniPreviewSvg({ doc }: { doc: MindMapDoc }) {
+  const { t } = useI18n()
   const children = doc.root?.children ?? []
   const arrange = doc.arrangeMode ?? 'both'
   const leftBranches: Array<{ node: MindMapNode; color: string }> = []
@@ -198,7 +202,7 @@ export function MindMapMiniPreviewSvg({ doc }: { doc: MindMapDoc }) {
             color: 'var(--rs-ink-3)',
           }}
         >
-          外框 {doc.groupFrames!.length}
+          {t('mind.gallery.groupFrameBadge', { count: doc.groupFrames!.length })}
         </span>
       )}
     </div>
@@ -227,6 +231,7 @@ export function MindMapGalleryGrid({
   onCreateNewRequest?: () => void
   onReload: () => Promise<void>
 }) {
+  const { t, formatDate } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [query, setQuery] = useState('')
   const [archiveFilter, setArchiveFilter] = useState<string>('all')
@@ -276,18 +281,27 @@ export function MindMapGalleryGrid({
             )
             .join('\n\n---\n\n')
         : chosen
-            .map((m) => `%% 导图：${m.title}\n\`\`\`mermaid\n${serializeMindMapMermaidSource(m)}\n\`\`\``)
+            .map(
+              (m) =>
+                `${t('mind.gallery.mermaidCommentPrefix', { title: m.title })}\n\`\`\`mermaid\n${serializeMindMapMermaidSource(m)}\n\`\`\``,
+            )
             .join('\n\n')
 
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `思维导图批量导出-${format === 'mermaid' ? 'mermaid' : '大纲'}-${new Date().toISOString().slice(0, 10)}.md`
+    a.download = `${t('mind.gallery.batchExportFilenamePrefix')}-${format === 'mermaid' ? 'mermaid' : t('mind.gallery.batchExportOutlineTag')}-${new Date().toISOString().slice(0, 10)}.md`
     a.click()
     URL.revokeObjectURL(url)
     uiStore.showToast(
-      `已导出 ${chosen.length} 张思维导图的 ${format === 'mermaid' ? 'Mermaid 源码' : 'Markdown 大纲'}`,
+      t('mind.gallery.batchExportToast', {
+        count: chosen.length,
+        format:
+          format === 'mermaid'
+            ? t('mind.gallery.batchExportMermaidFormat')
+            : t('mind.gallery.batchExportOutlineFormat'),
+      }),
     )
   }
 
@@ -299,7 +313,7 @@ export function MindMapGalleryGrid({
       setSelectedIds([])
       setConfirmBatchDelete(false)
       await onReload()
-      uiStore.showToast(`已从独立空间批量删除 ${res.removedCount} 张思维导图`)
+      uiStore.showToast(t('mind.gallery.batchDeleteToast', { count: res.removedCount }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -315,7 +329,7 @@ export function MindMapGalleryGrid({
       setConfirmSingleDeleteId(null)
       setSelectedIds((prev) => prev.filter((id) => id !== doc.id))
       await onReload()
-      uiStore.showToast(`已从独立空间删除导图：《${doc.title}》`)
+      uiStore.showToast(t('mind.gallery.singleDeleteToast', { title: doc.title }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -343,21 +357,21 @@ export function MindMapGalleryGrid({
             className="rs-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索导图标题、分支节点或备注关键词..."
+            placeholder={t('mind.gallery.searchPlaceholder')}
             style={{ flex: '1 1 200px', minWidth: 0 }}
           />
           <select
             className="rs-input"
-            aria-label="按关联文献筛选思维导图"
+            aria-label={t('mind.gallery.filterArchiveAria')}
             value={archiveFilter}
             onChange={(e) => setArchiveFilter(e.target.value)}
             style={{ maxWidth: 220 }}
           >
-            <option value="all">全部思维导图 ({maps.length})</option>
-            <option value="__unlinked__">未关联文献的自由导图</option>
+            <option value="all">{t('mind.gallery.filterAllMaps', { count: maps.length })}</option>
+            <option value="__unlinked__">{t('mind.gallery.filterUnlinked')}</option>
             {linkedArchivesInUse.map((a) => (
               <option key={a.id} value={a.id}>
-                关联：《{a.title}》
+                {t('mind.gallery.filterLinkedOption', { title: a.title })}
               </option>
             ))}
           </select>
@@ -368,18 +382,18 @@ export function MindMapGalleryGrid({
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="前往新建或提炼导图"
-              title="前往导图画布新建或从文献 AI 提炼导图"
+              aria-label={t('mind.gallery.createAria')}
+              title={t('mind.gallery.createTitle')}
               onClick={onCreateNewRequest}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="新建 / 提炼导图" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.gallery.createLabel')} size={12.5} />
             </button>
           )}
           <button
             type="button"
             className={batchMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            aria-label={batchMode ? '退出导图批量管理' : '批量管理思维导图'}
-            title="多选思维导图进行批量导出或批量删除"
+            aria-label={batchMode ? t('mind.gallery.exitBatchAria') : t('mind.gallery.enterBatchAria')}
+            title={t('mind.gallery.batchTitle')}
             onClick={() => {
               setBatchMode((v) => !v)
               setSelectedIds([])
@@ -390,7 +404,7 @@ export function MindMapGalleryGrid({
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="checkSquare"
-              label={batchMode ? '退出批量' : '批量管理'}
+              label={batchMode ? t('mind.gallery.exitBatchLabel') : t('mind.gallery.batchManageLabel')}
               size={12.5}
             />
           </button>
@@ -413,40 +427,40 @@ export function MindMapGalleryGrid({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 650, fontSize: 12.5, color: 'var(--rs-accent)' }}>
-              已选 {selectedIds.length} / {filteredMaps.length} 张导图
+              {t('mind.gallery.selectedCount', { selected: selectedIds.length, total: filteredMaps.length })}
             </span>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="全选当前导图"
-              title="全选当前筛选出的全部导图"
+              aria-label={t('mind.gallery.selectAllAria')}
+              title={t('mind.gallery.selectAllTitle')}
               onClick={() => setSelectedIds(filteredMaps.map((m) => m.id))}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="全选" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label={t('mind.gallery.selectAllLabel')} size={11.5} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="反选当前导图"
-              title="反选当前列表"
+              aria-label={t('mind.gallery.invertSelectAria')}
+              title={t('mind.gallery.invertSelectTitle')}
               onClick={() =>
                 setSelectedIds((prev) => filteredMaps.filter((m) => !prev.includes(m.id)).map((m) => m.id))
               }
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="swap" label="反选" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="swap" label={t('mind.gallery.invertSelectLabel')} size={11.5} />
             </button>
             {selectedIds.length > 0 && (
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="清空选择"
-                title="清空已选导图"
+                aria-label={t('mind.gallery.clearSelectAria')}
+                title={t('mind.gallery.clearSelectTitle')}
                 onClick={() => {
                   setSelectedIds([])
                   setConfirmBatchDelete(false)
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="清空选择" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('mind.gallery.clearSelectLabel')} size={11.5} />
               </button>
             )}
           </div>
@@ -456,21 +470,21 @@ export function MindMapGalleryGrid({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={selectedIds.length === 0}
-              aria-label="批量导出 Markdown 大纲"
-              title="将所选导图批量导出为 Markdown 层级大纲"
+              aria-label={t('mind.gallery.exportMdAria')}
+              title={t('mind.gallery.exportMdTitle')}
               onClick={() => handleBatchExport('markdown')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出大纲 (.md)" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label={t('mind.gallery.exportMdLabel')} size={11.5} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={selectedIds.length === 0}
-              aria-label="批量导出 Mermaid 源码"
-              title="将所选导图批量导出为 Mermaid mindmap 源码"
+              aria-label={t('mind.gallery.exportMermaidAria')}
+              title={t('mind.gallery.exportMermaidTitle')}
               onClick={() => handleBatchExport('mermaid')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label="导出 Mermaid" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label={t('mind.gallery.exportMermaidLabel')} size={11.5} />
             </button>
 
             {canDeleteInDsh ? (
@@ -480,26 +494,26 @@ export function MindMapGalleryGrid({
                     type="button"
                     className="rs-btn rs-btn-danger-solid"
                     disabled={selectedIds.length === 0 || busy}
-                    aria-label={`确认批量删除 ${selectedIds.length} 张导图`}
-                    title="确认仅从 DSH 独立空间删除所选导图（关联文献与摘录卡片保留）"
+                    aria-label={t('mind.gallery.confirmBatchDeleteAria', { count: selectedIds.length })}
+                    title={t('mind.gallery.confirmBatchDeleteTitle')}
                     onClick={() => void handleBatchDelete()}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="trash"
-                      label={busy ? '删除中…' : `确认删除 (${selectedIds.length})`}
+                      label={busy ? t('mind.gallery.deletingLabel') : t('mind.gallery.confirmDeleteCount', { count: selectedIds.length })}
                       size={11.5}
                     />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="取消批量删除"
-                    title="取消"
+                    aria-label={t('mind.gallery.cancelBatchDeleteAria')}
+                    title={t('common.action.cancel')}
                     onClick={() => setConfirmBatchDelete(false)}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11.5} />
                   </button>
                 </>
               ) : (
@@ -507,15 +521,15 @@ export function MindMapGalleryGrid({
                   type="button"
                   className="rs-btn rs-btn-danger-outline"
                   disabled={selectedIds.length === 0 || busy}
-                  aria-label="批量删除所选导图"
-                  title="仅从 DSH 独立空间删除所选导图"
+                  aria-label={t('mind.gallery.batchDeleteAria')}
+                  title={t('mind.gallery.batchDeleteTitle')}
                   onClick={() => setConfirmBatchDelete(true)}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="批量删除" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.gallery.batchDeleteLabel')} size={11.5} />
                 </button>
               )
             ) : (
-              <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>外部 Obsidian 库挂载中（只读保护）</span>
+              <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>{t('mind.gallery.externalVaultReadonly')}</span>
             )}
           </div>
         </div>
@@ -524,8 +538,8 @@ export function MindMapGalleryGrid({
       {filteredMaps.length === 0 ? (
         <div className="rs-card" style={{ color: 'var(--rs-ink-3)', fontSize: 12.5, padding: '20px 18px' }}>
           {maps.length === 0
-            ? '当前暂无思维导图。可在思维导图空间新建空白导图，或选择任一藏书文献一键 AI 提炼结构导图。'
-            : '未找到符合筛选条件的思维导图。'}
+            ? t('mind.gallery.emptyNoMaps')
+            : t('mind.gallery.emptyNoMatches')}
         </div>
       ) : (
         <div
@@ -606,15 +620,15 @@ export function MindMapGalleryGrid({
                           flexShrink: 0,
                         }}
                       >
-                        当前画布
+                        {t('mind.gallery.activeCanvasBadge')}
                       </span>
                     )}
                   </div>
 
                   <div className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    <span>{mainBranches} 主支 · {totalNodes} 节点</span>
+                    <span>{t('mind.gallery.branchNodeStats', { branches: mainBranches, nodes: totalNodes })}</span>
                     <span>·</span>
-                    <span>{new Date(m.updatedAt).toLocaleDateString('zh-CN')}</span>
+                    <span>{formatDate(m.updatedAt)}</span>
                   </div>
 
                   {linkedArc && (
@@ -622,14 +636,14 @@ export function MindMapGalleryGrid({
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label={`打开关联文献 ${linkedArc.title}`}
-                        title={`定位阅读关联文献：《${linkedArc.title}》`}
+                        aria-label={t('mind.gallery.openLinkedArchiveAria', { title: linkedArc.title })}
+                        title={t('mind.gallery.openLinkedArchiveTitle', { title: linkedArc.title })}
                         onClick={() => uiStore.navigateToReader(linkedArc.id)}
                         style={{ maxWidth: '100%', padding: '2px 8px', fontSize: 11 }}
                       >
                         <SpaceIcon uiStore={uiStore} name="reader" size={11} />
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          《{linkedArc.title}》
+                          {t('mind.gallery.linkedArchiveTitleText', { title: linkedArc.title })}
                         </span>
                       </button>
                     </div>
@@ -644,11 +658,11 @@ export function MindMapGalleryGrid({
                   <button
                     type="button"
                     className="rs-btn rs-btn-primary"
-                    aria-label={`打开导图 ${m.title}`}
-                    title={`在思维导图画布中打开《${m.title}》`}
+                    aria-label={t('mind.gallery.openMapAria', { title: m.title })}
+                    title={t('mind.gallery.openMapTitle', { title: m.title })}
                     onClick={() => onSelectMindMap(m)}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="打开导图" size={12} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label={t('mind.gallery.openMapLabel')} size={12} />
                   </button>
 
                   {canDeleteInDsh &&
@@ -658,35 +672,35 @@ export function MindMapGalleryGrid({
                           type="button"
                           className="rs-btn rs-btn-danger-solid"
                           disabled={busy}
-                          aria-label="确认删除导图"
-                          title="确认从独立空间删除此导图"
+                          aria-label={t('mind.gallery.confirmSingleDeleteAria')}
+                          title={t('mind.gallery.confirmSingleDeleteTitle')}
                           onClick={() => void handleSingleDelete(m)}
                           style={{ padding: '3px 8px', fontSize: 11 }}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.confirm')} size={11} />
                         </button>
                         <button
                           type="button"
                           className="rs-btn rs-btn-pill"
                           disabled={busy}
-                          aria-label="取消删除导图"
-                          title="取消"
+                          aria-label={t('mind.gallery.cancelSingleDeleteAria')}
+                          title={t('common.action.cancel')}
                           onClick={() => setConfirmSingleDeleteId(null)}
                           style={{ padding: '3px 7px', fontSize: 11 }}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11} />
                         </button>
                       </span>
                     ) : (
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        aria-label={`删除导图 ${m.title}`}
-                        title="仅从独立空间移除此思维导图"
+                        aria-label={t('mind.gallery.deleteMapAria', { title: m.title })}
+                        title={t('mind.gallery.deleteMapTitle')}
                         onClick={() => setConfirmSingleDeleteId(m.id)}
                         style={{ color: 'var(--rs-ink-3)' }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11.5} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.delete')} size={11.5} />
                       </button>
                     ))}
                 </div>

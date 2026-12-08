@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
 import type {
   AnnotationStyle,
   ArchiveItem,
@@ -9,14 +10,16 @@ import type {
   OptimizedHighlight,
   ReaderTypographyPrefs,
 } from '../../core/types.ts'
+import { useI18n } from '../../i18n/index.ts'
 import { resolveRawFileUrl, rsApi } from '../api.ts'
 import { RsBtnLabel } from '../icons.tsx'
-import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
+import { resolveColorToken } from '../spaces/shared-styles.ts'
 import { HighlightImageLightbox, type HighlightImagePreviewData } from '../spaces/HighlightImageLightbox.tsx'
 import { DEFAULT_READER_TYPOGRAPHY_PREFS, type ReadingSpaceUiStore } from '../state.ts'
 import {
   applyHighlightsAndLookupsToContainer,
   buildDomSelectionAnchor,
+  measureAnchorRectInContainer,
   scrollAndFlashQuoteInContainer,
 } from './dom-anchor.ts'
 import {
@@ -90,6 +93,7 @@ export function MarkdownReaderEngine({
   onSelectExistingHighlight,
   onAutoCaptureSelection,
 }: MarkdownReaderEngineProps) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const onSelectExistingRef = useRef(onSelectExistingHighlight)
   onSelectExistingRef.current = onSelectExistingHighlight
@@ -97,6 +101,7 @@ export function MarkdownReaderEngine({
   const proseRef = useRef<HTMLDivElement | null>(null)
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [columnPage, setColumnPage] = useState(0)
+  const [columnStride, setColumnStride] = useState(0)
   const [readerImagePreview, setReaderImagePreview] = useState<HighlightImagePreviewData | null>(null)
 
   const effectivePrefs: ReaderTypographyPrefs = typography ?? {
@@ -116,7 +121,12 @@ export function MarkdownReaderEngine({
     endPosition?: number
     meta?: HighlightAnchorMeta
     existingHighlight?: OptimizedHighlight | null
+    existingLookupMark?: LookupMarkRecord | null
   } | null>(null)
+  const toolbarStateRef = useRef(toolbarState)
+  toolbarStateRef.current = toolbarState
+  const programmaticRelocateUntilRef = useRef(0)
+  const pendingColumnRelocateRef = useRef(false)
 
   const [hoveredLookup, setHoveredLookup] = useState<{
     mark: LookupMarkRecord
@@ -174,21 +184,60 @@ export function MarkdownReaderEngine({
     if (!container) return
     applyHighlightsAndLookupsToContainer(container, highlights, lookupMarks, {
       activeSpokenSentence,
-      onClickHighlight: (hl, rect) => {
+      onClickHighlight: (hl, rect, overlapLookup) => {
         setToolbarState({
           mode: 'edit',
           rect,
           selectedText: hl.content,
           existingHighlight: hl,
+          existingLookupMark: overlapLookup ?? null,
         })
         onSelectExistingRef.current?.(hl, false)
+      },
+      onClickLookup: (mark, rect, overlapHl) => {
+        setToolbarState({
+          mode: 'edit',
+          rect,
+          selectedText: overlapHl?.content || mark.term,
+          sentence: mark.sentence,
+          paragraphContext: mark.sentence,
+          existingHighlight: overlapHl ?? null,
+          existingLookupMark: mark,
+        })
+        if (overlapHl) {
+          onSelectExistingRef.current?.(overlapHl, false)
+        }
+        uiStore.openQuickQuery({
+          selectedText: mark.term,
+          context: mark.sentence,
+          bookTitle: title,
+          archiveId: archive?.id,
+          filePath: notePath,
+          existingLookupMarkId: mark.id,
+        })
       },
       onHoverLookup: (mark, rect) => {
         if (mark && rect) setHoveredLookup({ mark, rect })
         else setHoveredLookup(null)
       },
     })
-  }, [html, highlights, lookupMarks, activeSpokenSentence])
+  }, [html, highlights, lookupMarks, activeSpokenSentence, archive?.id, notePath, title, uiStore, locale])
+
+  // Sync toolbar references if underlying highlight or lookup mark was updated/deleted externally
+  useEffect(() => {
+    setToolbarState((prev) => {
+      if (!prev || prev.mode !== 'edit') return prev
+      const nextHl = prev.existingHighlight
+        ? highlights.find((h) => h.id === prev.existingHighlight!.id) ?? null
+        : null
+      const nextLm = prev.existingLookupMark
+        ? lookupMarks.find((m) => m.id === prev.existingLookupMark!.id) ?? null
+        : null
+      if (!nextHl && !nextLm) return null
+      if (nextHl === prev.existingHighlight && nextLm === prev.existingLookupMark) return prev
+      return { ...prev, existingHighlight: nextHl, existingLookupMark: nextLm }
+    })
+  }, [highlights, lookupMarks])
 
   // Focus & flash quote when jumping from MindMap or Card
   useEffect(() => {
@@ -215,19 +264,164 @@ export function MarkdownReaderEngine({
     return runBilingualParagraphTranslation(container, `md:${notePath}`, (st) => {
       bilingualStatusRef.current?.(st)
     })
-  }, [bilingualActive, html, notePath])
+  }, [bilingualActive, html, notePath, columnPage])
 
-  const stepColumnPage = useCallback((dir: -1 | 1) => {
+  const columnPageRef = useRef(0)
+  columnPageRef.current = columnPage
+  const isColumnsRef = useRef(isColumns)
+  isColumnsRef.current = isColumns
+
+  const computeColumnMetrics = useCallback(() => {
+    const vp = scrollWrapRef.current
+    const body = proseRef.current
+    if (!vp) return { stride: 0, maxPages: 0 }
+    const rawW = Math.max(2, Math.floor(vp.clientWidth))
+    const stride = Math.max(2, rawW - (rawW % 2))
+    const scrollW = body ? body.scrollWidth : vp.scrollWidth
+    const maxPages = Math.max(0, Math.ceil((scrollW - 2) / stride) - 1)
+    return { stride, maxPages }
+  }, [])
+
+  const relocateToolbarAnchor = useCallback(
+    (allowAutoFollow: boolean) => {
+      const tb = toolbarStateRef.current
+      const vp = scrollWrapRef.current
+      const body = proseRef.current
+      if (!tb || !vp || !body) return
+
+      const measured = measureAnchorRectInContainer(body, {
+        highlightId: tb.existingHighlight?.id,
+        lookupId: tb.existingLookupMark?.id,
+      })
+      if (!measured) return
+
+      const { rect, firstEl } = measured
+      const vpRect = vp.getBoundingClientRect()
+
+      if (isColumnsRef.current) {
+        const { stride, maxPages } = computeColumnMetrics()
+        const outOfPage = rect.right <= vpRect.left + 8 || rect.left >= vpRect.right - 8
+        if (outOfPage && stride > 0) {
+          if (allowAutoFollow) {
+            const absX = rect.left - vpRect.left + columnPageRef.current * stride
+            const targetPage = Math.max(0, Math.min(maxPages, Math.floor(Math.max(0, absX) / stride)))
+            if (targetPage !== columnPageRef.current) {
+              programmaticRelocateUntilRef.current = Date.now() + 520
+              pendingColumnRelocateRef.current = true
+              setColumnStride((prev) => (prev === stride ? prev : stride))
+              setColumnPage(targetPage)
+              return
+            }
+          } else {
+            setToolbarState(null)
+            return
+          }
+        }
+      } else {
+        const outOfView = rect.bottom <= vpRect.top + 8 || rect.top >= vpRect.bottom - 8
+        if (outOfView) {
+          if (allowAutoFollow && firstEl) {
+            programmaticRelocateUntilRef.current = Date.now() + 450
+            firstEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+            requestAnimationFrame(() => {
+              const after = measureAnchorRectInContainer(body, {
+                highlightId: tb.existingHighlight?.id,
+                lookupId: tb.existingLookupMark?.id,
+              })
+              if (after) {
+                setToolbarState((prev) => (prev ? { ...prev, rect: after.rect } : null))
+              }
+            })
+            return
+          }
+          setToolbarState(null)
+          return
+        }
+      }
+
+      setToolbarState((prev) => {
+        if (!prev) return null
+        if (
+          Math.abs(prev.rect.left - rect.left) < 0.5 &&
+          Math.abs(prev.rect.top - rect.top) < 0.5 &&
+          Math.abs(prev.rect.width - rect.width) < 0.5 &&
+          Math.abs(prev.rect.height - rect.height) < 0.5
+        ) {
+          return prev
+        }
+        return { ...prev, rect }
+      })
+    },
+    [computeColumnMetrics],
+  )
+
+  useEffect(() => {
     const vp = scrollWrapRef.current
     if (!vp) return
-    const pageW = vp.clientWidth
-    const maxPages = Math.max(0, Math.ceil(vp.scrollWidth / Math.max(1, pageW)) - 1)
-    setColumnPage((prev) => {
-      const clamped = Math.max(0, Math.min(maxPages, prev + dir))
-      vp.scrollTo({ left: clamped * pageW, behavior: 'smooth' })
-      return clamped
-    })
-  }, [])
+    let rafId = 0
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    const syncLayout = () => {
+      if (isColumnsRef.current) {
+        const { stride, maxPages } = computeColumnMetrics()
+        if (stride > 0) setColumnStride((prev) => (prev === stride ? prev : stride))
+        const clamped = Math.max(0, Math.min(maxPages, columnPageRef.current))
+        if (clamped !== columnPageRef.current) setColumnPage(clamped)
+      }
+      if (toolbarStateRef.current) {
+        cancelAnimationFrame(rafId)
+        rafId = requestAnimationFrame(() => relocateToolbarAnchor(true))
+        if (settleTimer) clearTimeout(settleTimer)
+        settleTimer = setTimeout(() => relocateToolbarAnchor(true), 240)
+      }
+    }
+    syncLayout()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncLayout)
+    ro.observe(vp)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(rafId)
+      if (settleTimer) clearTimeout(settleTimer)
+    }
+  }, [isColumns, html, computeColumnMetrics, relocateToolbarAnchor])
+
+  useEffect(() => {
+    if (!toolbarStateRef.current) return
+    const rafId = requestAnimationFrame(() => relocateToolbarAnchor(true))
+    const timer = setTimeout(() => relocateToolbarAnchor(true), 220)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+    }
+  }, [
+    surfaceStyle.fontSize,
+    surfaceStyle.lineHeight,
+    surfaceStyle.maxWidth,
+    surfaceStyle.fontFamily,
+    isColumns,
+    bilingualActive,
+    showToc,
+    relocateToolbarAnchor,
+  ])
+
+  useEffect(() => {
+    if (!pendingColumnRelocateRef.current) return
+    pendingColumnRelocateRef.current = false
+    const rafId = requestAnimationFrame(() => relocateToolbarAnchor(false))
+    const timer = setTimeout(() => relocateToolbarAnchor(false), 260)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+    }
+  }, [columnPage, columnStride, relocateToolbarAnchor])
+
+  const stepColumnPage = useCallback((dir: -1 | 1) => {
+    const { stride, maxPages } = computeColumnMetrics()
+    if (stride <= 0) return
+    setToolbarState(null)
+    setColumnStride((prev) => (prev === stride ? prev : stride))
+    setColumnPage((prev) => Math.max(0, Math.min(maxPages, prev + dir)))
+  }, [computeColumnMetrics])
 
   useEffect(() => {
     setColumnPage(0)
@@ -324,7 +518,10 @@ export function MarkdownReaderEngine({
   }, [archive?.id, notePath, onAutoCaptureSelection, title, ui.readerAutoMindEnabled, uiStore])
 
   const handleScroll = () => {
-    if (toolbarState?.mode === 'edit') setToolbarState(null)
+    if (toolbarStateRef.current) {
+      const isProgrammatic = Date.now() < programmaticRelocateUntilRef.current
+      relocateToolbarAnchor(isProgrammatic)
+    }
     if (!archive || !scrollWrapRef.current) return
     const el = scrollWrapRef.current
     const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight)
@@ -357,7 +554,7 @@ export function MarkdownReaderEngine({
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-3)', padding: '0 6px 6px' }}>
-            章节目录 ({toc.length})
+            {t('reader.markdown.tocHeading', { count: toc.length })}
           </div>
           {toc.map((item) => (
             <button
@@ -419,13 +616,13 @@ export function MarkdownReaderEngine({
               color: surfaceStyle.paperSubFg,
             }}
           >
-            <span>双栏翻页视图（支持键盘 ← / → 方向键翻页）</span>
+            <span>{t('reader.markdown.columnsHint')}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="上一页"
-                title="上一页"
+                aria-label={t('reader.engine.prevPage')}
+                title={t('reader.engine.prevPage')}
                 onClick={() => stepColumnPage(-1)}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
@@ -433,16 +630,16 @@ export function MarkdownReaderEngine({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="chevronLeft"
-                  label="上一页"
+                  label={t('reader.engine.prevPage')}
                   size={11}
                 />
               </button>
-              <span className="rs-num">第 {columnPage + 1} 屏</span>
+              <span className="rs-num">{t('reader.markdown.columnScreenNumber', { n: columnPage + 1 })}</span>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="下一页"
-                title="下一页"
+                aria-label={t('reader.engine.nextPage')}
+                title={t('reader.engine.nextPage')}
                 onClick={() => stepColumnPage(1)}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
@@ -450,7 +647,7 @@ export function MarkdownReaderEngine({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="chevronRight"
-                  label="下一页"
+                  label={t('reader.engine.nextPage')}
                   size={11}
                   iconPosition="right"
                 />
@@ -469,9 +666,10 @@ export function MarkdownReaderEngine({
               ? {
                   flex: 1,
                   minWidth: 0,
-                  padding: '24px 32px',
-                  overflowX: 'hidden',
-                  overflowY: 'hidden',
+                  padding: 0,
+                  boxSizing: 'border-box',
+                  overflow: 'hidden',
+                  position: 'relative',
                   height: '100%',
                 }
               : {
@@ -507,7 +705,9 @@ export function MarkdownReaderEngine({
                   e.stopPropagation()
                   setReaderImagePreview({
                     src: img.src,
-                    title: img.alt ? `《${title}》· ${img.alt}` : `《${title}》插图预览`,
+                    title: img.alt
+                      ? t('reader.markdown.imagePreviewWithAlt', { title, alt: img.alt })
+                      : t('reader.markdown.imagePreviewFallback', { title }),
                   })
                 }
               }
@@ -516,9 +716,15 @@ export function MarkdownReaderEngine({
               isColumns
                 ? {
                     columnCount: 2,
-                    columnGap: 44,
+                    columnGap: 48,
+                    columnFill: 'auto',
                     columnRule: '1px solid var(--rs-border)',
+                    width: columnStride > 0 ? columnStride : '100%',
                     height: '100%',
+                    padding: '24px 24px',
+                    boxSizing: 'border-box',
+                    transform: columnStride > 0 ? `translateX(-${columnPage * columnStride}px)` : undefined,
+                    transition: 'transform 0.22s ease-out',
                     fontSize: surfaceStyle.fontSize,
                     lineHeight: surfaceStyle.lineHeight,
                     fontFamily: surfaceStyle.fontFamily,
@@ -571,11 +777,19 @@ export function MarkdownReaderEngine({
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        existingLookupMark={toolbarState?.existingLookupMark}
         onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
-          const token = resolveColorToken(color)
+          const token = resolveColorToken(color, ui.colorLabels)
+          const colorLabel = resolveHighlightColorLabel(color, token.label, locale)
+          const styleText =
+            style === 'underline'
+              ? t('reader.style.underline')
+              : style === 'wavy'
+                ? t('reader.style.wavy')
+                : t('reader.style.highlight')
           await rsApi.upsertHighlight({
             archiveId: archive?.id,
             filePath: notePath,
@@ -586,11 +800,11 @@ export function MarkdownReaderEngine({
             position: toolbarState.position,
             endPosition: toolbarState.endPosition,
             meta: toolbarState.meta,
-            tags: [token.label],
+            tags: [colorLabel],
           })
           window.getSelection()?.removeAllRanges()
           setToolbarState(null)
-          uiStore.showToast(`已创建${resolveStyleLabel(style)}（${token.label}）`)
+          uiStore.showToast(t('reader.markdown.createdHighlightToast', { style: styleText, color: colorLabel }))
           await onReloadDoc()
           await onReloadOverview()
         }}
@@ -621,9 +835,28 @@ export function MarkdownReaderEngine({
         onDeleteHighlight={async (hl) => {
           await rsApi.deleteHighlight(hl.id)
           setToolbarState(null)
-          uiStore.showToast('已移除高亮标记')
+          uiStore.showToast(t('reader.engine.deletedHighlightToast'))
           await onReloadDoc()
           await onReloadOverview()
+        }}
+        onDeleteLookupMark={async (mark) => {
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedLookupBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
+        }}
+        onDeleteBoth={async (hl, mark) => {
+          await rsApi.deleteHighlight(hl.id)
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedBothBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
         }}
         onQuickQuery={(preset) => {
           if (!toolbarState) return
@@ -670,27 +903,27 @@ export function MarkdownReaderEngine({
           uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
-              ? `该摘录已在导图《${attached.mindMap.title}》中，已为你闪烁定位`
-              : `已加入导图《${attached.mindMap.title}》`,
+              ? t('reader.engine.mindAlreadyAttachedWithTitleToast', { title: attached.mindMap.title })
+              : t('reader.engine.mindAddedToast', { title: attached.mindMap.title }),
           )
         }}
         onClipSelection={async (text) => {
           const { archive: clipped } = await rsApi.createArchive({
-            title: `书摘剪藏 · 《${title.slice(0, 18)}》`,
+            title: t('reader.engine.clippedArchiveTitle', { title: title.slice(0, 18) }),
             author: archive?.author || title,
             itemType: 'article',
-            content: `> 摘自《${title}》\n\n${text}`,
-            tags: ['文献剪藏'],
+            content: t('reader.engine.clippedFromQuote', { title, text }),
+            tags: [t('reader.engine.clipTag')],
           })
           setToolbarState(null)
           window.getSelection()?.removeAllRanges()
           await onReloadOverview()
-          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
+          uiStore.showToast(t('reader.engine.clippedToast', { title: clipped.title }))
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({
-            title: `摘自《${title}》`,
-            content: `“${text}”`,
+            title: t('reader.engine.synapseFromTitle', { title }),
+            content: t('reader.engine.synapseQuoteBody', { text }),
             sourceTitle: title,
             selected: true,
           })
@@ -698,12 +931,12 @@ export function MarkdownReaderEngine({
           window.getSelection()?.removeAllRanges()
           await onReloadOverview()
           uiStore.revealSynapseSmart()
-          uiStore.showToast('已加入速记')
+          uiStore.showToast(t('reader.engine.addedToSynapseToast'))
         }}
         onSpeakText={(text) => {
           uiStore.playTrackNow({
             id: `sel:${Date.now()}`,
-            title: `选段 · ${text.slice(0, 16)}`,
+            title: t('reader.engine.speakExcerptTitle', { snippet: text.slice(0, 16) }),
             sourceTitle: title,
             archiveId: archive?.id,
             text,

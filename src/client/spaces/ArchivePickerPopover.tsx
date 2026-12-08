@@ -6,16 +6,29 @@ import type {
   ReadingStatus,
   ReadingStatusStylesConfig,
 } from '../../core/types.ts'
+import { getResolvedLocale, toIntlLocale, translate, useI18n, type ResolvedLocaleId } from '../../i18n/index.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiState } from '../state.ts'
 import { useResolvedColorScheme } from '../theme.tsx'
 import { resolveReadingStatusVisual } from './shared-styles.ts'
 
+// i18n-ignore: Canonical persisted clip source tag identifiers
 export const CLIP_SOURCE_TAGS = ['网页精读', '微信公众号', '小红书', 'DSH对话'] as const
 export type ClipSourceTag = (typeof CLIP_SOURCE_TAGS)[number]
 export type ArchiveSourceBucket = 'weread' | 'local' | 'clip'
 
+const [TAG_WEB_CLIP, TAG_WECHAT_OA, TAG_XHS, TAG_DSH_CHAT] = CLIP_SOURCE_TAGS
+
+export function formatClipTagLabel(tag: string, locale: ResolvedLocaleId = getResolvedLocale()): string {
+  if (tag === TAG_DSH_CHAT) return translate(locale, 'archive.source.dshChat')
+  if (tag === TAG_WECHAT_OA) return translate(locale, 'archive.source.wechatOfficial')
+  if (tag === TAG_XHS) return translate(locale, 'archive.source.xiaohongshu')
+  if (tag === TAG_WEB_CLIP) return translate(locale, 'archive.source.webClip')
+  return tag
+}
+
 export function classifyArchiveSource(archive: ArchiveItem): ArchiveSourceBucket {
+  // i18n-ignore: Legacy persisted WeRead archive tag identifier
   if (archive.sourceUrl?.startsWith('weread://') || archive.tags.includes('微信读书')) return 'weread'
   if (
     archive.itemType === 'article' ||
@@ -29,21 +42,25 @@ export function classifyArchiveSource(archive: ArchiveItem): ArchiveSourceBucket
 
 export function classifyClipTag(archive: ArchiveItem): ClipSourceTag {
   if (archive.sourceUrl?.startsWith('dsh://session/') || archive.tags.some((tag) => tag.startsWith('DSH'))) {
-    return 'DSH对话'
+    return TAG_DSH_CHAT
   }
-  if (archive.tags.includes('微信公众号') || /^https?:\/\/mp\.weixin\.qq\.com\//.test(archive.sourceUrl ?? '')) {
-    return '微信公众号'
+  if (archive.tags.includes(TAG_WECHAT_OA) || /^https?:\/\/mp\.weixin\.qq\.com\//.test(archive.sourceUrl ?? '')) {
+    return TAG_WECHAT_OA
   }
-  if (archive.tags.includes('小红书') || /^https?:\/\/([^/]+\.)?(xiaohongshu\.com|xhslink\.com)\//.test(archive.sourceUrl ?? '')) {
-    return '小红书'
+  if (archive.tags.includes(TAG_XHS) || /^https?:\/\/([^/]+\.)?(xiaohongshu\.com|xhslink\.com)\//.test(archive.sourceUrl ?? '')) {
+    return TAG_XHS
   }
-  return '网页精读'
+  return TAG_WEB_CLIP
 }
 
-export function formatArchiveKindLabel(itemType: ArchiveItemType, sourceUrl?: string): string {
-  if (sourceUrl?.startsWith('weread://')) return '微信读书'
-  if (sourceUrl?.startsWith('dsh://session/')) return '对话剪藏'
-  if (itemType === 'article') return '网页精读'
+export function formatArchiveKindLabel(
+  itemType: ArchiveItemType,
+  sourceUrl?: string,
+  locale: ResolvedLocaleId = getResolvedLocale(),
+): string {
+  if (sourceUrl?.startsWith('weread://')) return translate(locale, 'archive.source.weread')
+  if (sourceUrl?.startsWith('dsh://session/')) return translate(locale, 'archive.source.dshClip')
+  if (itemType === 'article') return translate(locale, 'archive.source.webClip')
   if (itemType === 'pdf') return 'PDF'
   if (itemType === 'epub') return 'EPUB'
   return 'Markdown'
@@ -54,9 +71,7 @@ function statusDotColor(status: ReadingStatus, styles?: ReadingStatusStylesConfi
 }
 
 function statusLabel(status: ReadingStatus): string {
-  if (status === 'finished') return '已读'
-  if (status === 'reading') return '在读'
-  return '待读'
+  return resolveReadingStatusVisual(status).label
 }
 
 export type ArchivePickerUiSnapshot = Pick<
@@ -88,13 +103,17 @@ export function ArchivePickerPopover({
   value,
   onChange,
   allowAll = false,
-  allLabel = '全部藏书文献',
+  allLabel,
   cardCounts,
-  placeholder = '选择藏书文献…',
-  ariaLabel = '选择藏书文献',
+  placeholder,
+  ariaLabel,
   maxTriggerWidth = 260,
   fullWidth = false,
 }: ArchivePickerPopoverProps) {
+  const { locale, t } = useI18n()
+  const resolvedAllLabel = allLabel ?? t('archive.picker.allArchives')
+  const resolvedPlaceholder = placeholder ?? t('archive.picker.placeholder')
+  const resolvedAriaLabel = ariaLabel ?? t('archive.picker.ariaLabel')
   const scheme = useResolvedColorScheme(ui.colorMode)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -185,7 +204,7 @@ export function ArchivePickerPopover({
       arc.title,
       arc.author ?? '',
       arc.wereadMeta?.category ?? '',
-      formatArchiveKindLabel(arc.itemType, arc.sourceUrl),
+      formatArchiveKindLabel(arc.itemType, arc.sourceUrl, locale),
       ...arc.tags,
     ]
       .join(' ')
@@ -230,9 +249,9 @@ export function ArchivePickerPopover({
       clip,
       wereadBookCount,
       wereadArticleCount,
-      wereadCategories: Array.from(wereadCategories).sort((a, b) => a.localeCompare(b, 'zh-CN')),
+      wereadCategories: Array.from(wereadCategories).sort((a, b) => a.localeCompare(b, toIntlLocale(locale))),
     }
-  }, [archives, normalizedQuery])
+  }, [archives, normalizedQuery, locale])
 
   const toggleFolder = (key: string) => {
     setExpandedFolders((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -248,10 +267,10 @@ export function ArchivePickerPopover({
     const cnt = cardCounts ? (cardCounts[arc.id] ?? 0) : null
     const kindText =
       arc.wereadMeta?.kind === 'article'
-        ? '公众号'
+        ? t('archive.source.wechatShort')
         : arc.wereadMeta?.category
           ? arc.wereadMeta.category
-          : formatArchiveKindLabel(arc.itemType, arc.sourceUrl)
+          : formatArchiveKindLabel(arc.itemType, arc.sourceUrl, locale)
 
     return (
       <button
@@ -259,7 +278,12 @@ export function ArchivePickerPopover({
         type="button"
         role="option"
         aria-selected={active}
-        title={`${arc.title}${arc.author ? ` · ${arc.author}` : ''} (${statusLabel(arc.readingStatus)} ${arc.progress}%)`}
+        title={t('archive.picker.rowTitle', {
+          title: arc.title,
+          authorPart: arc.author ? ` · ${arc.author}` : '',
+          status: statusLabel(arc.readingStatus),
+          progress: arc.progress,
+        })}
         onClick={() => handleSelect(arc.id)}
         style={{
           width: '100%',
@@ -323,7 +347,7 @@ export function ArchivePickerPopover({
             {kindText}
           </span>
           {cnt !== null ? (
-            <span className="rs-num">{cnt} 卡</span>
+            <span className="rs-num">{t('archive.picker.cardCount', { count: cnt })}</span>
           ) : (
             <span className="rs-num" style={{ minWidth: 28, textAlign: 'right' }}>
               {arc.progress}%
@@ -359,8 +383,16 @@ export function ArchivePickerPopover({
           type="button"
           className="rs-btn rs-btn-ghost"
           aria-expanded={isExpanded}
-          aria-label={`${isExpanded ? '收起' : '展开'}分类 ${title} (${items.length})`}
-          title={`${isExpanded ? '点击收起' : '点击展开'}「${title}」(${items.length})`}
+          aria-label={
+            isExpanded
+              ? t('archive.picker.collapseFolderAria', { title, count: items.length })
+              : t('archive.picker.expandFolderAria', { title, count: items.length })
+          }
+          title={
+            isExpanded
+              ? t('archive.picker.collapseFolderTitle', { title, count: items.length })
+              : t('archive.picker.expandFolderTitle', { title, count: items.length })
+          }
           onClick={() => toggleFolder(folderKey)}
           style={{
             width: '100%',
@@ -410,8 +442,8 @@ export function ArchivePickerPopover({
   const triggerText = selectedArchive
     ? selectedArchive.title
     : allowAll
-      ? allLabel
-      : placeholder
+      ? resolvedAllLabel
+      : resolvedPlaceholder
 
   return (
     <div
@@ -429,8 +461,8 @@ export function ArchivePickerPopover({
         className="rs-btn rs-btn-secondary"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`${ariaLabel}：${triggerText}`}
-        title={selectedArchive ? `${selectedArchive.title}（点击搜索或按分类切换文献）` : `${triggerText}（点击搜索或按分类切换文献）`}
+        aria-label={t('archive.picker.triggerAria', { label: resolvedAriaLabel, text: triggerText })}
+        title={t('archive.picker.triggerTitle', { text: selectedArchive ? selectedArchive.title : triggerText })}
         onClick={() => setOpen((v) => !v)}
         style={{
           width: fullWidth ? '100%' : undefined,
@@ -475,7 +507,7 @@ export function ArchivePickerPopover({
             data-rs-scheme={scheme}
             data-rs-ignore-anchor="true"
             role="listbox"
-            aria-label={ariaLabel}
+            aria-label={resolvedAriaLabel}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -504,8 +536,8 @@ export function ArchivePickerPopover({
                 ref={searchInputRef}
                 type="search"
                 className="rs-input"
-                aria-label="搜索书名、作者、分类或标签"
-                placeholder="搜索书名、作者、分类或 #标签…"
+                aria-label={t('archive.picker.searchAria')}
+                placeholder={t('archive.picker.searchPlaceholder')}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 style={{
@@ -520,8 +552,8 @@ export function ArchivePickerPopover({
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="清空搜索词"
-                  title="清空搜索词"
+                  aria-label={t('archive.picker.clearSearch')}
+                  title={t('archive.picker.clearSearch')}
                   onClick={() => {
                     setQuery('')
                     searchInputRef.current?.focus()
@@ -556,7 +588,7 @@ export function ArchivePickerPopover({
                   type="button"
                   role="option"
                   aria-selected={value === ''}
-                  title={allLabel}
+                  title={resolvedAllLabel}
                   onClick={() => handleSelect('')}
                   style={{
                     width: '100%',
@@ -576,28 +608,28 @@ export function ArchivePickerPopover({
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <RsIcon name="archive" mode={ui.iconStyle} size={12.5} />
-                    <span>{allLabel}</span>
+                    <span>{resolvedAllLabel}</span>
                   </span>
                   <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                    {archives.length} 篇
+                    {t('archive.picker.archiveCount', { count: archives.length })}
                   </span>
                 </button>
               )}
 
               {grouped.totalMatched === 0 ? (
                 <div style={{ padding: '14px 8px', textAlign: 'center', fontSize: 12, color: 'var(--rs-ink-3)' }}>
-                  未找到匹配的藏书文献
+                  {t('archive.picker.emptyMatch')}
                 </div>
               ) : (
                 <>
                   {!normalizedQuery &&
                     grouped.recent.length > 0 &&
-                    renderFolderSection('recent', 'clock', '最近阅读', grouped.recent)}
+                    renderFolderSection('recent', 'clock', t('archive.picker.folderRecent'), grouped.recent)}
 
                   {renderFolderSection(
                     'weread',
                     'weread',
-                    '微信读书',
+                    t('archive.source.weread'),
                     filteredWereadItems,
                     (grouped.wereadBookCount > 0 && grouped.wereadArticleCount > 0) ||
                       grouped.wereadCategories.length > 0 ? (
@@ -607,11 +639,11 @@ export function ArchivePickerPopover({
                       >
                         {(
                           [
-                            ['all', `全部 (${grouped.weread.length})`],
+                            ['all', t('archive.picker.wereadSubAll', { count: grouped.weread.length })],
                             ...(grouped.wereadBookCount > 0 && grouped.wereadArticleCount > 0
                               ? ([
-                                  ['__book__', `电子书 (${grouped.wereadBookCount})`],
-                                  ['__article__', `公众号 (${grouped.wereadArticleCount})`],
+                                  ['__book__', t('archive.picker.wereadSubBook', { count: grouped.wereadBookCount })],
+                                  ['__article__', t('archive.picker.wereadSubArticle', { count: grouped.wereadArticleCount })],
                                 ] as Array<[string, string]>)
                               : []),
                             ...grouped.wereadCategories.map((cat): [string, string] => [cat, cat]),
@@ -622,8 +654,8 @@ export function ArchivePickerPopover({
                             type="button"
                             className="rs-btn rs-btn-pill"
                             data-active={wereadSubFilter === subKey ? 'true' : 'false'}
-                            aria-label={`筛选微信读书子分类：${subLabel}`}
-                            title={`筛选：${subLabel}`}
+                            aria-label={t('archive.picker.wereadSubFilterAria', { label: subLabel })}
+                            title={t('archive.picker.wereadSubFilterTitle', { label: subLabel })}
                             onClick={() => setWereadSubFilter(subKey)}
                             style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
                           >
@@ -634,8 +666,8 @@ export function ArchivePickerPopover({
                     ) : null,
                   )}
 
-                  {renderFolderSection('local', 'folder', '本地导入', grouped.local)}
-                  {renderFolderSection('clip', 'clip', '剪藏文献', grouped.clip)}
+                  {renderFolderSection('local', 'folder', t('archive.source.localImport'), grouped.local)}
+                  {renderFolderSection('clip', 'clip', t('archive.source.clipArchive'), grouped.clip)}
                 </>
               )}
             </div>

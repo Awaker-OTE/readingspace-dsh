@@ -7,12 +7,14 @@
  * - Strict compliance: NEVER bypasses login walls or CAPTCHAs; surfaces actionable clipboard-paste guidance when gated.
  */
 
+import { translate, type LocaleId } from '../i18n/engine.ts'
+
 export interface ExtractedWebArticle {
   finalUrl: string
   title: string
   author?: string
   coverImageUrl?: string
-  platformTag: '公众号' | '小红书' | '网页精读'
+  platformTag: string
   extraTags: string[]
   markdown: string
 }
@@ -24,10 +26,10 @@ const DESKTOP_BROWSER_UA =
  * Extracts the first valid HTTP(S) URL from either a bare URL or a multi-line social share text
  * (e.g. `79 某某发布了一篇小红书笔记，快来看吧！ http://xhslink.com/a/xyz123 复制本条信息...`).
  */
-export function extractFirstHttpUrl(rawInput: string): string {
+export function extractFirstHttpUrl(rawInput: string, locale: LocaleId = 'zh-CN'): string {
   const trimmed = String(rawInput || '').trim()
   if (!trimmed) {
-    throw new Error('请输入网页链接或包含链接的分享文本')
+    throw new Error(translate(locale, 'host.webExtractor.enterUrlOrShareText'))
   }
   const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>，。！？；：）】》、]+/i)
   const candidate = (urlMatch ? urlMatch[0] : trimmed).replace(/[.,;!?)'"\]】）]+$/, '')
@@ -35,10 +37,10 @@ export function extractFirstHttpUrl(rawInput: string): string {
   try {
     parsed = new URL(candidate)
   } catch {
-    throw new Error('未识别到有效的 http:// 或 https:// 网页链接')
+    throw new Error(translate(locale, 'host.webExtractor.invalidHttpUrl'))
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('仅支持 http:// 或 https:// 网页地址')
+    throw new Error(translate(locale, 'host.webExtractor.onlyHttpSupported'))
   }
   return parsed.href
 }
@@ -248,7 +250,11 @@ export function convertRichHtmlToMarkdown(rawFragment: string, baseUrl: string):
 /**
  * Dedicated WeChat Official Account (`mp.weixin.qq.com`) parser.
  */
-export function parseWeChatArticleHtml(html: string, finalUrl: string): ExtractedWebArticle | null {
+export function parseWeChatArticleHtml(
+  html: string,
+  finalUrl: string,
+  locale: LocaleId = 'zh-CN',
+): ExtractedWebArticle | null {
   const ogTitle =
     readMetaContent(html, 'og:title') ||
     readMetaContent(html, 'twitter:title') ||
@@ -267,10 +273,9 @@ export function parseWeChatArticleHtml(html: string, finalUrl: string): Extracte
     extractBalancedContainerHtml(html, { classToken: 'rich_media_content' })
 
   if (!jsContentHtml) {
+    // i18n-ignore: wechat anti-bot html parser
     if (/环境异常|完成验证后即可继续访问|secitptpage/i.test(html)) {
-      throw new Error(
-        '该微信公众号文章触发了微信环境验证拦截。请先在浏览器中打开文章复制全文，再点击右侧「粘贴剪贴板正文入库」。',
-      )
+      throw new Error(translate(locale, 'host.webExtractor.wechatVerificationBlocked'))
     }
     return null
   }
@@ -280,11 +285,11 @@ export function parseWeChatArticleHtml(html: string, finalUrl: string): Extracte
 
   return {
     finalUrl,
-    title: decodeHtmlEntities(ogTitle || '微信公众号文章').trim(),
-    author: author ? decodeHtmlEntities(author).trim() : '微信公众号',
+    title: decodeHtmlEntities(ogTitle || translate(locale, 'host.webExtractor.wechatDefaultTitle')).trim(),
+    author: author ? decodeHtmlEntities(author).trim() : translate(locale, 'host.webExtractor.wechatDefaultAuthor'),
     coverImageUrl: coverImageUrl ? decodeHtmlEntities(coverImageUrl) : undefined,
-    platformTag: '公众号',
-    extraTags: ['微信公众号'],
+    platformTag: translate(locale, 'host.webExtractor.platformWechat'),
+    extraTags: [translate(locale, 'host.webExtractor.tagWechatOfficial')],
     markdown: md,
   }
 }
@@ -328,8 +333,13 @@ function tryExtractBalancedJsObject(source: string, marker: string): string | nu
 /**
  * Dedicated Xiaohongshu (`xiaohongshu.com` / `xhslink.com`) note parser.
  */
-export function parseXiaohongshuHtml(html: string, finalUrl: string): ExtractedWebArticle | null {
+export function parseXiaohongshuHtml(
+  html: string,
+  finalUrl: string,
+  locale: LocaleId = 'zh-CN',
+): ExtractedWebArticle | null {
   const ogTitle = (readMetaContent(html, 'og:title') || '')
+    // i18n-ignore: xiaohongshu html title suffix parser
     .replace(/\s*-\s*小红书\s*$/i, '')
     .trim()
   const ogDesc = readMetaContent(html, 'description') || readMetaContent(html, 'og:description') || ''
@@ -397,15 +407,15 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): ExtractedW
 
   // Clean inline `[话题]#` markers from Xiaohongshu `desc`
   const cleanedBody = bodyText
+    // i18n-ignore: xiaohongshu topic tag marker parser
     .replace(/#([^#\s[\]]+)\[话题\]#/g, '#$1 ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
   if (!cleanedBody && images.length === 0) {
+    // i18n-ignore: xiaohongshu anti-bot html parser
     if (/安全限制|登录|验证码|captcha/i.test(html) || !finalTitle || finalTitle === '小红书') {
-      throw new Error(
-        '该小红书链接当前需要登录或安全验证后查看。你可先在浏览器打开笔记复制文字，再点击「粘贴剪贴板正文入库」直接导入。',
-      )
+      throw new Error(translate(locale, 'host.webExtractor.xhsVerificationBlocked'))
     }
     return null
   }
@@ -415,18 +425,18 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): ExtractedW
     mdParts.push(cleanedBody)
   }
   if (images.length > 0) {
-    mdParts.push('### 笔记配图')
+    mdParts.push(translate(locale, 'host.webExtractor.xhsImagesHeading'))
     images.forEach((imgUrl, idx) => {
-      mdParts.push(`![配图 ${idx + 1}](${imgUrl})`)
+      mdParts.push(`![${translate(locale, 'host.webExtractor.xhsImageAlt', { n: idx + 1 })}](${imgUrl})`)
     })
   }
 
   return {
     finalUrl,
-    title: finalTitle || '小红书笔记精读',
-    author: stateAuthor || '小红书作者',
+    title: finalTitle || translate(locale, 'host.webExtractor.xhsDefaultTitle'),
+    author: stateAuthor || translate(locale, 'host.webExtractor.xhsDefaultAuthor'),
     coverImageUrl: images[0],
-    platformTag: '小红书',
+    platformTag: translate(locale, 'host.webExtractor.platformXiaohongshu'),
     extraTags: stateTags.slice(0, 6),
     markdown: mdParts.join('\n\n'),
   }
@@ -435,7 +445,11 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): ExtractedW
 /**
  * Generic high-signal web article parser (porting `readingspace-web` candidate container priorities + JSON-LD).
  */
-export function parseGenericWebHtml(html: string, finalUrl: string): ExtractedWebArticle {
+export function parseGenericWebHtml(
+  html: string,
+  finalUrl: string,
+  locale: LocaleId = 'zh-CN',
+): ExtractedWebArticle {
   const titleFromOg = readMetaContent(html, 'og:title') || readMetaContent(html, 'twitter:title')
   const titleFromTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]
   const rawTitle = decodeHtmlEntities((titleFromOg || titleFromTag || '').replace(/\s+/g, ' ').trim())
@@ -514,30 +528,35 @@ export function parseGenericWebHtml(html: string, finalUrl: string): ExtractedWe
     title: rawTitle || jsonLdTitle || new URL(finalUrl).hostname,
     author: author || new URL(finalUrl).hostname,
     coverImageUrl,
-    platformTag: '网页精读',
+    platformTag: translate(locale, 'host.webExtractor.platformWeb'),
     extraTags: [],
     markdown: bestMd,
   }
 }
 
-export function extractArticleFromHtml(html: string, finalUrl: string): ExtractedWebArticle {
+export function extractArticleFromHtml(
+  html: string,
+  finalUrl: string,
+  locale: LocaleId = 'zh-CN',
+): ExtractedWebArticle {
   const host = new URL(finalUrl).hostname.toLowerCase()
   if (host === 'mp.weixin.qq.com' || host.endsWith('.weixin.qq.com')) {
-    const wx = parseWeChatArticleHtml(html, finalUrl)
+    const wx = parseWeChatArticleHtml(html, finalUrl, locale)
     if (wx) return wx
   }
   if (host.includes('xiaohongshu.com') || host.includes('xhslink.com')) {
-    const xhs = parseXiaohongshuHtml(html, finalUrl)
+    const xhs = parseXiaohongshuHtml(html, finalUrl, locale)
     if (xhs) return xhs
   }
-  return parseGenericWebHtml(html, finalUrl)
+  return parseGenericWebHtml(html, finalUrl, locale)
 }
 
 export async function fetchAndExtractWebArticle(
   rawUrlOrShareText: string,
   customTitle?: string,
+  locale: LocaleId = 'zh-CN',
 ): Promise<ExtractedWebArticle> {
-  const initialUrl = extractFirstHttpUrl(rawUrlOrShareText)
+  const initialUrl = extractFirstHttpUrl(rawUrlOrShareText, locale)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 18_000)
 
@@ -554,7 +573,7 @@ export async function fetchAndExtractWebArticle(
     })
 
     if (!res.ok) {
-      throw new Error(`抓取网页失败 (HTTP ${res.status})`)
+      throw new Error(translate(locale, 'host.webExtractor.fetchFailedHttp', { status: res.status }))
     }
 
     const finalUrl = res.url || initialUrl
@@ -567,13 +586,13 @@ export async function fetchAndExtractWebArticle(
         finalUrl,
         title: customTitle?.trim() || parsed.pathname.split('/').pop() || parsed.hostname,
         author: parsed.hostname,
-        platformTag: '网页精读',
+        platformTag: translate(locale, 'host.webExtractor.platformWeb'),
         extraTags: [],
         markdown: rawText.trim(),
       }
     }
 
-    const extracted = extractArticleFromHtml(rawText, finalUrl)
+    const extracted = extractArticleFromHtml(rawText, finalUrl, locale)
     if (customTitle?.trim()) {
       extracted.title = customTitle.trim()
     }

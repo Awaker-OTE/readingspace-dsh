@@ -13,18 +13,29 @@ import {
   sanitizeVisualWidgetHtml,
   visualWidgetContentPolicy,
 } from '../../core/visual-widget.ts'
+import { useI18n } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore, SessionVisualWidgetItem } from '../state.ts'
 import { ensureRsThemeStyles, useResolvedColorScheme } from '../theme.tsx'
 
-const KIND_LABELS: Record<VisualChartKind, string> = {
-  diagram: '结构图解',
-  comparison: '对比矩阵',
-  process: '流程步骤',
-  chart: '数据图表',
-  summary: '要点卡片',
-  interactive: '交互视图',
+type VisualChartKindKey =
+  | 'mind.charts.kinds.essence'
+  | 'mind.charts.kinds.diagram'
+  | 'mind.charts.kinds.comparison'
+  | 'mind.charts.kinds.process'
+  | 'mind.charts.kinds.chart'
+  | 'mind.charts.kinds.summary'
+  | 'mind.charts.kinds.interactive'
+
+const KIND_LABEL_KEYS: Record<VisualChartKind, VisualChartKindKey> = {
+  essence: 'mind.charts.kinds.essence',
+  diagram: 'mind.charts.kinds.diagram',
+  comparison: 'mind.charts.kinds.comparison',
+  process: 'mind.charts.kinds.process',
+  chart: 'mind.charts.kinds.chart',
+  summary: 'mind.charts.kinds.summary',
+  interactive: 'mind.charts.kinds.interactive',
 }
 
 function buildVisualFrameCss(scheme: 'light' | 'dark'): string {
@@ -93,17 +104,20 @@ function buildVisualFrameCss(scheme: 'light' | 'dark'): string {
   `
 }
 
-function VisualWidgetSandbox({
+export function VisualWidgetSandbox({
   widgetCode,
   scheme,
   maxHeight,
+  initialHeight,
 }: {
   widgetCode: string
   scheme: 'light' | 'dark'
   maxHeight?: number
+  initialHeight?: number
 }) {
+  const { t } = useI18n()
   const frameRef = useRef<HTMLIFrameElement | null>(null)
-  const [height, setHeight] = useState(112)
+  const [height, setHeight] = useState(initialHeight ?? 112)
   const nonce = useMemo(() => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''), [])
   const srcDoc = useMemo(() => {
     const clean = sanitizeVisualWidgetHtml(widgetCode)
@@ -112,12 +126,20 @@ function VisualWidgetSandbox({
       <style>${buildVisualFrameCss(scheme)}</style></head><body><div class="rs-vw-stage" id="rs-vw-stage">${clean}</div>
       <script nonce="${nonce}">
         const stage = document.getElementById('rs-vw-stage');
-        const measure = () => parent.postMessage({frame: '${nonce}', height: stage.scrollHeight}, '*');
-        new ResizeObserver(measure).observe(stage);
+        const measure = () => {
+          const rectH = stage ? stage.getBoundingClientRect().height : 0;
+          const h = Math.max(stage ? stage.scrollHeight : 0, Math.ceil(rectH));
+          if (h > 24) parent.postMessage({frame: '${nonce}', height: h}, '*');
+        };
+        if (stage) new ResizeObserver(measure).observe(stage);
         document.addEventListener('click', event => {
           const link = event.target.closest?.('a');
           if (link && !link.getAttribute('href')?.startsWith('#')) event.preventDefault();
         });
+        window.addEventListener('load', measure);
+        requestAnimationFrame(measure);
+        setTimeout(measure, 80);
+        setTimeout(measure, 240);
         measure();
       </script></body></html>`
   }, [widgetCode, scheme, nonce])
@@ -126,14 +148,16 @@ function VisualWidgetSandbox({
     const onResize = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow || event.origin !== 'null' || event.data?.frame !== nonce) return
       const next = event.data.height
-      if (Number.isFinite(next)) setHeight(Math.max(48, Math.min(maxHeight ?? 680, Math.ceil(next) + 2)))
+      if (Number.isFinite(next) && next > 24) {
+        setHeight(Math.max(48, Math.min(maxHeight ?? 820, Math.ceil(next) + 2)))
+      }
     }
     window.addEventListener('message', onResize)
     return () => window.removeEventListener('message', onResize)
   }, [nonce, maxHeight])
 
-  return <iframe ref={frameRef} data-rs-visual-sandbox title="图表预览" sandbox="allow-scripts" referrerPolicy="no-referrer"
-    srcDoc={srcDoc} loading="lazy" style={{ display: 'block', width: '100%', minWidth: 0, height, border: 0 }} />
+  return <iframe ref={frameRef} data-rs-visual-sandbox title={t('mind.charts.sandboxTitle')} sandbox="allow-scripts" referrerPolicy="no-referrer"
+    srcDoc={srcDoc} style={{ display: 'block', width: '100%', minWidth: 0, height, border: 0 }} />
 }
 
 function downloadVisualWidgetFile(title: string, widgetCode: string): void {
@@ -171,6 +195,7 @@ export interface VisualReplyCardProps {
     sourceKind?: 'chat_reply' | 'manual_import'
     sessionId?: string
     turn?: number
+    linkedArchiveId?: string
     createdAt?: number
   }
   surface: 'turn_tail' | 'rs_panel' | 'quick_hub' | 'sidebar_tab' | 'workspace'
@@ -198,6 +223,7 @@ export function VisualReplyCard({
   onPreviewChange,
 }: VisualReplyCardProps) {
   ensureRsThemeStyles()
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scheme = useResolvedColorScheme(ui.colorMode)
   const [expanded, setExpanded] = useState(defaultExpanded)
@@ -247,18 +273,18 @@ export function VisualReplyCard({
         summary: widget.summary,
         kind: widget.kind,
         widgetCode: widget.widgetCode,
-        tags: widget.tags?.length ? widget.tags : ['可视化回复'],
+        tags: widget.tags?.length ? widget.tags : [t('mind.charts.card.defaultTagVisualReply')],
         sessionId: widget.sessionId,
         turn: widget.turn,
         createdAt: widget.createdAt,
       })
-      if (!res.chart) throw new Error('图表已不可用')
+      if (!res.chart) throw new Error(t('mind.charts.card.chartUnavailableError'))
       uiStore.syncVisualChartCatalogMeta(res.visualCharts, res.dismissedVisualWidgetIds)
       uiStore.bumpRefresh()
-      uiStore.showToast(nextStar ? '已收藏至收藏图表库' : '已取消收藏（仍保留在历史记录中）')
+      uiStore.showToast(nextStar ? t('mind.charts.card.starredToast') : t('mind.charts.card.unstarredToast'))
       onSavedChange?.()
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '操作收藏状态失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.card.toggleStarFailToast'))
     } finally {
       setSavingChart(false)
     }
@@ -280,20 +306,20 @@ export function VisualReplyCard({
     setAddingSynapse(true)
     try {
       const textSummary = widget.summary
-        ? `【可视画布】${widget.title}\n要点：${widget.summary}`
-        : `【可视画布】${widget.title}`
+        ? t('mind.charts.card.synapseBodyWithSummary', { title: widget.title, summary: widget.summary })
+        : t('mind.charts.card.synapseBodyTitleOnly', { title: widget.title })
       const res = await rsApi.upsertSynapse({
         title: widget.title,
         content: textSummary,
-        sourceTitle: widget.sessionId ? `DSH 对话 #${widget.turn ?? 1}` : '可视画布',
+        sourceTitle: widget.sessionId ? t('mind.charts.card.synapseDshSource', { turn: widget.turn ?? 1 }) : t('nav.spaces.charts'),
         sourceRef: widget.sessionId ? `dsh-session://${widget.sessionId}` : undefined,
-        tags: ['可视画布', ...(widget.tags ?? [])].slice(0, 6),
+        tags: [t('nav.spaces.charts'), ...(widget.tags ?? [])].slice(0, 6),
       })
       uiStore.setBadges(ui.totalHighlightsBadge, res.synapsePrompts.length)
       uiStore.bumpRefresh()
-      uiStore.showToast('已加入速记')
+      uiStore.showToast(t('mind.charts.card.synapseAddedToast'))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '加入速记失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.card.synapseAddFailToast'))
     } finally {
       setAddingSynapse(false)
     }
@@ -308,7 +334,7 @@ export function VisualReplyCard({
     setTagInputOpen(false)
   }
 
-  const kindLabel = KIND_LABELS[widget.kind] || '可视画布'
+  const kindLabel = KIND_LABEL_KEYS[widget.kind] ? t(KIND_LABEL_KEYS[widget.kind]) : t('nav.spaces.charts')
   const showTurnPrefix = surface === 'turn_tail' || surface === 'rs_panel'
   const needsConfirmBeforeDelete =
     isStarred && (surface === 'turn_tail' || surface === 'rs_panel' || surface === 'quick_hub')
@@ -318,7 +344,7 @@ export function VisualReplyCard({
       <section
         ref={cardRef}
         className="rs-root rs-card"
-        aria-label={`可视画布：${widget.title}`}
+        aria-label={t('mind.charts.card.sectionAria', { title: widget.title })}
         data-rs-skin={ui.uiSkin}
         data-rs-theme={ui.theme}
         data-rs-scheme={scheme}
@@ -361,7 +387,7 @@ export function VisualReplyCard({
               }}
               title={widget.title}
             >
-              {showTurnPrefix ? `「可视化回复」 · ${widget.title}` : widget.title}
+              {showTurnPrefix ? t('mind.charts.card.turnPrefix', { title: widget.title }) : widget.title}
             </span>
             <span
               style={{
@@ -388,11 +414,11 @@ export function VisualReplyCard({
                   flexShrink: 0,
                 }}
               >
-                手动导入
+                {t('mind.charts.card.manualImportBadge')}
               </span>
             )}
             {typeof widget.turn === 'number' && surface !== 'turn_tail' && surface !== 'rs_panel' && (
-              <span style={{ fontSize: 11, color: 'var(--rs-ink-3)', flexShrink: 0 }}>第 {widget.turn} 轮</span>
+              <span style={{ fontSize: 11, color: 'var(--rs-ink-3)', flexShrink: 0 }}>{t('mind.charts.card.turnNumber', { turn: widget.turn })}</span>
             )}
           </div>
 
@@ -404,8 +430,8 @@ export function VisualReplyCard({
               data-active={isStarred ? 'true' : 'false'}
               disabled={savingChart}
               aria-pressed={isStarred}
-              aria-label={isStarred ? '取消收藏图表' : '收藏图表'}
-              title={isStarred ? '已收藏至收藏图表库（再次点击取消收藏并保留在历史中）' : '收藏至 ReadingSpace 收藏图表库'}
+              aria-label={isStarred ? t('mind.charts.card.unstarAria') : t('mind.charts.card.starAria')}
+              title={isStarred ? t('mind.charts.card.unstarTitle') : t('mind.charts.card.starTitle')}
               onClick={() => void handleToggleStar()}
               style={{
                 padding: '3px 7px',
@@ -417,7 +443,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={isStarred ? 'check' : 'star'}
-                label={isStarred ? '已收藏' : '收藏图表'}
+                label={isStarred ? t('mind.charts.card.starredLabel') : t('mind.charts.card.starLabel')}
                 size={12}
               />
             </button>
@@ -426,8 +452,8 @@ export function VisualReplyCard({
               type="button"
               className="rs-btn rs-btn-ghost"
               disabled={addingSynapse}
-              aria-label="加入速记"
-              title="将图表标题与要点加入速记板"
+              aria-label={t('mind.charts.card.addToStagingAria')}
+              title={t('mind.charts.card.addToStagingTitle')}
               onClick={() => void handleAddToSynapse()}
               style={{ padding: '3px 7px', fontSize: 11.5 }}
             >
@@ -435,7 +461,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="synapse"
-                label="加入速记"
+                label={t('nav.staging.addToBoard')}
                 size={12}
               />
             </button>
@@ -443,17 +469,17 @@ export function VisualReplyCard({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="定点加入导图或跨空间流转"
-              title="将可视化图表（含高清图表快照）定点挂入思维导图节点、文献批注或闪念待办"
+              aria-label={t('mind.charts.card.transferMindAria')}
+              title={t('mind.charts.card.transferMindTitle')}
               onClick={() =>
                 uiStore.openTransferModal(
                   {
                     title: widget.title,
                     content: widget.summary ? `${widget.title}\n${widget.summary}` : widget.title,
-                    sourceTitle: widget.sessionId ? `DSH 对话 #${widget.turn ?? 1}` : '可视画布',
+                    sourceTitle: widget.sessionId ? t('mind.charts.card.synapseDshSource', { turn: widget.turn ?? 1 }) : t('nav.spaces.charts'),
                     widgetCode: widget.widgetCode,
                     widgetKind: widget.kind,
-                    tags: ['可视画布', ...(widget.tags ?? [])].slice(0, 6),
+                    tags: [t('nav.spaces.charts'), ...(widget.tags ?? [])].slice(0, 6),
                   },
                   'mind',
                 )
@@ -464,7 +490,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="mind"
-                label="入导图"
+                label={t('mind.charts.card.transferMindShort')}
                 size={12}
               />
             </button>
@@ -473,8 +499,8 @@ export function VisualReplyCard({
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="侧栏查看"
-                title="在右侧栏「可视画布」Tab 中打开查看"
+                aria-label={t('mind.charts.card.openSidebarAria')}
+                title={t('mind.charts.card.openSidebarTitle')}
                 onClick={() => {
                   if (surface === 'quick_hub' && !ui.quickHubPinned) {
                     uiStore.setQuickHubOpen(false)
@@ -487,18 +513,69 @@ export function VisualReplyCard({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="sidebar"
-                  label="侧栏查看"
+                  label={t('mind.charts.card.openSidebarLabel')}
                   size={12}
                 />
               </button>
+            )}
+
+            {(surface === 'sidebar_tab' || surface === 'workspace') && widget.linkedArchiveId && (
+              <>
+                {widget.kind === 'essence' && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label={t('mind.charts.card.openEssenceAria')}
+                    title={t('mind.charts.card.openEssenceTitle')}
+                    onClick={() => {
+                      if (surface === 'workspace') {
+                        uiStore.navigateToEssenceDoc(widget.linkedArchiveId!)
+                      } else {
+                        uiStore.openReaderInMiniPanel(`essence:${widget.linkedArchiveId!}`, undefined, { fromChat: true })
+                      }
+                    }}
+                    style={{ padding: '3px 7px', fontSize: 11.5, color: 'var(--rs-accent, #2563eb)' }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="fileText"
+                      label={t('mind.charts.card.openEssenceLabel')}
+                      size={12}
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label={t('mind.charts.card.openBookAria')}
+                  title={t('mind.charts.card.openBookTitle')}
+                  onClick={() => {
+                    if (surface === 'workspace') {
+                      uiStore.navigateToReader(widget.linkedArchiveId!)
+                    } else {
+                      uiStore.openReaderInMiniPanel(widget.linkedArchiveId!, undefined, { fromChat: true })
+                    }
+                  }}
+                  style={{ padding: '3px 7px', fontSize: 11.5 }}
+                >
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="reader"
+                    label={t('mind.charts.card.openBookLabel')}
+                    size={12}
+                  />
+                </button>
+              </>
             )}
 
             {(surface === 'sidebar_tab' || surface === 'workspace') && widget.sessionId && (
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="定位对话"
-                title="跳转回生成该图表的 DSH 对话会话"
+                aria-label={t('mind.charts.card.jumpSessionAria')}
+                title={t('mind.charts.card.jumpSessionTitle')}
                 onClick={() => uiStore.jumpToDshSession(widget.sessionId!, widget.turn)}
                 style={{ padding: '3px 7px', fontSize: 11.5 }}
               >
@@ -506,7 +583,7 @@ export function VisualReplyCard({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="messageSquare"
-                  label="定位对话"
+                  label={t('mind.charts.card.jumpSessionLabel')}
                   size={12}
                 />
               </button>
@@ -515,8 +592,8 @@ export function VisualReplyCard({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="导出图表"
-              title="导出为独立 SVG 或自适应 HTML 文件"
+              aria-label={t('mind.charts.card.exportAria')}
+              title={t('mind.charts.card.exportTitle')}
               onClick={() => downloadVisualWidgetFile(widget.title, widget.widgetCode)}
               style={{ padding: '3px 7px', fontSize: 11.5 }}
             >
@@ -524,7 +601,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="download"
-                label="导出"
+                label={t('mind.charts.card.exportShort')}
                 size={12}
               />
             </button>
@@ -532,8 +609,8 @@ export function VisualReplyCard({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="放大预览"
-              title="全屏放大查看图表细节"
+              aria-label={t('mind.charts.card.enlargeAria')}
+              title={t('mind.charts.card.enlargeTitle')}
               onClick={() => setLightboxOpen(true)}
               style={{ padding: '3px 7px', fontSize: 11.5 }}
             >
@@ -541,7 +618,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="fullscreen"
-                label="放大"
+                label={t('mind.charts.card.enlargeShort')}
                 size={12}
               />
             </button>
@@ -552,30 +629,30 @@ export function VisualReplyCard({
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-solid"
-                  aria-label="确认删除已收藏图表"
-                  title="确认从收藏库与对话中一并移除该图表"
+                  aria-label={t('mind.charts.card.confirmDeleteStarredAria')}
+                  title={t('mind.charts.card.confirmDeleteStarredTitle')}
                   onClick={() => void handleTriggerDelete()}
                   style={{ padding: '3px 7px', fontSize: 11 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确认删除" size={11} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('mind.charts.card.confirmDeleteLabel')} size={11} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="取消删除图表"
-                  title="取消"
+                  aria-label={t('mind.charts.card.cancelDeleteAria')}
+                  title={t('common.action.cancel')}
                   onClick={() => setConfirmingStarredDelete(false)}
                   style={{ padding: '3px 6px', fontSize: 11 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11} />
                 </button>
               </span>
             ) : (
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="删除图表"
-                title="移除此图表并记入本地删除墓碑（刷新或重开会话不再回弹）"
+                aria-label={t('mind.charts.card.deleteAria')}
+                title={t('mind.charts.card.deleteTitle')}
                 onClick={() => {
                   if (needsConfirmBeforeDelete) setConfirmingStarredDelete(true)
                   else void handleTriggerDelete()
@@ -586,7 +663,7 @@ export function VisualReplyCard({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="trash"
-                  label="删除"
+                  label={t('common.action.delete')}
                   size={12}
                 />
               </button>
@@ -595,8 +672,8 @@ export function VisualReplyCard({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={expanded ? '收起图表' : '展开图表'}
-              title={expanded ? '收起图表内容' : '展开图表内容'}
+              aria-label={expanded ? t('mind.charts.card.collapseAria') : t('mind.charts.card.expandAria')}
+              title={expanded ? t('mind.charts.card.collapseTitle') : t('mind.charts.card.expandTitle')}
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
               style={{ padding: '3px 7px', fontSize: 11.5 }}
@@ -605,7 +682,7 @@ export function VisualReplyCard({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={expanded ? 'chevronUp' : 'chevronDown'}
-                label={expanded ? '收起' : '展开'}
+                label={expanded ? t('mind.charts.card.collapseShort') : t('mind.charts.card.expandShort')}
                 size={12}
               />
             </button>
@@ -617,7 +694,8 @@ export function VisualReplyCard({
             <VisualWidgetSandbox
               widgetCode={widget.widgetCode}
               scheme={scheme}
-              maxHeight={surface === 'quick_hub' ? 380 : undefined}
+              maxHeight={surface === 'quick_hub' ? 380 : widget.kind === 'essence' ? 860 : undefined}
+              initialHeight={widget.kind === 'essence' ? 460 : undefined}
             />
 
             {widget.summary && (
@@ -635,9 +713,9 @@ export function VisualReplyCard({
 
             {savedId && onUpdateTags && (
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5, paddingTop: 2 }}>
-                {(widget.tags ?? []).map((t) => (
+                {(widget.tags ?? []).map((tag) => (
                   <span
-                    key={t}
+                    key={tag}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -649,12 +727,12 @@ export function VisualReplyCard({
                       border: '1px solid var(--rs-border)',
                     }}
                   >
-                    <span>#{t}</span>
+                    <span>#{tag}</span>
                     <button
                       type="button"
-                      aria-label={`移除标签 ${t}`}
-                      title={`移除标签 #${t}`}
-                      onClick={() => onUpdateTags(savedId, (widget.tags ?? []).filter((x) => x !== t))}
+                      aria-label={t('mind.charts.card.removeTagAria', { tag })}
+                      title={t('mind.charts.card.removeTagTitle', { tag })}
+                      onClick={() => onUpdateTags(savedId, (widget.tags ?? []).filter((x) => x !== tag))}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -676,8 +754,8 @@ export function VisualReplyCard({
                       type="text"
                       className="rs-input"
                       value={tagDraft}
-                      placeholder="输入标签"
-                      aria-label="新增图表标签"
+                      placeholder={t('mind.charts.card.tagPlaceholder')}
+                      aria-label={t('mind.charts.card.tagInputAria')}
                       onChange={(e) => setTagDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
@@ -692,24 +770,24 @@ export function VisualReplyCard({
                     <button
                       type="button"
                       className="rs-btn rs-btn-primary"
-                      aria-label="确认添加标签"
-                      title="确认添加标签"
+                      aria-label={t('mind.charts.card.confirmAddTagAria')}
+                      title={t('mind.charts.card.confirmAddTagAria')}
                       onClick={handleAddTag}
                       style={{ padding: '2px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="确定" size={11} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('mind.charts.card.confirmAddTagShort')} size={11} />
                     </button>
                   </span>
                 ) : (
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label="添加标签"
-                    title="为图表添加 #标签"
+                    aria-label={t('mind.charts.card.addTagAria')}
+                    title={t('mind.charts.card.addTagTitle')}
                     onClick={() => setTagInputOpen(true)}
                     style={{ padding: '2px 7px', fontSize: 11 }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="加标签" size={11} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={t('mind.charts.card.addTagShort')} size={11} />
                   </button>
                 )}
               </div>
@@ -728,7 +806,7 @@ export function VisualReplyCard({
             data-rs-scheme={scheme}
             role="dialog"
             aria-modal="true"
-            aria-label={`放大预览：${widget.title}`}
+            aria-label={t('mind.charts.card.lightboxAria', { title: widget.title })}
             onClick={() => setLightboxOpen(false)}
             style={{
               position: 'fixed',
@@ -771,32 +849,32 @@ export function VisualReplyCard({
                     className={isStarred ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
                     disabled={savingChart}
                     aria-pressed={isStarred}
-                    aria-label={isStarred ? '取消收藏图表' : '收藏图表'}
-                    title={isStarred ? '已收藏至收藏图表库（点击取消收藏）' : '收藏此图表至收藏图表库'}
+                    aria-label={isStarred ? t('mind.charts.card.unstarAria') : t('mind.charts.card.starAria')}
+                    title={isStarred ? t('mind.charts.card.lightboxUnstarTitle') : t('mind.charts.card.lightboxStarTitle')}
                     onClick={() => void handleToggleStar()}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon={isStarred ? 'check' : 'star'}
-                      label={isStarred ? '已收藏' : '收藏图表'}
+                      label={isStarred ? t('mind.charts.card.starredLabel') : t('mind.charts.card.starLabel')}
                       size={12.5}
                     />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-secondary"
-                    aria-label="导出图表"
-                    title="导出图表文件"
+                    aria-label={t('mind.charts.card.exportAria')}
+                    title={t('mind.charts.card.lightboxExportTitle')}
                     onClick={() => downloadVisualWidgetFile(widget.title, widget.widgetCode)}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={12.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label={t('mind.charts.card.exportShort')} size={12.5} />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label="关闭预览"
-                    title="关闭预览"
+                    aria-label={t('mind.charts.card.lightboxCloseAria')}
+                    title={t('mind.charts.card.lightboxCloseAria')}
                     onClick={() => setLightboxOpen(false)}
                     style={{ padding: 6 }}
                   >
@@ -831,6 +909,7 @@ export function VisualChartSpaceView({
   onOpenSettingsInWorkspace,
 }: VisualChartSpaceViewProps) {
   ensureRsThemeStyles()
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scheme = useResolvedColorScheme(ui.colorMode)
   const chatSettings = normalizeChatIntegration(ui.chatIntegration)
@@ -858,7 +937,7 @@ export function VisualChartSpaceView({
   const [importTitle, setImportTitle] = useState('')
   const [importSummary, setImportSummary] = useState('')
   const [importKind, setImportKind] = useState<VisualChartKind>('diagram')
-  const [importTagsText, setImportTagsText] = useState('手动导入')
+  const [importTagsText, setImportTagsText] = useState(() => t('mind.charts.card.manualImportBadge'))
   const [importCode, setImportCode] = useState('')
   const [importingBusy, setImportingBusy] = useState(false)
 
@@ -917,7 +996,7 @@ export function VisualChartSpaceView({
   const allStarredTags = useMemo(() => {
     const set = new Set<string>()
     for (const c of starredCharts) {
-      for (const t of c.tags) set.add(t)
+      for (const tag of c.tags) set.add(tag)
     }
     return Array.from(set)
   }, [starredCharts])
@@ -963,9 +1042,9 @@ export function VisualChartSpaceView({
       setSelectedIds((prev) => prev.filter((x) => x !== id))
       uiStore.bumpRefresh()
       await onReloadOverview?.()
-      uiStore.showToast('已删除图表')
+      uiStore.showToast(t('mind.charts.space.deletedToast'))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '删除图表失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.deleteFailToast'))
     }
   }
 
@@ -979,9 +1058,9 @@ export function VisualChartSpaceView({
       setSelectedIds([])
       uiStore.bumpRefresh()
       await onReloadOverview?.()
-      uiStore.showToast(`已删除 ${res.removedCount || count} 张图表`)
+      uiStore.showToast(t('mind.charts.space.batchDeletedToast', { count: res.removedCount || count }))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '批量删除失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.batchDeleteFailToast'))
     }
   }
 
@@ -999,7 +1078,7 @@ export function VisualChartSpaceView({
               summary: fromSession.summary,
               kind: fromSession.kind,
               widgetCode: fromSession.widgetCode,
-              tags: ['可视化回复'],
+              tags: [t('mind.charts.card.defaultTagVisualReply')],
               sessionId: fromSession.sessionId,
               turn: fromSession.turn,
               createdAt: fromSession.createdAt,
@@ -1015,9 +1094,9 @@ export function VisualChartSpaceView({
       setSelectedIds([])
       uiStore.bumpRefresh()
       await onReloadOverview?.()
-      uiStore.showToast(`已将 ${n} 张图表批量收藏至收藏图表库`)
+      uiStore.showToast(t('mind.charts.space.batchBookmarkedToast', { count: n }))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '批量收藏失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.batchBookmarkFailToast'))
     }
   }
 
@@ -1040,18 +1119,20 @@ export function VisualChartSpaceView({
       for (const c of pickedDocs) {
         const res = await rsApi.upsertSynapse({
           title: c.title,
-          content: c.summary ? `【可视画布】${c.title}\n要点：${c.summary}` : `【可视画布】${c.title}`,
-          sourceTitle: '可视画布',
-          tags: ['可视画布', ...c.tags].slice(0, 6),
+          content: c.summary
+            ? t('mind.charts.card.synapseBodyWithSummary', { title: c.title, summary: c.summary })
+            : t('mind.charts.card.synapseBodyTitleOnly', { title: c.title }),
+          sourceTitle: t('nav.spaces.charts'),
+          tags: [t('nav.spaces.charts'), ...c.tags].slice(0, 6),
         })
         latestCount = res.synapsePrompts.length
       }
       uiStore.setBadges(ui.totalHighlightsBadge, latestCount)
       setSelectedIds([])
       uiStore.bumpRefresh()
-      uiStore.showToast('已加入速记')
+      uiStore.showToast(t('mind.charts.card.synapseAddedToast'))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '批量加入速记失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.batchStagingFailToast'))
     }
   }
 
@@ -1066,11 +1147,11 @@ export function VisualChartSpaceView({
       await onReloadOverview?.()
       uiStore.showToast(
         res.removedCount > 0
-          ? `已清理 ${res.removedCount} 张未收藏历史图表（已收藏图表完整保留）`
-          : '当前没有待清理的未收藏历史图表',
+          ? t('mind.charts.space.clearedUnstarredToast', { count: res.removedCount })
+          : t('mind.charts.space.noUnstarredToClearToast'),
       )
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '清理历史图表失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.clearUnstarredFailToast'))
     }
   }
 
@@ -1094,7 +1175,7 @@ export function VisualChartSpaceView({
       setAllCharts(res.visualCharts)
       uiStore.syncVisualChartCatalogMeta(res.visualCharts, res.dismissedVisualWidgetIds)
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '更新标签失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.updateTagsFailToast'))
     }
   }
 
@@ -1103,7 +1184,7 @@ export function VisualChartSpaceView({
     e.target.value = ''
     if (!file) return
     if (!/\.(svg|html|htm)$/i.test(file.name) || file.size > MAX_VISUAL_WIDGET_BYTES) {
-      uiStore.showToast('请选择不超过 160 KB 的 SVG 或 HTML 文件')
+      uiStore.showToast(t('mind.charts.space.importFileTooLargeToast'))
       return
     }
     try {
@@ -1111,7 +1192,7 @@ export function VisualChartSpaceView({
       const stem = file.name.replace(/\.(svg|html|htm)$/i, '').trim()
       setImportTitle((title) => title.trim() ? title : stem.slice(0, 80))
     } catch {
-      uiStore.showToast('无法读取图表文件')
+      uiStore.showToast(t('mind.charts.space.importFileReadFailToast'))
     }
   }
 
@@ -1122,15 +1203,15 @@ export function VisualChartSpaceView({
 
   const handleConfirmImportChart = async () => {
     if (!importTitle.trim()) {
-      uiStore.showToast('请填写图表标题')
+      uiStore.showToast(t('mind.charts.space.importTitleRequiredToast'))
       return
     }
     if (new TextEncoder().encode(importCode).length > MAX_VISUAL_WIDGET_BYTES) {
-      uiStore.showToast('图表代码超过 160 KB')
+      uiStore.showToast(t('mind.charts.space.importCodeTooLargeToast'))
       return
     }
     if (!sanitizedImportPreview) {
-      uiStore.showToast('请输入或选择有效的 SVG / HTML 图表片段（不含脚本标签）')
+      uiStore.showToast(t('mind.charts.space.importInvalidCodeToast'))
       return
     }
     setImportingBusy(true)
@@ -1139,7 +1220,7 @@ export function VisualChartSpaceView({
         new Set(
           importTagsText
             .split(/[\s,，;；]+/)
-            .map((t) => t.replace(/^#+/, '').trim())
+            .map((tag) => tag.replace(/^#+/, '').trim())
             .filter(Boolean),
         ),
       )
@@ -1148,7 +1229,7 @@ export function VisualChartSpaceView({
         summary: importSummary.trim() || undefined,
         kind: importKind,
         widgetCode: sanitizedImportPreview,
-        tags: parsedTags.length > 0 ? parsedTags : ['手动导入'],
+        tags: parsedTags.length > 0 ? parsedTags : [t('mind.charts.card.manualImportBadge')],
         starred: true,
         sourceKind: 'manual_import',
       })
@@ -1158,7 +1239,7 @@ export function VisualChartSpaceView({
       setImportTitle('')
       setImportSummary('')
       setImportCode('')
-      setImportTagsText('手动导入')
+      setImportTagsText(t('mind.charts.card.manualImportBadge'))
       setQuery('')
       setTagFilter('')
       setKindFilter('all')
@@ -1167,9 +1248,9 @@ export function VisualChartSpaceView({
       setFocusChartId(res.chart.id)
       uiStore.bumpRefresh()
       await onReloadOverview?.()
-      uiStore.showToast(`已导入《${res.chart.title}》至收藏图表库`)
+      uiStore.showToast(t('mind.charts.space.importedToast', { title: res.chart.title }))
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '导入图表失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('mind.charts.space.importFailToast'))
     } finally {
       setImportingBusy(false)
     }
@@ -1189,17 +1270,17 @@ export function VisualChartSpaceView({
 
   const modeBadgeLabel =
     chatSettings.visualReplyMode === 'always'
-      ? '每轮必带'
+      ? t('mind.charts.space.modeAlways')
       : chatSettings.visualReplyMode === 'on_demand'
-        ? '按需生成'
-        : '已关闭生成'
+        ? t('mind.charts.space.modeOnDemand')
+        : t('mind.charts.space.modeOff')
 
   const modeTokenTooltip =
     chatSettings.visualReplyMode === 'always'
-      ? '当前为「每轮必带」：每次回答末尾均生成图表，每张预计额外消耗约 600～2,500 输出 Tokens（点击右侧「回复设置」可调整）'
+      ? t('mind.charts.space.modeTooltipAlways')
       : chatSettings.visualReplyMode === 'on_demand'
-        ? '当前为「按需生成」：触发绘图时每张图表预计额外消耗约 600～2,500 输出 Tokens；未画图轮次不产生额外输出'
-        : '当前已关闭可视化回复生成：额外 Token 消耗为 0'
+        ? t('mind.charts.space.modeTooltipOnDemand')
+        : t('mind.charts.space.modeTooltipOff')
 
   const currentSelectableIds =
     subTab === 'session'
@@ -1219,26 +1300,26 @@ export function VisualChartSpaceView({
             value={query}
             placeholder={
               subTab === 'session'
-                ? '搜索本对话图表标题或要点…'
+                ? t('mind.charts.space.searchSessionPlaceholder')
                 : subTab === 'history'
-                  ? '搜索全部历史图表标题、要点或标签…'
-                  : '搜索收藏图表标题、要点或 #标签…'
+                  ? t('mind.charts.space.searchHistoryPlaceholder')
+                  : t('mind.charts.space.searchSavedPlaceholder')
             }
-            aria-label="搜索可视画布"
+            aria-label={t('mind.charts.space.searchAria')}
             onChange={(e) => setQuery(e.target.value)}
             style={{ flex: '1 1 190px', minWidth: 0, maxWidth: 320 }}
           />
           <select
             className="rs-input"
-            aria-label="按图表类型筛选"
+            aria-label={t('mind.charts.space.filterKindAria')}
             value={kindFilter}
             onChange={(e) => setKindFilter(e.target.value as VisualChartKind | 'all')}
             style={{ width: 'auto', minWidth: 112 }}
           >
-            <option value="all">全部类型</option>
-            {(Object.entries(KIND_LABELS) as Array<[VisualChartKind, string]>).map(([k, lbl]) => (
+            <option value="all">{t('mind.charts.space.filterAllKinds')}</option>
+            {(Object.entries(KIND_LABEL_KEYS) as Array<[VisualChartKind, VisualChartKindKey]>).map(([k, key]) => (
               <option key={k} value={k}>
-                {lbl}
+                {t(key)}
               </option>
             ))}
           </select>
@@ -1246,15 +1327,15 @@ export function VisualChartSpaceView({
           <button
             type="button"
             className={importModalOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
-            aria-label="导入外部图表"
-            title="选择本地 .svg / .html 文件或直接粘贴代码导入收藏图表库"
+            aria-label={t('mind.charts.space.importBtnAria')}
+            title={t('mind.charts.space.importBtnTitle')}
             onClick={() => setImportModalOpen((v) => !v)}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="upload"
-              label="导入图表"
+              label={t('mind.charts.space.importBtnLabel')}
               size={12}
             />
           </button>
@@ -1263,11 +1344,11 @@ export function VisualChartSpaceView({
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="全选当前列表图表"
-              title="勾选当前筛选结果中的全部图表"
+              aria-label={t('mind.charts.space.selectAllAria')}
+              title={t('mind.charts.space.selectAllTitle')}
               onClick={() => setSelectedIds(currentSelectableIds)}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label="全选" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="checkSquare" label={t('mind.charts.space.selectAllLabel')} size={11.5} />
             </button>
           )}
 
@@ -1277,41 +1358,41 @@ export function VisualChartSpaceView({
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-solid"
-                  aria-label={`确认清理 ${unstarredHistoryCount} 张未收藏历史图表`}
-                  title="仅清理未收藏的历史记录，已标星收藏的图表完整保留"
+                  aria-label={t('mind.charts.space.confirmClearAria', { count: unstarredHistoryCount })}
+                  title={t('mind.charts.space.confirmClearTitle')}
                   onClick={() => void handleClearUnstarredHistory()}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="check"
-                    label={`确认清理 (${unstarredHistoryCount})`}
+                    label={t('mind.charts.space.confirmClearLabel', { count: unstarredHistoryCount })}
                     size={11.5}
                   />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="取消清理历史图表"
-                  title="取消"
+                  aria-label={t('mind.charts.space.cancelClearAria')}
+                  title={t('common.action.cancel')}
                   onClick={() => setConfirmClearUnstarred(false)}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11.5} />
                 </button>
               </span>
             ) : (
               <button
                 type="button"
                 className="rs-btn rs-btn-danger-outline"
-                aria-label="清理未收藏历史"
-                title="清空全部未收藏的过渡历史图表（已收藏至收藏图表库的条目完整保留）"
+                aria-label={t('mind.charts.space.clearUnstarredAria')}
+                title={t('mind.charts.space.clearUnstarredTitle')}
                 onClick={() => setConfirmClearUnstarred(true)}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="trash"
-                  label={`清理未收藏历史 (${unstarredHistoryCount})`}
+                  label={t('mind.charts.space.clearUnstarredLabel', { count: unstarredHistoryCount })}
                   size={11.5}
                 />
               </button>
@@ -1321,15 +1402,15 @@ export function VisualChartSpaceView({
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="可视化回复设置"
-            title="前往设置面板调整可视化回复生成模式、自动保存历史与展示位置"
+            aria-label={t('mind.charts.space.replySettingsAria')}
+            title={t('mind.charts.space.replySettingsTitle')}
             onClick={handleJumpToSettings}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="sliders"
-              label="回复设置"
+              label={t('mind.charts.space.replySettingsLabel')}
               size={12}
             />
           </button>
@@ -1337,12 +1418,12 @@ export function VisualChartSpaceView({
 
         {/* Row 2 (Compact Left-Aligned): Three-Tier Lifecycle Tabs + Live Mode Status + Tag Pills */}
         <div className="rs-toolbar-row">
-          <div className="rs-segmented" role="tablist" aria-label="可视画布范围切换">
+          <div className="rs-segmented" role="tablist" aria-label={t('mind.charts.space.scopeTablistAria')}>
             <button
               type="button"
               role="tab"
-              aria-label={`当前对话 (${sessionWidgets.length})`}
-              title="当前对话"
+              aria-label={t('mind.charts.space.tabSessionCount', { count: sessionWidgets.length })}
+              title={t('mind.charts.space.tabSession')}
               aria-selected={subTab === 'session'}
               className="rs-segmented-item"
               data-active={subTab === 'session'}
@@ -1352,15 +1433,15 @@ export function VisualChartSpaceView({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="messageSquare"
-                label={`当前对话 (${sessionWidgets.length})`}
+                label={t('mind.charts.space.tabSessionCount', { count: sessionWidgets.length })}
                 size={12}
               />
             </button>
             <button
               type="button"
               role="tab"
-              aria-label={`全部历史 (${allCharts.length})`}
-              title="全部历史"
+              aria-label={t('mind.charts.space.tabHistoryCount', { count: allCharts.length })}
+              title={t('mind.charts.space.tabHistory')}
               aria-selected={subTab === 'history'}
               className="rs-segmented-item"
               data-active={subTab === 'history'}
@@ -1370,15 +1451,15 @@ export function VisualChartSpaceView({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="clock"
-                label={`全部历史 (${allCharts.length})`}
+                label={t('mind.charts.space.tabHistoryCount', { count: allCharts.length })}
                 size={12}
               />
             </button>
             <button
               type="button"
               role="tab"
-              aria-label={`收藏图表库 (${starredCharts.length})`}
-              title="收藏图表库"
+              aria-label={t('mind.charts.space.tabSavedCount', { count: starredCharts.length })}
+              title={t('mind.charts.space.tabSaved')}
               aria-selected={subTab === 'saved'}
               className="rs-segmented-item"
               data-active={subTab === 'saved'}
@@ -1388,7 +1469,7 @@ export function VisualChartSpaceView({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="star"
-                label={`收藏图表库 (${starredCharts.length})`}
+                label={t('mind.charts.space.tabSavedCount', { count: starredCharts.length })}
                 size={12}
               />
             </button>
@@ -1427,23 +1508,23 @@ export function VisualChartSpaceView({
                 type="button"
                 className="rs-btn rs-btn-pill"
                 data-active={tagFilter === '' ? 'true' : 'false'}
-                aria-label="全部标签"
-                title="显示全部标签"
+                aria-label={t('mind.charts.space.allTagsAria')}
+                title={t('mind.charts.space.allTagsTitle')}
                 onClick={() => setTagFilter('')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label="全部标签" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={t('mind.charts.space.allTagsLabel')} size={11.5} />
               </button>
-              {allStarredTags.map((t) => (
+              {allStarredTags.map((tag) => (
                 <button
-                  key={t}
+                  key={tag}
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  data-active={tagFilter === t ? 'true' : 'false'}
-                  aria-label={`筛选标签 ${t}`}
-                  title={`按标签 #${t} 筛选`}
-                  onClick={() => setTagFilter(tagFilter === t ? '' : t)}
+                  data-active={tagFilter === tag ? 'true' : 'false'}
+                  aria-label={t('mind.charts.space.filterTagAria', { tag })}
+                  title={t('mind.charts.space.filterTagTitle', { tag })}
+                  onClick={() => setTagFilter(tagFilter === tag ? '' : tag)}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${t}`} size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag}`} size={11.5} />
                 </button>
               ))}
             </>
@@ -1461,45 +1542,45 @@ export function VisualChartSpaceView({
               borderTop: '1px solid var(--rs-border)',
             }}
           >
-            <span style={{ fontSize: 12, fontWeight: 600 }}>已选 {selectedIds.length} 项</span>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{t('mind.charts.space.selectedCount', { count: selectedIds.length })}</span>
             {subTab !== 'saved' && (
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="批量收藏"
-                title="将所选图表批量标星加入收藏图表库"
+                aria-label={t('mind.charts.space.batchBookmarkAria')}
+                title={t('mind.charts.space.batchBookmarkTitle')}
                 onClick={() => void handleBatchBookmark()}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="star" label="批量收藏" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="star" label={t('mind.charts.space.batchBookmarkLabel')} size={12} />
               </button>
             )}
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="批量加入速记"
-              title="将所选图表批量加入速记板"
+              aria-label={t('mind.charts.space.batchStagingAria')}
+              title={t('mind.charts.space.batchStagingTitle')}
               onClick={() => void handleBatchAddToSynapse()}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="批量加入速记" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label={t('mind.charts.space.batchStagingLabel')} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="批量删除"
-              title="批量删除所选图表并写入删除墓碑"
+              aria-label={t('mind.charts.space.batchDeleteAria')}
+              title={t('mind.charts.space.batchDeleteTitle')}
               onClick={() => void handleBatchDelete()}
               style={{ color: 'var(--rs-danger, #dc2626)' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="批量删除" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.charts.space.batchDeleteLabel')} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="清空选择"
-              title="清空当前勾选"
+              aria-label={t('mind.charts.space.clearSelectAria')}
+              title={t('mind.charts.space.clearSelectTitle')}
               onClick={() => setSelectedIds([])}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="清空选择" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('mind.charts.space.clearSelectLabel')} size={12} />
             </button>
           </div>
         )}
@@ -1510,7 +1591,7 @@ export function VisualChartSpaceView({
         <section
           className="rs-card"
           role="region"
-          aria-label="导入图表至收藏图表库"
+          aria-label={t('mind.charts.space.importDrawerAria')}
           style={{
             padding: '12px 14px',
             display: 'flex',
@@ -1523,17 +1604,17 @@ export function VisualChartSpaceView({
             <div>
               <div style={{ fontWeight: 650, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <RsIcon name="upload" mode={ui.iconStyle} size={14.5} />
-                <span>导入外部 SVG / HTML 图表至收藏图表库</span>
+                <span>{t('mind.charts.space.importDrawerHeading')}</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-                支持选择本地 <code>.svg</code> / <code>.html</code> 文件或直接粘贴内联代码，自动执行安全清洗并在下方沙盒实时预览
+                {t('mind.charts.space.importDrawerDescBefore')} <code>.svg</code> / <code>.html</code> {t('mind.charts.space.importDrawerDescAfter')}
               </div>
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭导入图表面板"
-              title="关闭"
+              aria-label={t('mind.charts.space.importDrawerCloseAria')}
+              title={t('common.action.close')}
               onClick={() => setImportModalOpen(false)}
               style={{ padding: 4 }}
             >
@@ -1542,8 +1623,8 @@ export function VisualChartSpaceView({
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <label className="rs-btn rs-btn-secondary" title="选择本地 .svg 或 .html 图表文件" style={{ cursor: 'pointer' }}>
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label="选择 .svg / .html 文件" size={12} />
+            <label className="rs-btn rs-btn-secondary" title={t('mind.charts.space.chooseFileTitle')} style={{ cursor: 'pointer' }}>
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label={t('mind.charts.space.chooseFileLabel')} size={12} />
               <input
                 type="file"
                 accept=".svg,.html,.htm,image/svg+xml,text/html"
@@ -1554,30 +1635,30 @@ export function VisualChartSpaceView({
             <input
               type="text"
               className="rs-input"
-              aria-label="导入图表标题"
-              placeholder="图表标题（必填，选文件时可自动回填）"
+              aria-label={t('mind.charts.space.importTitleAria')}
+              placeholder={t('mind.charts.space.importTitlePlaceholder')}
               value={importTitle}
               onChange={(e) => setImportTitle(e.target.value)}
               style={{ flex: '2 1 180px', minWidth: 140 }}
             />
             <select
               className="rs-input"
-              aria-label="导入图表类型"
+              aria-label={t('mind.charts.space.importKindAria')}
               value={importKind}
               onChange={(e) => setImportKind(e.target.value as VisualChartKind)}
               style={{ width: 'auto', minWidth: 110 }}
             >
-              {(Object.entries(KIND_LABELS) as Array<[VisualChartKind, string]>).map(([k, lbl]) => (
+              {(Object.entries(KIND_LABEL_KEYS) as Array<[VisualChartKind, VisualChartKindKey]>).map(([k, key]) => (
                 <option key={k} value={k}>
-                  {lbl}
+                  {t(key)}
                 </option>
               ))}
             </select>
             <input
               type="text"
               className="rs-input"
-              aria-label="导入图表标签"
-              placeholder="初始 #标签（空格分隔）"
+              aria-label={t('mind.charts.space.importTagsAria')}
+              placeholder={t('mind.charts.space.importTagsPlaceholder')}
               value={importTagsText}
               onChange={(e) => setImportTagsText(e.target.value)}
               style={{ flex: '1 1 130px', minWidth: 120 }}
@@ -1587,8 +1668,8 @@ export function VisualChartSpaceView({
           <input
             type="text"
             className="rs-input"
-            aria-label="导入图表要点摘要"
-            placeholder="可选：一句话核心要点摘要（便于全域检索与加入速记）"
+            aria-label={t('mind.charts.space.importSummaryAria')}
+            placeholder={t('mind.charts.space.importSummaryPlaceholder')}
             value={importSummary}
             onChange={(e) => setImportSummary(e.target.value)}
           />
@@ -1596,8 +1677,8 @@ export function VisualChartSpaceView({
           <textarea
             rows={5}
             className="rs-input"
-            aria-label="粘贴图表 SVG 或 HTML 代码"
-            placeholder={'粘贴 <svg viewBox="0 0 680 240">...</svg> 或语义化 HTML/CSS 片段（自动剥离 <script> 脚本）'}
+            aria-label={t('mind.charts.space.importCodeAria')}
+            placeholder={t('mind.charts.space.importCodePlaceholder')}
             value={importCode}
             onChange={(e) => setImportCode(e.target.value)}
             style={{ width: '100%', fontFamily: 'var(--rs-font-mono)', fontSize: 12, resize: 'vertical' }}
@@ -1616,12 +1697,12 @@ export function VisualChartSpaceView({
                   gap: 6,
                 }}
               >
-                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>实时安全沙盒预览</span>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('mind.charts.space.livePreviewHeading')}</span>
                 <VisualWidgetSandbox widgetCode={sanitizedImportPreview} scheme={scheme} maxHeight={260} />
               </div>
             ) : (
               <div role="alert" style={{ fontSize: 12, color: 'var(--rs-danger, #dc2626)' }}>
-                当前内容未通过安全清洗（可能仅包含不受支持的脚本标签或内容为空），请提供有效的 SVG 或 HTML/CSS 标记。
+                {t('mind.charts.space.invalidPreviewAlert')}
               </div>
             )
           )}
@@ -1630,25 +1711,25 @@ export function VisualChartSpaceView({
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="取消导入图表"
-              title="取消"
+              aria-label={t('mind.charts.space.cancelImportAria')}
+              title={t('common.action.cancel')}
               onClick={() => setImportModalOpen(false)}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={importingBusy || !importTitle.trim() || !sanitizedImportPreview}
-              aria-label="保存至收藏库"
-              title="保存图表至收藏图表库"
+              aria-label={t('mind.charts.space.saveToLibraryAria')}
+              title={t('mind.charts.space.saveToLibraryTitle')}
               onClick={() => void handleConfirmImportChart()}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="save"
-                label={importingBusy ? '正在保存…' : '保存至收藏库'}
+                label={importingBusy ? t('mind.charts.space.savingLabel') : t('mind.charts.space.saveToLibraryLabel')}
                 size={12}
               />
             </button>
@@ -1663,24 +1744,24 @@ export function VisualChartSpaceView({
             style={{ padding: '24px 18px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}
           >
             <RsIcon name="charts" mode={ui.iconStyle} size={26} />
-            <div style={{ fontWeight: 600, fontSize: 14 }}>当前对话暂无可视画布内容</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{t('mind.charts.space.emptySessionTitle')}</div>
             <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', maxWidth: 420 }}>
               {chatSettings.visualReplyMode === 'off'
-                ? '当前已关闭「可视化回复生成」。点击下方按钮开启「按需生成」或「每轮必带」后，AI 会在回答时自动绘制可视化图解。'
-                : '在 DSH 对话中提问概念讲解、流程架构、方案对比或数据拆解时，AI 生成的可视化回复图表会自动汇总在此处。'}
+                ? t('mind.charts.space.emptySessionOffDesc')
+                : t('mind.charts.space.emptySessionOnDesc')}
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="前往可视化回复设置"
-              title="前往可视化回复设置"
+              aria-label={t('mind.charts.space.configureVisualReplyAria')}
+              title={t('mind.charts.space.configureVisualReplyAria')}
               onClick={handleJumpToSettings}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="sliders"
-                label="配置可视化回复"
+                label={t('mind.charts.space.configureVisualReplyLabel')}
                 size={12.5}
               />
             </button>
@@ -1696,12 +1777,12 @@ export function VisualChartSpaceView({
                     <input
                       type="checkbox"
                       checked={checked}
-                      aria-label={`选择图表 ${w.title}`}
+                      aria-label={t('mind.charts.space.selectChartAria', { title: w.title })}
                       onChange={(e) =>
                         setSelectedIds((prev) => (e.target.checked ? [...prev, w.id] : prev.filter((x) => x !== w.id)))
                       }
                     />
-                    <span>选择此图表</span>
+                    <span>{t('mind.charts.space.selectChartLabel')}</span>
                   </label>
                   <VisualReplyCard
                     uiStore={uiStore}
@@ -1729,11 +1810,11 @@ export function VisualChartSpaceView({
             style={{ padding: '24px 18px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}
           >
             <RsIcon name="clock" mode={ui.iconStyle} size={24} />
-            <div style={{ fontWeight: 600, fontSize: 14 }}>全部历史暂无图表记录</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{t('mind.charts.space.emptyHistoryTitle')}</div>
             <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', maxWidth: 420 }}>
               {chatSettings.visualAutoSaveHistory
-                ? '当「自动保存历史对话图表」处于开启状态时，各次对话生成的图表均会自动归档至此，切换会话或重启 DSH 随时可查。'
-                : '当前已在回复设置中关闭「自动保存历史对话图表」，仅手动收藏或导入的图表会保留在库中。'}
+                ? t('mind.charts.space.emptyHistoryAutoOnDesc')
+                : t('mind.charts.space.emptyHistoryAutoOffDesc')}
             </div>
           </div>
         ) : (
@@ -1746,12 +1827,12 @@ export function VisualChartSpaceView({
                     <input
                       type="checkbox"
                       checked={checked}
-                      aria-label={`选择图表 ${c.title}`}
+                      aria-label={t('mind.charts.space.selectChartAria', { title: c.title })}
                       onChange={(e) =>
                         setSelectedIds((prev) => (e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id)))
                       }
                     />
-                    <span>选择此图表</span>
+                    <span>{t('mind.charts.space.selectChartLabel')}</span>
                   </label>
                   <VisualReplyCard
                     uiStore={uiStore}
@@ -1775,18 +1856,18 @@ export function VisualChartSpaceView({
           style={{ padding: '24px 18px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}
         >
           <RsIcon name="star" mode={ui.iconStyle} size={24} />
-          <div style={{ fontWeight: 600, fontSize: 14 }}>收藏图表库暂无匹配内容</div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>{t('mind.charts.space.emptySavedTitle')}</div>
           <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', maxWidth: 420 }}>
-            在任意可视化回复卡片上点击「收藏图表」，或点击右上角「导入图表」选择本地 SVG / HTML 文件即可跨会话沉淀至此。
+            {t('mind.charts.space.emptySavedDesc')}
           </div>
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="打开导入图表面板"
-            title="导入本地 SVG / HTML 图表"
+            aria-label={t('mind.charts.space.openImportAria')}
+            title={t('mind.charts.space.openImportTitle')}
             onClick={() => setImportModalOpen(true)}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label="导入图表" size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label={t('mind.charts.space.importBtnLabel')} size={12} />
           </button>
         </div>
       ) : (
@@ -1799,12 +1880,12 @@ export function VisualChartSpaceView({
                   <input
                     type="checkbox"
                     checked={checked}
-                    aria-label={`选择图表 ${c.title}`}
+                    aria-label={t('mind.charts.space.selectChartAria', { title: c.title })}
                     onChange={(e) =>
                       setSelectedIds((prev) => (e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id)))
                     }
                   />
-                  <span>选择此图表</span>
+                  <span>{t('mind.charts.space.selectChartLabel')}</span>
                 </label>
                 <VisualReplyCard
                   uiStore={uiStore}

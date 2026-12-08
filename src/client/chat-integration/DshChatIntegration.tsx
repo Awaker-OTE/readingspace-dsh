@@ -7,6 +7,7 @@ import type {
   MindMapNode,
   OptimizedHighlight,
 } from '../../core/types.ts'
+import { useI18n } from '../../i18n/store.ts'
 import { rsApi } from '../api.ts'
 import { FloatingMiniDock, FloatingPomodoroMiniWindow, ReadingSpaceNoticeBanner } from '../FloatingMiniDock.tsx'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
@@ -506,6 +507,7 @@ export function DshAssistantTurnClipButton({
   onOpenReaderWorkspace: () => void
 }) {
   ensureRsThemeStyles()
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
 
@@ -563,7 +565,7 @@ export function DshAssistantTurnClipButton({
   }
 
   const resolveCurrentTurn = (): ExtractedChatTurn | null => {
-    const turns = extractTurnsFromChatSnapshot(getSnapshot())
+    const turns = extractTurnsFromChatSnapshot(getSnapshot(), locale)
     if (turns.length === 0) return null
     const domTurn = resolveDomTurnNumber()
     if (typeof domTurn === 'number') {
@@ -641,12 +643,12 @@ export function DshAssistantTurnClipButton({
     const turn = resolveCurrentTurn()
     const bodyMd = turn
       ? includeQuestion && turn.userText
-        ? `## 提问\n\n${turn.userText}\n\n---\n\n## DeepSeek 回答\n\n${turn.assistantText}`
+        ? t('chat.integration.clipQuestionHeading', { question: turn.userText, answer: turn.assistantText })
         : turn.assistantText
       : domFallback
 
     if (!bodyMd.trim()) {
-      uiStore.showToast('未提取到本轮回答文本')
+      uiStore.showToast(t('chat.integration.noTurnText'))
       return
     }
 
@@ -654,21 +656,21 @@ export function DshAssistantTurnClipButton({
       (turn?.userText || bodyMd)
         .split('\n')
         .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
-        .find((l) => l.length >= 2) || 'DeepSeek 对话精选'
+        .find((l) => l.length >= 2) || t('chat.integration.defaultClipName')
     const rawTitle = firstMeaningfulLine.slice(0, 32)
     const turnTag = turn?.turnNumber ?? 1
     const sourceUrl = sessionId ? `dsh://session/${sessionId}#turn=${turnTag}` : undefined
 
     const { archive } = await rsApi.createArchive({
-      title: `对话剪藏 · ${rawTitle}`,
+      title: t('chat.integration.clipArchiveTitle', { title: rawTitle }),
       author: 'DeepSeek Conversation',
       itemType: 'article',
       sourceUrl,
       content: bodyMd,
-      tags: ['DSH对话', 'DSH对话剪藏'],
+      tags: [t('chat.panels.reply.tagDshChat'), t('chat.integration.tagDshClip')],
     })
     uiStore.bumpRefresh()
-    uiStore.showToast(`已剪藏入库：《${archive.title}》`)
+    uiStore.showToast(t('chat.integration.toastClipped', { title: archive.title }))
   }
 
   const handlePushTurnToSynapse = async () => {
@@ -678,14 +680,14 @@ export function DshAssistantTurnClipButton({
     const text = (turn?.assistantText || domFallback).trim()
     if (!text) return
     await rsApi.upsertSynapse({
-      title: `对话摘录 · ${(turn?.userText || text).slice(0, 18)}`,
+      title: t('chat.integration.synapseExcerptTitle', { title: (turn?.userText || text).slice(0, 18) }),
       content: text.slice(0, 1200),
-      sourceTitle: 'DeepSeek 对话',
+      sourceTitle: t('chat.integration.sourceDshChat'),
       selected: true,
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast('已加入速记')
+    uiStore.showToast(t('chat.panels.result.addedToStaging'))
   }
 
   const handleSpeakTurn = () => {
@@ -694,13 +696,13 @@ export function DshAssistantTurnClipButton({
     const turn = resolveCurrentTurn()
     const text = (turn?.assistantText || domFallback).trim()
     if (!text) {
-      uiStore.showToast('本轮暂无可朗读文本')
+      uiStore.showToast(t('chat.integration.noSpeakText'))
       return
     }
     uiStore.playTrackNow({
       id: `dsh-turn:${sessionId || 'cur'}:${messageId || turn?.finalMessageId || turn?.turnNumber || Date.now()}`,
-      title: `对话朗读 · ${(turn?.userText || text).slice(0, 18)}`,
-      sourceTitle: 'DeepSeek 对话',
+      title: t('chat.integration.speakTurnTitle', { title: (turn?.userText || text).slice(0, 18) }),
+      sourceTitle: t('chat.integration.sourceDshChat'),
       text,
     })
   }
@@ -712,12 +714,12 @@ export function DshAssistantTurnClipButton({
     const bodyText = (
       turn
         ? turn.userText
-          ? `提问：${turn.userText}\n\n回答：\n${turn.assistantText}`
+          ? t('chat.integration.mindMapSourceQA', { question: turn.userText, answer: turn.assistantText })
           : turn.assistantText
         : domFallback
     ).trim()
     if (!bodyText) {
-      uiStore.showToast('本轮暂无可提炼导图的文本')
+      uiStore.showToast(t('chat.integration.noMindMapText'))
       return
     }
     const shortTitle =
@@ -725,19 +727,19 @@ export function DshAssistantTurnClipButton({
         .split('\n')
         .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
         .find((l) => l.length >= 2)
-        ?.slice(0, 22) || '对话脉络导图'
-    uiStore.showToast('正在从本轮对话自动生成思维导图…')
+        ?.slice(0, 22) || t('chat.integration.defaultMindMapShortTitle')
+    uiStore.showToast(t('chat.integration.toastGeneratingMindMap'))
     try {
       const res = await rsApi.autoGenerateMindMap({
         sourceText: bodyText,
-        scopeLabel: '本轮对话',
-        title: `对话导图 · ${shortTitle}`,
+        scopeLabel: t('chat.integration.mindMapScope'),
+        title: t('chat.integration.mindMapDocTitle', { title: shortTitle }),
         modelOverride: ui.mindMapModelOverride ?? null,
       })
       uiStore.bumpRefresh()
       uiStore.revealMindMapSmart(res.mindMap.id)
       if (inline && uiStore.getSnapshot().activeSpace === 'mind') uiStore.openMiniPanel('mind')
-      uiStore.showToast(`已生成对话导图：《${res.mindMap.title}》`)
+      uiStore.showToast(t('chat.integration.toastMindMapGenerated', { title: res.mindMap.title }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     }
@@ -789,12 +791,12 @@ export function DshAssistantTurnClipButton({
     const turn = resolveCurrentTurn()
     const replyText = (turn?.assistantText || domFallback).trim()
     if (!replyText) {
-      uiStore.showToast('本轮回答暂无可解析的文本')
+      uiStore.showToast(t('chat.integration.noParsableReply'))
       return
     }
     const branches = parseReplyToMindMapBranches(replyText)
     if (branches.length === 0) {
-      uiStore.showToast('未在回答中检测到 Mermaid 导图或层级列表，可使用「生成导图」或「定点流转图文」')
+      uiStore.showToast(t('chat.integration.noMermaidOrOutline'))
       return
     }
     const shortTitle =
@@ -802,7 +804,7 @@ export function DshAssistantTurnClipButton({
         .split('\n')
         .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
         .find((l) => l.length >= 2)
-        ?.slice(0, 26) || '对话推演导图'
+        ?.slice(0, 26) || t('chat.integration.defaultWritebackTitle')
 
     uiStore.openMindMapWritebackModal({
       id: `turn-wb-${Date.now()}`,
@@ -840,7 +842,7 @@ export function DshAssistantTurnClipButton({
     }
 
     if (!replyText && storedImgs.length === 0 && !matchingVisual) {
-      uiStore.showToast('本轮暂无可流转的文本、图片或可视化图表')
+      uiStore.showToast(t('chat.integration.noTransferableContent'))
       return
     }
 
@@ -851,17 +853,19 @@ export function DshAssistantTurnClipButton({
         .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
         .find((l) => l.length >= 2)
         ?.slice(0, 32) ||
-      'DeepSeek 对话内容'
+      t('chat.integration.defaultTransferTitle')
 
     uiStore.openTransferModal(
       {
         title: shortTitle,
         content: replyText ? replyText.slice(0, 1200) : shortTitle,
-        sourceTitle: resolvedTurnNum ? `DSH 对话 #${resolvedTurnNum}` : 'DSH 对话',
+        sourceTitle: resolvedTurnNum
+          ? t('chat.integration.sourceDshChatTurn', { turn: resolvedTurnNum })
+          : t('chat.integration.sourceDshChatPlain'),
         images: storedImgs.length > 0 ? storedImgs : undefined,
         widgetCode: matchingVisual?.widgetCode,
         widgetKind: matchingVisual?.kind,
-        tags: ['DSH对话'],
+        tags: [t('chat.panels.reply.tagDshChat')],
       },
       'mind',
     )
@@ -883,14 +887,14 @@ export function DshAssistantTurnClipButton({
       }
     }
     return (
-      <div className="rs-chat-prompt-choices" aria-label="本条回答操作" aria-busy={inlineBusy}>
+      <div className="rs-chat-prompt-choices" aria-label={t('chat.integration.inlineActionsAria')} aria-busy={inlineBusy}>
         {([
-          ['仅存回答', 'clip', () => handleClipTurn(false)],
-          ['加入速记', 'synapse', handlePushTurnToSynapse],
-          ['生成导图', 'mind', handleAutoGenerateTurnMindMap],
-          ['朗读回答', 'volume', handleSpeakTurn],
-        ] as const).map(([label, icon, operation]) => (
-          <button key={label} type="button" className="rs-btn rs-btn-secondary" aria-label={label} title={label}
+          ['clip-answer', t('chat.integration.actionClipAnswerOnly'), 'clip', () => handleClipTurn(false)],
+          ['add-staging', t('nav.staging.addToBoard'), 'synapse', handlePushTurnToSynapse],
+          ['gen-mind', t('chat.turnActions.generateMindMap'), 'mind', handleAutoGenerateTurnMindMap],
+          ['speak-answer', t('chat.integration.actionSpeakAnswer'), 'volume', handleSpeakTurn],
+        ] as const).map(([key, label, icon, operation]) => (
+          <button key={key} type="button" className="rs-btn rs-btn-secondary" aria-label={label} title={label}
             disabled={inlineBusy} onClick={() => void run(operation)}>
             <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={icon} label={label} />
           </button>
@@ -908,8 +912,8 @@ export function DshAssistantTurnClipButton({
       <button
         type="button"
         onClick={() => setMenuOpen((v) => !v)}
-        aria-label="ReadingSpace 回答操作菜单"
-        title="打开 ReadingSpace 菜单（剪藏 / 导图 / 速记 / 朗读）"
+        aria-label={t('chat.integration.turnMenuAria')}
+        title={t('chat.integration.turnMenuTitle')}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -968,101 +972,101 @@ export function DshAssistantTurnClipButton({
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="剪藏问答"
-              title="剪藏本轮提问与回答至藏书文献"
+              aria-label={t('chat.integration.actionClipQA')}
+              title={t('chat.integration.actionClipQATitle')}
               onClick={() => void handleClipTurn(true)}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="clip" label="剪藏问答" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="clip" label={t('chat.integration.actionClipQA')} size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="仅存回答"
-              title="仅将本轮回答正文剪藏至藏书文献"
+              aria-label={t('chat.integration.actionClipAnswerOnly')}
+              title={t('chat.integration.actionClipAnswerOnlyTitle')}
               onClick={() => void handleClipTurn(false)}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="fileText" label="仅存回答" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="fileText" label={t('chat.integration.actionClipAnswerOnly')} size={13.5} />
             </button>
             {sessionId && (
               <button
                 type="button"
                 className="rs-nav-item"
-                aria-label="对话导出"
-                title="勾选当前会话的多轮问答合并导出至藏书文献"
+                aria-label={t('chat.integration.actionChatExport')}
+                title={t('chat.integration.actionChatExportTitle')}
                 onClick={() => {
                   setMenuOpen(false)
                   uiStore.openMultiTurnClipDrawer(sessionId)
                 }}
                 style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
               >
-                <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="archive" label="对话导出" size={13.5} />
+                <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="archive" label={t('chat.integration.actionChatExport')} size={13.5} />
               </button>
             )}
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="生成导图"
-              title="根据本轮问答自动提炼思维导图"
+              aria-label={t('chat.turnActions.generateMindMap')}
+              title={t('chat.integration.actionGenMindTitle')}
               onClick={() => void handleAutoGenerateTurnMindMap()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="mind" label="生成导图" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="mind" label={t('chat.turnActions.generateMindMap')} size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="导图授权写回"
-              title="打开三模式授权写回面板（追加到指定节点 / 覆盖整张导图［带撤回］ / 另存为新导图）"
+              aria-label={t('chat.integration.actionMindWriteback')}
+              title={t('chat.integration.actionMindWritebackTitle')}
               onClick={() => handleApplyReplyToActiveMindMap()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label="导图授权写回" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="gitMerge" label={t('chat.integration.actionMindWriteback')} size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="定点流转图文"
-              title="提取本轮回答、配图或可视化图表，定点挂入导图指定节点、文献批注、闪念或速记板"
+              aria-label={t('chat.integration.actionTransferMedia')}
+              title={t('chat.integration.actionTransferMediaTitle')}
               onClick={() => void handleTransferTurnMediaAndText()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="crop" label="定点流转图文" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="crop" label={t('chat.integration.actionTransferMedia')} size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="加入速记"
-              title="将本轮回答加入速记板"
+              aria-label={t('nav.staging.addToBoard')}
+              title={t('chat.integration.actionAddStagingTitle')}
               onClick={() => void handlePushTurnToSynapse()}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="synapse" label="加入速记" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="synapse" label={t('nav.staging.addToBoard')} size={13.5} />
             </button>
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="朗读回答"
-              title="朗读本轮回答"
+              aria-label={t('chat.integration.actionSpeakAnswer')}
+              title={t('chat.integration.actionSpeakAnswerTitle')}
               onClick={handleSpeakTurn}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="volume" label="朗读回答" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="volume" label={t('chat.integration.actionSpeakAnswer')} size={13.5} />
             </button>
             <div style={{ height: 1, background: 'var(--rs-border)', margin: '3px 4px' }} />
             <button
               type="button"
               className="rs-nav-item"
-              aria-label="打开空间"
-              title="打开 ReadingSpace 阅读空间"
+              aria-label={t('chat.integration.actionOpenSpace')}
+              title={t('chat.integration.actionOpenSpaceTitle')}
               onClick={() => {
                 setMenuOpen(false)
                 onOpenReaderWorkspace()
               }}
               style={{ justifyContent: 'flex-start', padding: '6px 10px', fontSize: 12.5 }}
             >
-              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="arrowUpRight" label="打开空间" size={13.5} />
+              <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon="arrowUpRight" label={t('chat.integration.actionOpenSpace')} size={13.5} />
             </button>
           </div>,
           document.body,
@@ -1085,21 +1089,23 @@ function MultiTurnClipModal({
   getSnapshot: (sid: string) => unknown
   onOpenReader: (archiveId: string) => void
 }) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
-  const turns = extractTurnsFromChatSnapshot(getSnapshot(sessionId))
-  const [selectedTurns, setSelectedTurns] = useState<number[]>(() => turns.map((t) => t.turnNumber))
+  const turns = extractTurnsFromChatSnapshot(getSnapshot(sessionId), locale)
+  const [selectedTurns, setSelectedTurns] = useState<number[]>(() => turns.map((turn) => turn.turnNumber))
   const [includeReasoning, setIncludeReasoning] = useState(false)
   const [includeTools, setIncludeTools] = useState(false)
+  const titleTouchedRef = useRef(false)
   const [customTitle, setCustomTitle] = useState(
-    () => `对话精选 · ${(turns[0]?.userText || 'DeepSeek 深度研讨').slice(0, 22)}`,
+    () => t('chat.integration.multiTitlePrefix', { title: (turns[0]?.userText || t('chat.integration.multiDefaultSeed')).slice(0, 22) }),
   )
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (turns.length > 0 && selectedTurns.length === 0) {
-      setSelectedTurns(turns.map((t) => t.turnNumber))
-      if (turns[0]?.userText && customTitle === '对话精选 · DeepSeek 深度研讨') {
-        setCustomTitle(`对话精选 · ${turns[0].userText.slice(0, 22)}`)
+      setSelectedTurns(turns.map((turn) => turn.turnNumber))
+      if (turns[0]?.userText && !titleTouchedRef.current) {
+        setCustomTitle(t('chat.integration.multiTitlePrefix', { title: turns[0].userText.slice(0, 22) }))
       }
     }
   }, [turns.length, sessionId])
@@ -1111,33 +1117,42 @@ function MultiTurnClipModal({
   }
 
   const handleSaveBundle = async () => {
-    const chosen = turns.filter((t) => selectedTurns.includes(t.turnNumber))
+    const chosen = turns.filter((turn) => selectedTurns.includes(turn.turnNumber))
     if (chosen.length === 0) return
     setSaving(true)
     try {
-      const sections = chosen.map((t) => {
-        const parts = [`## 第 ${t.turnNumber} 轮 · 提问\n\n${t.userText || '（无）'}`]
-        if (includeReasoning && t.reasoningText) {
-          parts.push(`> **深度思考摘要**\n> ${t.reasoningText.replace(/\n/g, '\n> ')}`)
+      const sections = chosen.map((turn) => {
+        const parts = [
+          t('chat.integration.multiTurnQuestion', {
+            turn: turn.turnNumber,
+            question: turn.userText || t('chat.integration.multiEmpty'),
+          }),
+        ]
+        if (includeReasoning && turn.reasoningText) {
+          parts.push(`> **${t('chat.integration.multiReasoningHeading')}**\n> ${turn.reasoningText.replace(/\n/g, '\n> ')}`)
         }
-        if (includeTools && t.toolSummaryText) {
-          parts.push(`> **工具调用摘要**\n> ${t.toolSummaryText.replace(/\n/g, '\n> ')}`)
+        if (includeTools && turn.toolSummaryText) {
+          parts.push(`> **${t('chat.integration.multiToolsHeading')}**\n> ${turn.toolSummaryText.replace(/\n/g, '\n> ')}`)
         }
-        parts.push(`### 回答\n\n${t.assistantText || '（无）'}`)
+        parts.push(
+          t('chat.integration.multiAnswerHeading', {
+            answer: turn.assistantText || t('chat.integration.multiEmpty'),
+          }),
+        )
         return parts.join('\n\n')
       })
 
       const { archive } = await rsApi.createArchive({
-        title: customTitle.trim() || 'DeepSeek 多轮对话精选',
+        title: customTitle.trim() || t('chat.integration.multiFallbackArchiveTitle'),
         author: 'DeepSeek Session',
         itemType: 'book',
         sourceUrl: `dsh://session/${sessionId}#turn=${chosen[0].turnNumber}`,
         content: sections.join('\n\n---\n\n'),
-        tags: ['DSH对话', 'DSH多轮精选'],
+        tags: [t('chat.panels.reply.tagDshChat'), t('chat.integration.tagDshMultiClip')],
       })
       uiStore.closeMultiTurnClipDrawer()
       uiStore.bumpRefresh()
-      uiStore.showToast(`已打包 ${chosen.length} 轮对话入库：《${archive.title}》`)
+      uiStore.showToast(t('chat.integration.toastMultiSaved', { count: chosen.length, title: archive.title }))
       onOpenReader(archive.id)
     } finally {
       setSaving(false)
@@ -1145,16 +1160,25 @@ function MultiTurnClipModal({
   }
 
   const handleSpeakSelectedTurns = () => {
-    const chosen = turns.filter((t) => selectedTurns.includes(t.turnNumber))
+    const chosen = turns.filter((turn) => selectedTurns.includes(turn.turnNumber))
     if (chosen.length === 0) return
     const combinedText = chosen
-      .map((t) => `第 ${t.turnNumber} 轮提问：${t.userText}。回答：${t.assistantText}`)
-      .join('。\n\n')
+      .map((turn) =>
+        t('chat.integration.multiSpeakTurn', {
+          turn: turn.turnNumber,
+          question: turn.userText,
+          answer: turn.assistantText,
+        }),
+      )
+      .join('\n\n')
     uiStore.closeMultiTurnClipDrawer()
     uiStore.playTrackNow({
       id: `dsh-multi:${sessionId}:${Date.now()}`,
-      title: `${customTitle.trim() || '多轮对话'} (${chosen.length} 轮)`,
-      sourceTitle: 'DeepSeek 多轮会话',
+      title: t('chat.integration.multiSpeakTrackTitle', {
+        title: customTitle.trim() || t('chat.integration.multiSpeakFallbackTitle'),
+        count: chosen.length,
+      }),
+      sourceTitle: t('chat.integration.multiSpeakSourceTitle'),
       text: combinedText,
     })
   }
@@ -1189,13 +1213,13 @@ function MultiTurnClipModal({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontWeight: 650, fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <RsIcon name="archive" mode={ui.iconStyle} size={15.5} />
-            <span>对话导出</span>
+            <span>{t('chat.integration.actionChatExport')}</span>
           </div>
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
-            aria-label="关闭窗口"
-            title="关闭窗口"
+            aria-label={t('chat.writeback.closeWindowAria')}
+            title={t('chat.writeback.closeWindowAria')}
             onClick={() => uiStore.closeMultiTurnClipDrawer()}
             style={{ padding: '4px 7px' }}
           >
@@ -1207,8 +1231,11 @@ function MultiTurnClipModal({
           type="text"
           className="rs-input"
           value={customTitle}
-          onChange={(e) => setCustomTitle(e.target.value)}
-          placeholder="输入归档文献标题…"
+          onChange={(e) => {
+            titleTouchedRef.current = true
+            setCustomTitle(e.target.value)
+          }}
+          placeholder={t('chat.integration.multiTitlePlaceholder')}
         />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
@@ -1219,7 +1246,7 @@ function MultiTurnClipModal({
               onChange={(e) => setIncludeReasoning(e.target.checked)}
               style={{ accentColor: 'var(--rs-accent)' }}
             />
-            <span>附带深度思考（Reasoning）</span>
+            <span>{t('chat.integration.multiIncludeReasoning')}</span>
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--rs-ink-2)', cursor: 'pointer' }}>
             <input
@@ -1228,7 +1255,7 @@ function MultiTurnClipModal({
               onChange={(e) => setIncludeTools(e.target.checked)}
               style={{ accentColor: 'var(--rs-accent)' }}
             />
-            <span>附带工具调用摘要（Tool Summary）</span>
+            <span>{t('chat.integration.multiIncludeTools')}</span>
           </label>
         </div>
 
@@ -1243,11 +1270,11 @@ function MultiTurnClipModal({
             maxHeight: 340,
           }}
         >
-          {turns.map((t) => {
-            const checked = selectedTurns.includes(t.turnNumber)
+          {turns.map((turn) => {
+            const checked = selectedTurns.includes(turn.turnNumber)
             return (
               <label
-                key={t.turnNumber}
+                key={turn.turnNumber}
                 style={{
                   display: 'flex',
                   alignItems: 'flex-start',
@@ -1263,12 +1290,15 @@ function MultiTurnClipModal({
                 <input
                   type="checkbox"
                   checked={checked}
-                  onChange={() => toggleTurn(t.turnNumber)}
+                  onChange={() => toggleTurn(turn.turnNumber)}
                   style={{ marginTop: 3, accentColor: 'var(--rs-accent)' }}
                 />
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontWeight: 600, color: 'var(--rs-ink-1)', marginBottom: 3 }}>
-                    第 {t.turnNumber} 轮：{t.userText.slice(0, 64) || '（无提问）'}
+                    {t('chat.integration.multiTurnRowTitle', {
+                      turn: turn.turnNumber,
+                      question: turn.userText.slice(0, 64) || t('chat.integration.multiNoQuestion'),
+                    })}
                   </div>
                   <div
                     style={{
@@ -1278,7 +1308,7 @@ function MultiTurnClipModal({
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    {t.assistantText.slice(0, 96)}
+                    {turn.assistantText.slice(0, 96)}
                   </div>
                 </div>
               </label>
@@ -1286,7 +1316,7 @@ function MultiTurnClipModal({
           })}
           {turns.length === 0 && (
             <div style={{ color: 'var(--rs-ink-3)', fontSize: 12.5, padding: 14 }}>
-              当前会话暂无可打包的多轮消息记录。
+              {t('chat.integration.multiNoTurns')}
             </div>
           )}
         </div>
@@ -1296,15 +1326,15 @@ function MultiTurnClipModal({
             type="button"
             className="rs-btn rs-btn-pill"
             disabled={selectedTurns.length === 0}
-            aria-label={`朗读所选 ${selectedTurns.length} 轮`}
-            title={`朗读所选 (${selectedTurns.length} 轮)`}
+            aria-label={t('chat.integration.multiSpeakSelectedAria', { count: selectedTurns.length })}
+            title={t('chat.integration.multiSpeakSelectedLabel', { count: selectedTurns.length })}
             onClick={handleSpeakSelectedTurns}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="volume"
-              label={`朗读所选 (${selectedTurns.length} 轮)`}
+              label={t('chat.integration.multiSpeakSelectedLabel', { count: selectedTurns.length })}
               size={12.5}
             />
           </button>
@@ -1313,25 +1343,25 @@ function MultiTurnClipModal({
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="取消"
-              title="取消"
+              aria-label={t('common.action.cancel')}
+              title={t('common.action.cancel')}
               onClick={() => uiStore.closeMultiTurnClipDrawer()}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12.5} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={saving || selectedTurns.length === 0}
-              aria-label={saving ? '正在打包' : `合并保存并精读 ${selectedTurns.length} 轮`}
-              title={saving ? '正在打包…' : `合并保存并精读 (${selectedTurns.length} 轮)`}
+              aria-label={saving ? t('chat.integration.multiPackingAria') : t('chat.integration.multiSaveSelectedAria', { count: selectedTurns.length })}
+              title={saving ? t('chat.integration.multiPackingLabel') : t('chat.integration.multiSaveSelectedLabel', { count: selectedTurns.length })}
               onClick={() => void handleSaveBundle()}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="save"
-                label={saving ? '正在打包…' : `合并保存并精读 (${selectedTurns.length} 轮)`}
+                label={saving ? t('chat.integration.multiPackingLabel') : t('chat.integration.multiSaveSelectedLabel', { count: selectedTurns.length })}
                 size={12.5}
               />
             </button>
@@ -1365,6 +1395,7 @@ export function GlobalChatCompanionHost({
   onInsertReference: (item: { id: string; label: string; serializedBlock: string }, plain?: boolean) => void
 }) {
   ensureRsThemeStyles()
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
 
@@ -1519,7 +1550,7 @@ export function GlobalChatCompanionHost({
         uiStore.notifySelectionChangedForPinnedQuery({
           selectedText: text,
           context: blockContext,
-          bookTitle: 'DeepSeek 对话',
+          bookTitle: t('chat.integration.sourceDshChat'),
           filePath: `dsh-session://${sid}`,
           sourceUrl: `dsh://session/${sid}`,
           sourceKind: 'dsh',
@@ -1543,7 +1574,7 @@ export function GlobalChatCompanionHost({
       document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('selectionchange', onSelection)
     }
-  }, [getActiveSessionId, uiStore])
+  }, [getActiveSessionId, uiStore, t])
 
   const reloadOverviewNoop = async () => {
     uiStore.bumpRefresh()
@@ -1627,7 +1658,7 @@ export function GlobalChatCompanionHost({
             const token = resolveColorToken(color)
             await rsApi.upsertHighlight({
               filePath: `dsh-session://${chatSelection.sessionId}`,
-              sourceTitle: 'DeepSeek 对话摘录',
+              sourceTitle: t('chat.integration.sourceDshExcerpt'),
               sourceUrl: `dsh://session/${chatSelection.sessionId}`,
               sourceKind: 'dsh',
               cardTitle: chatSelection.selectedText.slice(0, 28),
@@ -1635,13 +1666,13 @@ export function GlobalChatCompanionHost({
               color,
               style,
               meta: chatSelection.meta,
-              tags: ['DSH对话', token.label],
+              tags: [t('chat.panels.reply.tagDshChat'), token.label],
             })
             window.getSelection()?.removeAllRanges()
             setChatSelection(null)
             uiStore.bumpRefresh()
             await refreshChatHighlights()
-            uiStore.showToast(`已在对话中标记${resolveStyleLabel(style)}并存入卡片库`)
+            uiStore.showToast(t('chat.integration.toastHighlightCreated', { style: resolveStyleLabel(style) }))
           }}
           onUpdateHighlight={async (hl, patch) => {
             if (patch.comment) {
@@ -1665,20 +1696,20 @@ export function GlobalChatCompanionHost({
             setChatSelection(null)
             uiStore.bumpRefresh()
             await refreshChatHighlights()
-            uiStore.showToast('已更新对话标注')
+            uiStore.showToast(t('chat.integration.toastHighlightUpdated'))
           }}
           onDeleteHighlight={async (hl) => {
             await rsApi.deleteHighlight(hl.id)
             setChatSelection(null)
             uiStore.bumpRefresh()
             await refreshChatHighlights()
-            uiStore.showToast('已移除对话标注')
+            uiStore.showToast(t('chat.integration.toastHighlightDeleted'))
           }}
           onQuickQuery={(preset) => {
             uiStore.openQuickQuery({
               selectedText: chatSelection.selectedText,
               context: chatSelection.context,
-              bookTitle: 'DeepSeek 对话',
+              bookTitle: t('chat.integration.sourceDshChat'),
               filePath: `dsh-session://${chatSelection.sessionId}`,
               sourceUrl: `dsh://session/${chatSelection.sessionId}`,
               sourceKind: 'dsh',
@@ -1691,7 +1722,7 @@ export function GlobalChatCompanionHost({
           onAttachMindMap={async () => {
             const created = await rsApi.upsertHighlight({
               filePath: `dsh-session://${chatSelection.sessionId}`,
-              sourceTitle: 'DeepSeek 对话摘录',
+              sourceTitle: t('chat.integration.sourceDshExcerpt'),
               sourceUrl: `dsh://session/${chatSelection.sessionId}`,
               sourceKind: 'dsh',
               cardTitle: chatSelection.selectedText.slice(0, 28),
@@ -1713,8 +1744,8 @@ export function GlobalChatCompanionHost({
             uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
             uiStore.showToast(
               attached.alreadyAttached
-                ? `该对话摘录已在导图中`
-                : `已加入导图《${attached.mindMap.title}》`,
+                ? t('chat.integration.toastMindAlreadyAttached')
+                : t('chat.integration.toastMindAttached', { title: attached.mindMap.title }),
             )
           }}
           onClipSelection={async (text) => {
@@ -1722,19 +1753,19 @@ export function GlobalChatCompanionHost({
               text
                 .split('\n')
                 .map((l) => l.replace(/[#>*_`~-]+/g, '').trim())
-                .find((l) => l.length >= 2) || 'DeepSeek 对话选段'
+                .find((l) => l.length >= 2) || t('chat.integration.defaultSelectionTitle')
             const { archive } = await rsApi.createArchive({
-              title: `对话剪藏 · ${firstLine.slice(0, 28)}`,
+              title: t('chat.integration.clipArchiveTitle', { title: firstLine.slice(0, 28) }),
               author: 'DeepSeek Conversation',
               itemType: 'article',
               sourceUrl: `dsh://session/${chatSelection.sessionId}`,
               content: text,
-              tags: ['DSH对话', 'DSH选段剪藏'],
+              tags: [t('chat.panels.reply.tagDshChat'), t('chat.integration.tagDshSelectionClip')],
             })
             window.getSelection()?.removeAllRanges()
             setChatSelection(null)
             uiStore.bumpRefresh()
-            uiStore.showToast(`已剪藏入库：《${archive.title}》`)
+            uiStore.showToast(t('chat.integration.toastClipped', { title: archive.title }))
           }}
           onAddToSynapse={async (text) => {
             const cleanText = text
@@ -1742,33 +1773,33 @@ export function GlobalChatCompanionHost({
               .replace(/\s+/g, ' ')
               .trim()
             await rsApi.upsertSynapse({
-              title: `对话摘录 · ${(cleanText || text).slice(0, 18)}`,
-              content: `“${cleanText || text}”`,
-              sourceTitle: 'DeepSeek 对话',
+              title: t('chat.integration.synapseExcerptTitle', { title: (cleanText || text).slice(0, 18) }),
+              content: t('chat.integration.synapseQuoteWrap', { text: cleanText || text }),
+              sourceTitle: t('chat.integration.sourceDshChat'),
               selected: true,
             })
             window.getSelection()?.removeAllRanges()
             setChatSelection(null)
             uiStore.bumpRefresh()
             uiStore.revealSynapseSmart()
-            uiStore.showToast('已加入速记')
+            uiStore.showToast(t('chat.panels.result.addedToStaging'))
           }}
           onSpeakText={(text) => {
             uiStore.playTrackNow({
               id: `chat-sel:${Date.now()}`,
-              title: `对话选段 · ${text.slice(0, 16)}`,
-              sourceTitle: 'DeepSeek 对话',
+              title: t('chat.integration.speakSelectionTitle', { title: text.slice(0, 16) }),
+              sourceTitle: t('chat.integration.sourceDshChat'),
               text,
             })
             setChatSelection(null)
           }}
           onInsertReference={(text) => {
-            const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
+            const rawPrefix = ui.aiPrompts?.quoteFollowUpPrefix ?? t('chat.defaults.aiPrompts.quoteFollowUpPrefix')
             const suffix = rawPrefix ? `\n\n${rawPrefix}` : '\n\n'
             onInsertReference(
               {
                 id: `chat-quote:${Date.now()}`,
-                label: `追问引用 · ${text.slice(0, 12)}`,
+                label: t('chat.integration.quoteFollowUpLabel', { title: text.slice(0, 12) }),
                 serializedBlock: `> ${text.replace(/\n/g, '\n> ')}${suffix}`,
               },
               true,
@@ -1853,13 +1884,13 @@ export function GlobalChatCompanionHost({
               <span style={{ color: 'var(--rs-accent)', display: 'inline-flex' }}>
                 <RsIcon name="bell" mode={ui.iconStyle} size={14} />
               </span>
-              <span>阅读待办提醒</span>
+              <span>{t('chat.integration.dueReminderTitle')}</span>
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭待办提醒"
-              title="关闭提醒"
+              aria-label={t('chat.integration.closeDueReminderAria')}
+              title={t('chat.integration.closeDueReminderTitle')}
               onClick={() => uiStore.setDueReminderTodo(null)}
               style={{ padding: '2px 5px' }}
             >
@@ -1876,8 +1907,8 @@ export function GlobalChatCompanionHost({
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="完成待办"
-              title="标记此阅读待办为已完成"
+              aria-label={t('chat.integration.completeTodoAria')}
+              title={t('chat.integration.completeTodoTitle')}
               style={{ padding: '5px 10px', fontSize: 11.5 }}
               onClick={async () => {
                 const target = ui.dueReminderTodo
@@ -1885,16 +1916,16 @@ export function GlobalChatCompanionHost({
                 if (!target) return
                 await rsApi.toggleTodo(target.clientNoteId, target.dueAt)
                 uiStore.bumpRefresh()
-                uiStore.showToast('已完成阅读待办')
+                uiStore.showToast(t('chat.integration.toastTodoCompleted'))
               }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="完成" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('common.action.done')} size={11.5} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="延后 15 分钟提醒"
-              title="延后 15 分钟再次提醒"
+              aria-label={t('chat.integration.snoozeAria')}
+              title={t('chat.integration.snoozeTitle')}
               style={{ padding: '5px 9px', fontSize: 11.5 }}
               onClick={async () => {
                 const target = ui.dueReminderTodo
@@ -1918,17 +1949,17 @@ export function GlobalChatCompanionHost({
                   tags: target.tags,
                 })
                 uiStore.bumpRefresh()
-                uiStore.showToast('已延后 15 分钟提醒')
+                uiStore.showToast(t('chat.integration.toastSnoozed'))
               }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label="延后 15 分钟" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label={t('chat.integration.snoozeLabel')} size={11.5} />
             </button>
             {ui.dueReminderTodo.linkedArchiveId && (
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="去阅读关联文献"
-                title="打开关联文献开始阅读"
+                aria-label={t('chat.integration.goReadAria')}
+                title={t('chat.integration.goReadTitle')}
                 style={{ padding: '5px 9px', fontSize: 11.5 }}
                 onClick={() => {
                   const arcId = ui.dueReminderTodo?.linkedArchiveId
@@ -1939,7 +1970,7 @@ export function GlobalChatCompanionHost({
                   }
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="去阅读" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label={t('chat.integration.goReadLabel')} size={11.5} />
               </button>
             )}
           </div>
@@ -1966,24 +1997,24 @@ export function GlobalChatCompanionHost({
           data-rs-chat-img-action="true"
           data-rs-ignore-anchor="true"
           className="rs-btn rs-btn-secondary"
-          aria-label="流转对话图片至 ReadingSpace"
-          title="将此图片挂入思维导图节点、文献批注、摘录卡片或速记板"
+          aria-label={t('chat.integration.transferImgAria')}
+          title={t('chat.integration.transferImgTitle')}
           onClick={async () => {
             const targetImg = hoveredChatImg.el
             setHoveredChatImg(null)
             const stored = await persistDomImageElement(targetImg)
             if (!stored) {
-              uiStore.showToast('暂无法提取该图片资源')
+              uiStore.showToast(t('chat.integration.toastImgExtractFailed'))
               return
             }
-            const altLabel = (targetImg.alt || '').trim() || '对话配图'
+            const altLabel = (targetImg.alt || '').trim() || t('chat.integration.defaultChatImgAlt')
             uiStore.openTransferModal(
               {
                 title: altLabel.slice(0, 36),
                 content: altLabel,
-                sourceTitle: 'DSH 对话图片',
+                sourceTitle: t('chat.integration.sourceDshImg'),
                 images: [stored],
-                tags: ['DSH对话', '配图'],
+                tags: [t('chat.panels.reply.tagDshChat'), t('chat.integration.tagChatImg')],
               },
               'mind',
             )
@@ -2000,7 +2031,7 @@ export function GlobalChatCompanionHost({
             boxShadow: 'var(--rs-shadow-pop)',
           }}
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转图片" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('chat.integration.transferImgLabel')} size={11.5} />
         </button>
       )}
 

@@ -3,6 +3,7 @@ import { posix } from 'node:path'
 import { unzipSync } from 'fflate'
 import { XMLParser } from 'fast-xml-parser'
 import type { EpubBookSummary, EpubTocItem } from './types.ts'
+import { translate, type LocaleId } from '../i18n/engine.ts'
 
 interface CachedEpubArchive {
   mtimeMs: number
@@ -16,7 +17,7 @@ interface CachedEpubArchive {
     description?: string
   }
   manifest: Map<string, { href: string; fullPath: string; mediaType: string; properties?: string }>
-  spine: Array<{ index: number; id: string; href: string; fullPath: string; title: string }>
+  spine: Array<{ index: number; id: string; href: string; fullPath: string; title: string; fallbackTitle?: boolean }>
   toc: EpubTocItem[]
   coverZipPath?: string
 }
@@ -112,9 +113,10 @@ const xmlParser = new XMLParser({
   removeNSPrefix: true,
 })
 
-async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
+async function loadParsedEpub(absEpubPath: string, locale: LocaleId = 'zh-CN'): Promise<CachedEpubArchive> {
+  const cacheKey = `${absEpubPath}::${locale}`
   const st = await stat(absEpubPath)
-  const hit = epubCache.get(absEpubPath)
+  const hit = epubCache.get(cacheKey)
   if (hit && hit.mtimeMs === st.mtimeMs) return hit
 
   const rawBuf = await readFile(absEpubPath)
@@ -123,7 +125,7 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
 
   const containerBytes = findZipEntry(files, 'META-INF/container.xml')
   if (!containerBytes) {
-    throw new Error('无效的 EPUB 文件：缺少 META-INF/container.xml')
+    throw new Error(translate(locale, 'host.epub.invalidMissingContainer'))
   }
   const containerXml = xmlParser.parse(decoder.decode(containerBytes)) as {
     container?: { rootfiles?: { rootfile?: unknown } }
@@ -131,12 +133,12 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
   const rootfiles = asArray(containerXml?.container?.rootfiles?.rootfile) as Array<Record<string, string>>
   const opfFullPath = normalizeZipKey(rootfiles[0]?.['@_full-path'] || '')
   if (!opfFullPath) {
-    throw new Error('无效的 EPUB 文件：未找到 OPF rootfile 路径')
+    throw new Error(translate(locale, 'host.epub.invalidMissingOpfPath'))
   }
 
   const opfBytes = findZipEntry(files, opfFullPath)
   if (!opfBytes) {
-    throw new Error(`无效的 EPUB 文件：未找到 ${opfFullPath}`)
+    throw new Error(translate(locale, 'host.epub.invalidMissingOpfFile', { path: opfFullPath }))
   }
 
   const opfDir = posix.dirname(opfFullPath) === '.' ? '' : posix.dirname(opfFullPath)
@@ -215,7 +217,7 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
     ncxFullPath = manifest.get(spineTocId)!.fullPath
   }
 
-  const spine: Array<{ index: number; id: string; href: string; fullPath: string; title: string }> = []
+  const spine: Array<{ index: number; id: string; href: string; fullPath: string; title: string; fallbackTitle?: boolean }> = []
   const pathToChapterIdx = new Map<string, number>()
 
   for (const ref of asArray(pkg.spine?.itemref) as Array<Record<string, string>>) {
@@ -226,13 +228,15 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
     const idx = spine.length
     const chBytes = findZipEntry(files, mItem.fullPath)
     const chHtml = chBytes ? decoder.decode(chBytes) : ''
-    const inferredTitle = extractFirstHeading(chHtml) || `第 ${idx + 1} 章`
+    const extractedHeading = extractFirstHeading(chHtml)
+    const inferredTitle = extractedHeading || translate(locale, 'host.epub.chapterFallback', { n: idx + 1 })
     spine.push({
       index: idx,
       id: idref,
       href: mItem.href,
       fullPath: mItem.fullPath,
       title: inferredTitle,
+      fallbackTitle: !extractedHeading,
     })
     pathToChapterIdx.set(mItem.fullPath.toLowerCase(), idx)
   }
@@ -249,12 +253,15 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
       const parseNavPoints = (pts: unknown): EpubTocItem[] =>
         asArray(pts).map((pt, i) => {
           const rec = pt as Record<string, unknown>
-          const label = readXmlText((rec.navLabel as Record<string, unknown> | undefined)?.text) || `章节 ${i + 1}`
+          const label =
+            readXmlText((rec.navLabel as Record<string, unknown> | undefined)?.text) ||
+            translate(locale, 'host.epub.sectionFallback', { n: i + 1 })
           const src = String((rec.content as Record<string, unknown> | undefined)?.['@_src'] || '')
           const fullTarget = resolveRelativeZipPath(ncxDir, src)
           const chIdx = pathToChapterIdx.get(fullTarget.toLowerCase()) ?? 0
           if (spine[chIdx] && label) {
             spine[chIdx].title = label
+            spine[chIdx].fallbackTitle = false
           }
           const children = rec.navPoint ? parseNavPoints(rec.navPoint) : undefined
           return {
@@ -283,8 +290,9 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
         if (!label) continue
         const fullTarget = resolveRelativeZipPath(navDir, href)
         const chIdx = pathToChapterIdx.get(fullTarget.toLowerCase()) ?? 0
-        if (spine[chIdx] && spine[chIdx].title.startsWith('第 ')) {
+        if (spine[chIdx] && spine[chIdx].fallbackTitle) {
           spine[chIdx].title = label
+          spine[chIdx].fallbackTitle = false
         }
         toc.push({
           id: `nav-${idxCounter++}`,
@@ -339,15 +347,19 @@ async function loadParsedEpub(absEpubPath: string): Promise<CachedEpubArchive> {
     const oldestKey = epubCache.keys().next().value
     if (oldestKey) epubCache.delete(oldestKey)
   }
-  epubCache.set(absEpubPath, parsed)
+  epubCache.set(cacheKey, parsed)
   return parsed
 }
 
-export async function inspectEpubBook(archiveId: string, absEpubPath: string): Promise<EpubBookSummary> {
-  const parsed = await loadParsedEpub(absEpubPath)
+export async function inspectEpubBook(
+  archiveId: string,
+  absEpubPath: string,
+  locale: LocaleId = 'zh-CN',
+): Promise<EpubBookSummary> {
+  const parsed = await loadParsedEpub(absEpubPath, locale)
   return {
     archiveId,
-    title: parsed.metadata.title || '未命名 EPUB 书籍',
+    title: parsed.metadata.title || translate(locale, 'host.epub.untitledBook'),
     creator: parsed.metadata.creator,
     language: parsed.metadata.language,
     publisher: parsed.metadata.publisher,
@@ -371,6 +383,7 @@ export async function readEpubChapterHtml(
   absEpubPath: string,
   chapterIndex: number,
   rawAssetBaseUrl: string,
+  locale: LocaleId = 'zh-CN',
 ): Promise<{
   chapterIndex: number
   chapterTitle: string
@@ -378,11 +391,17 @@ export async function readEpubChapterHtml(
   html: string
   plainText: string
 }> {
-  const parsed = await loadParsedEpub(absEpubPath)
+  const parsed = await loadParsedEpub(absEpubPath, locale)
   const clamped = Math.max(0, Math.min(parsed.spine.length - 1, Math.trunc(chapterIndex)))
   const spineItem = parsed.spine[clamped]
   if (!spineItem) {
-    return { chapterIndex: 0, chapterTitle: '空章节', chapterCount: 0, html: '<p>本书暂无可显示章节</p>', plainText: '' }
+    return {
+      chapterIndex: 0,
+      chapterTitle: translate(locale, 'host.epub.emptyChapter'),
+      chapterCount: 0,
+      html: `<p>${translate(locale, 'host.epub.noChaptersHtml')}</p>`,
+      plainText: '',
+    }
   }
 
   const bytes = findZipEntry(parsed.files, spineItem.fullPath)
@@ -493,8 +512,9 @@ export async function extractEpubPlainText(
   absEpubPath: string,
   chapterIndex?: number,
   maxChars = 120_000,
+  locale: LocaleId = 'zh-CN',
 ): Promise<{ title: string; author?: string; text: string; chapterCount: number }> {
-  const parsed = await loadParsedEpub(absEpubPath)
+  const parsed = await loadParsedEpub(absEpubPath, locale)
   const decoder = new TextDecoder('utf-8')
   const targets =
     typeof chapterIndex === 'number'

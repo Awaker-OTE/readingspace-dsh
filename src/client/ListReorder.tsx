@@ -1,5 +1,6 @@
 import { useRef, useState, type DragEventHandler } from 'react'
 import type { ButtonDisplayMode, IconStyle } from '../core/types.ts'
+import { useI18n } from '../i18n/index.ts'
 import { RsBtnLabel } from './icons.tsx'
 
 interface ReorderRow {
@@ -83,28 +84,42 @@ interface ReorderControlProps {
 }
 
 export function ReorderHandle({ row, label, mode, iconStyle }: ReorderControlProps) {
+  const { t } = useI18n()
   return (
     <span
       {...row.handle}
       className="rs-reorder-handle"
       aria-hidden="true"
-      title={row.handle.draggable ? `拖动「${label}」排序` : undefined}
+      title={row.handle.draggable ? t('workbench.reorder.dragTitle', { label }) : undefined}
     >
-      <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="grip" label="拖动" />
+      <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="grip" label={t('workbench.reorder.drag')} />
     </span>
   )
 }
 
 export function ReorderArrows({ row, label, mode, iconStyle }: ReorderControlProps) {
+  const { t } = useI18n()
   return (
     <span className="rs-reorder-arrows">
-      <button type="button" className="rs-btn rs-btn-ghost" disabled={!row.up}
-        aria-label={`上移 ${label}`} title={`上移「${label}」`} onClick={row.up}>
-        <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="arrowUp" label="上移" />
+      <button
+        type="button"
+        className="rs-btn rs-btn-ghost"
+        disabled={!row.up}
+        aria-label={t('workbench.reorder.moveUpAria', { label })}
+        title={t('workbench.reorder.moveUpTitle', { label })}
+        onClick={row.up}
+      >
+        <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="arrowUp" label={t('workbench.reorder.moveUp')} />
       </button>
-      <button type="button" className="rs-btn rs-btn-ghost" disabled={!row.down}
-        aria-label={`下移 ${label}`} title={`下移「${label}」`} onClick={row.down}>
-        <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="arrowDown" label="下移" />
+      <button
+        type="button"
+        className="rs-btn rs-btn-ghost"
+        disabled={!row.down}
+        aria-label={t('workbench.reorder.moveDownAria', { label })}
+        title={t('workbench.reorder.moveDownTitle', { label })}
+        onClick={row.down}
+      >
+        <RsBtnLabel mode={mode} iconStyle={iconStyle} icon="arrowDown" label={t('workbench.reorder.moveDown')} />
       </button>
     </span>
   )

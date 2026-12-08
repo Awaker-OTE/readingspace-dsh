@@ -7,7 +7,14 @@ import type {
   MindMapNode,
   QuickQueryEngineMode,
 } from '../core/types.ts'
-import type { ReadingSpaceConfigManager } from './config-manager.ts'
+import { LOCALES, translate, type LocaleId } from '../i18n/engine.ts'
+import {
+  DEFAULT_AI_PROMPTS,
+  DEFAULT_QUICK_QUERY_TEMPLATES,
+  getLocalizedDefaultPrompts,
+  getLocalizedDefaultQuickTemplates,
+  type ReadingSpaceConfigManager,
+} from './config-manager.ts'
 
 function extractBalancedJsonObject(raw: string): string | null {
   const stripped = raw
@@ -91,11 +98,13 @@ function repairCommonLlmJsonSyntax(candidate: string): string {
 
 export function parseMindMapJsonResilient<T = Record<string, unknown>>(
   rawText: string,
-  stepLabel = '生成思维导图',
+  stepLabel?: string,
+  locale: LocaleId = 'zh-CN',
 ): T {
+  const step = stepLabel ?? translate(locale, 'host.query.defaultStepGenerateMindMap')
   const trimmed = String(rawText || '').trim()
   if (!trimmed) {
-    throw new Error(`${stepLabel}失败：输入内容为空（已有导图未受影响）`)
+    throw new Error(translate(locale, 'host.query.jsonEmptyInput', { step }))
   }
 
   try {
@@ -106,7 +115,7 @@ export function parseMindMapJsonResilient<T = Record<string, unknown>>(
 
   const extracted = extractBalancedJsonObject(trimmed)
   if (!extracted) {
-    throw new Error(`${stepLabel}失败：未找到有效的导图 JSON 对象结构，已有导图已安全保留，请重试`)
+    throw new Error(translate(locale, 'host.query.jsonNotFound', { step }))
   }
 
   try {
@@ -117,9 +126,7 @@ export function parseMindMapJsonResilient<T = Record<string, unknown>>(
       return JSON.parse(repaired) as T
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)
-      throw new Error(
-        `${stepLabel}时导图 JSON 解析未通过（${detail}）。已有思维导图未受影响，请点击重试或切换更稳健的模型。`,
-      )
+      throw new Error(translate(locale, 'host.query.jsonParseFailed', { step, detail }))
     }
   }
 }
@@ -258,6 +265,7 @@ export class DshNativeQueryRuntime {
     explicitOverride?: DshModelRoute | null,
     purpose: 'query' | 'mindmap' = 'query',
     templateId?: string,
+    locale: LocaleId = 'zh-CN',
   ): DshModelRoute {
     const cfg = configMgr.getConfig()
 
@@ -306,7 +314,7 @@ export class DshNativeQueryRuntime {
 
     const hostDefault = this.readHostDefaultRoute()
     if (!hostDefault) {
-      throw new Error('未检测到当前已选的 DSH 模型，请先在 DeepSeek Harness 对话框下方或设置中选择一个模型')
+      throw new Error(translate(locale, 'host.query.noModelSelected'))
     }
     return hostDefault
   }
@@ -345,18 +353,21 @@ export class DshNativeQueryRuntime {
       purpose?: 'query' | 'mindmap'
       templateId?: string
       signal: AbortSignal
+      locale?: LocaleId
       onTextDelta?: (delta: string) => void
       onReasoningDelta?: (delta: string) => void
     },
   ): Promise<{ fullText: string; route: DshModelRoute }> {
+    const locale: LocaleId = options.locale ?? 'zh-CN'
     if (!this.llmService) {
-      throw new Error('当前宿主环境未挂载 DSH llm 服务')
+      throw new Error(translate(locale, 'host.query.llmServiceUnavailable'))
     }
     const route = this.resolveRoute(
       configMgr,
       options.routeOverride,
       options.purpose ?? 'query',
       options.templateId,
+      locale,
     )
     const messages = await this.buildUserMessages(options.userPrompt)
     const call = await this.llmService.prepareCall(
@@ -409,6 +420,7 @@ export class DshNativeQueryRuntime {
     },
     res: ServerResponse,
     reqSignal: AbortSignal,
+    locale: LocaleId = 'zh-CN',
   ): Promise<void> {
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -431,8 +443,8 @@ export class DshNativeQueryRuntime {
       const store = configMgr.getStore()
       const selectedText = String(payload.selectedText || '').trim()
       const context = String(payload.context || '').trim().slice(0, 1800)
-      const bookTitle = String(payload.bookTitle || '当前文献').trim()
-      const location = String(payload.location || '当前选段').trim()
+      const bookTitle = String(payload.bookTitle || translate(locale, 'host.query.currentDocumentFallback')).trim()
+      const location = String(payload.location || translate(locale, 'host.query.currentSelectionFallback')).trim()
 
       const matchedTemplate =
         cfg.quickTemplates.find((t) => t.id === payload.templateId) ?? cfg.quickTemplates[0]
@@ -444,7 +456,7 @@ export class DshNativeQueryRuntime {
         sendEvent('tool_step', {
           tool: 'rs_search_knowledge',
           status: 'running',
-          summary: `正在检索 ReadingSpace 全库与「${selectedText.slice(0, 22)}」相关的历史摘录卡与思维导图…`,
+          summary: translate(locale, 'host.query.searchingKnowledge', { snippet: selectedText.slice(0, 22) }),
         })
         const keywords = selectedText
           .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -456,22 +468,37 @@ export class DshNativeQueryRuntime {
         const searchRes = await store.globalSearch(keywords || selectedText.slice(0, 18))
         const hitLines: string[] = []
         for (const h of searchRes.highlights.slice(0, 6)) {
+          const comment = h.comments?.[0]?.content
+            ? translate(locale, 'host.query.evidenceCardComment', { comment: h.comments[0].content.slice(0, 100) })
+            : ''
           hitLines.push(
-            `- [卡片《${h.sourceTitle || h.filePath}》]: “${h.content.slice(0, 160)}”${
-              h.comments?.[0]?.content ? ` （批注：${h.comments[0].content.slice(0, 100)}）` : ''
-            }`,
+            translate(locale, 'host.query.evidenceCardLine', {
+              source: h.sourceTitle || h.filePath,
+              quote: h.content.slice(0, 160),
+              comment,
+            }),
           )
         }
         for (const m of searchRes.mindMaps.slice(0, 4)) {
-          hitLines.push(`- [思维导图《${m.docTitle}》节点]: ${m.nodeText}`)
+          hitLines.push(
+            translate(locale, 'host.query.evidenceMindMapLine', { docTitle: m.docTitle, nodeText: m.nodeText }),
+          )
         }
         for (const q of searchRes.quickNotes.slice(0, 3)) {
-          hitLines.push(`- [闪念速记《${q.title}》]: ${q.content.slice(0, 120)}`)
+          hitLines.push(
+            translate(locale, 'host.query.evidenceQuickNoteLine', {
+              title: q.title,
+              content: q.content.slice(0, 120),
+            }),
+          )
         }
         sendEvent('tool_step', {
           tool: 'rs_search_knowledge',
           status: 'done',
-          summary: `已检索全库，命中 ${searchRes.highlights.length} 张卡片、${searchRes.mindMaps.length} 个导图节点`,
+          summary: translate(locale, 'host.query.searchKnowledgeDone', {
+            highlights: searchRes.highlights.length,
+            mindMaps: searchRes.mindMaps.length,
+          }),
         })
 
         if (payload.archiveId) {
@@ -479,22 +506,25 @@ export class DshNativeQueryRuntime {
             sendEvent('tool_step', {
               tool: 'rs_read_document',
               status: 'running',
-              summary: `正在读取《${bookTitle}》结构与标注上下文…`,
+              summary: translate(locale, 'host.query.readingDocContext', { bookTitle }),
             })
-            const doc = await store.readDocument(payload.archiveId)
+            const doc = await store.readDocument(payload.archiveId, { locale })
             if (doc.highlights.length > 0) {
+              const items = doc.highlights
+                .slice(0, 4)
+                .map((h) => translate(locale, 'host.query.evidenceBookHighlightQuote', { quote: h.content.slice(0, 80) }))
+                .join(translate(locale, 'host.query.evidenceJoiner'))
               hitLines.push(
-                `- [本书已有批注 (${doc.highlights.length} 条)]: ` +
-                  doc.highlights
-                    .slice(0, 4)
-                    .map((h) => `“${h.content.slice(0, 80)}”`)
-                    .join('；'),
+                translate(locale, 'host.query.evidenceBookHighlightsLine', {
+                  count: doc.highlights.length,
+                  items,
+                }),
               )
             }
             sendEvent('tool_step', {
               tool: 'rs_read_document',
               status: 'done',
-              summary: `已关联本书 ${doc.highlights.length} 条批注上下文`,
+              summary: translate(locale, 'host.query.readingDocContextDone', { count: doc.highlights.length }),
             })
           } catch {
             // Ignore optional doc context error
@@ -503,20 +533,29 @@ export class DshNativeQueryRuntime {
 
         agentKnowledgeAppendix =
           hitLines.length > 0
-            ? `\n\n【DSH Agent 工具检索到的个人知识库证据】\n${hitLines.join('\n')}`
-            : '\n\n【DSH Agent 工具检索结果】当前知识库暂无直接同词历史卡片，可基于当前文献上下文与跨学科视角给出关联启发。'
+            ? translate(locale, 'host.query.agentEvidenceHeader', { lines: hitLines.join('\n') })
+            : translate(locale, 'host.query.agentEvidenceEmpty')
+      }
+
+      let resolvedTemplatePrompt = matchedTemplate?.prompt
+      if (matchedTemplate && locale !== 'zh-CN') {
+        const defaultZh = DEFAULT_QUICK_QUERY_TEMPLATES.find((t) => t.id === matchedTemplate.id)
+        if (defaultZh && matchedTemplate.prompt === defaultZh.prompt) {
+          const localizedTpl = getLocalizedDefaultQuickTemplates(locale).find((t) => t.id === matchedTemplate.id)
+          if (localizedTpl) resolvedTemplatePrompt = localizedTpl.prompt
+        }
       }
 
       const rawTemplate =
         payload.customPrompt?.trim() ||
-        matchedTemplate?.prompt ||
-        '请结合上下文精炼解析以下内容：\n{selectedText}\n\n上下文：{context}'
+        resolvedTemplatePrompt ||
+        LOCALES[locale].host.query.fallbackPromptTemplate
 
       let finalUserPrompt = rawTemplate
         .split('{selectedText}')
-        .join(selectedText || '（未选中文本）')
+        .join(selectedText || translate(locale, 'host.query.noSelectedText'))
         .split('{context}')
-        .join(context || '无额外上下文')
+        .join(context || translate(locale, 'host.query.noExtraContext'))
         .split('{bookTitle}')
         .join(bookTitle)
         .split('{location}')
@@ -524,9 +563,11 @@ export class DshNativeQueryRuntime {
 
       if (payload.followUpQuestion?.trim()) {
         finalUserPrompt = [
-          `【原始选段】（摘自《${bookTitle}》· ${location}）：\n${selectedText}`,
-          payload.previousAnswer ? `【上一轮解答】：\n${payload.previousAnswer.slice(0, 1800)}` : '',
-          `【用户追问（请直接针对此追问简明深入作答）】：\n${payload.followUpQuestion.trim()}`,
+          translate(locale, 'host.query.followUpOriginal', { bookTitle, location, selectedText }),
+          payload.previousAnswer
+            ? translate(locale, 'host.query.followUpPrevious', { answer: payload.previousAnswer.slice(0, 1800) })
+            : '',
+          translate(locale, 'host.query.followUpQuestion', { question: payload.followUpQuestion.trim() }),
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -536,8 +577,8 @@ export class DshNativeQueryRuntime {
 
       const systemPrompt =
         engineMode === 'dsh-agent'
-          ? '你是 DeepSeek Harness 内置的 ReadingSpace 深度伴读智能体。请充分利用已检索到的用户知识库卡片与当前文献语境，给出结构清晰、洞见深刻的 Markdown 回答。'
-          : '你是 DeepSeek Harness 内置的 ReadingSpace 极速阅读查询助手。严格遵循用户提示词模板的结构与格式，直接输出高质量 Markdown 内容，不要寒暄。'
+          ? translate(locale, 'host.query.systemPromptAgent')
+          : translate(locale, 'host.query.systemPromptFast')
 
       const { route, fullText } = await this.runTextCompletion(configMgr, {
         systemPrompt,
@@ -547,6 +588,7 @@ export class DshNativeQueryRuntime {
         purpose: 'query',
         templateId: matchedTemplate?.id || payload.templateId,
         signal: controller.signal,
+        locale,
         onTextDelta: (delta) => sendEvent('delta', { text: delta }),
       })
 
@@ -582,20 +624,24 @@ export class DshNativeQueryRuntime {
       targetParentNodeId?: string
       modelOverride?: DshModelRoute | null
     },
+    locale: LocaleId = 'zh-CN',
   ): Promise<MindMapDoc> {
     const cleanText = input.sourceText.trim().slice(0, 90_000)
     if (!cleanText) {
-      throw new Error('当前所选范围暂无可提炼的正文或摘录文本')
+      throw new Error(translate(locale, 'host.query.noSourceTextForMindMap'))
     }
 
     const cfg = configMgr.getConfig()
-    const scopeStr = input.scopeLabel ? `（${input.scopeLabel}）` : ''
-    const customTemplate = cfg.aiPrompts?.mindMapAutoGenPrompt?.trim() || ''
+    const scopeStr = input.scopeLabel ? translate(locale, 'host.query.scopeWrap', { scope: input.scopeLabel }) : ''
+    let customTemplate = cfg.aiPrompts?.mindMapAutoGenPrompt?.trim() || ''
+    if (locale !== 'zh-CN' && customTemplate === DEFAULT_AI_PROMPTS.mindMapAutoGenPrompt.trim()) {
+      customTemplate = getLocalizedDefaultPrompts(locale).mindMapAutoGenPrompt
+    }
     const granularityHint =
       input.granularity === 'detailed'
-        ? '\n【颗粒度要求】：详尽论据模式——包含 6 至 9 个一级主题，每个一级主题包含 3 至 6 个二级节点及必要的三级细节论据。'
+        ? translate(locale, 'host.query.granularityDetailed')
         : input.granularity === 'concise'
-          ? '\n【颗粒度要求】：精要骨架模式——提炼最核心的 4 至 6 个主干章节/命题，每支 2 至 3 个关键要点。'
+          ? translate(locale, 'host.query.granularityConcise')
           : ''
 
     const baseUserPrompt =
@@ -607,48 +653,42 @@ export class DshNativeQueryRuntime {
             .join(scopeStr)
             .split('{sourceText}')
             .join(cleanText) +
-          (customTemplate.includes('{sourceText}') ? '' : `\n\n【原文内容】：\n${cleanText}`)
-        : `请根据以下《${input.title}》${scopeStr}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。\n\n【原文内容】：\n${cleanText}`) +
-      granularityHint
+          (customTemplate.includes('{sourceText}')
+            ? ''
+            : translate(locale, 'host.query.sourceTextAppendix', { sourceText: cleanText }))
+        : translate(locale, 'host.query.defaultMindMapUserPrompt', {
+            title: input.title,
+            scope: scopeStr,
+            sourceText: cleanText,
+          })) + granularityHint
 
-    const jsonSchemaAppendix = `\n\n【严格输出协议（必须遵守）】
-仅输出可严格 JSON.parse 解析的纯 JSON 字符串，绝不包含 Markdown 代码块围栏：
-{
-  "title": "核心导图标题",
-  "nodes": [
-    {
-      "text": "一级分支标题",
-      "note": "关键论点或证据简述",
-      "children": [
-        { "text": "二级概念/论据", "note": "补充说明", "children": [] }
-      ]
-    }
-  ]
-}`
+    const jsonSchemaAppendix = LOCALES[locale].host.query.jsonSchemaAppendix
 
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 55_000)
     try {
       const { fullText } = await this.runTextCompletion(configMgr, {
-        systemPrompt: '你是专业的知识结构化与思维导图架构师，只输出严格合法的 JSON 对象。',
+        systemPrompt: translate(locale, 'host.query.mindMapSystemPrompt'),
         userPrompt: baseUserPrompt + jsonSchemaAppendix,
         maxTokens: 3200,
         routeOverride: input.modelOverride ?? null,
         purpose: 'mindmap',
         signal: controller.signal,
+        locale,
       })
 
       const parsed = parseMindMapJsonResilient<{
         title?: string
         nodes?: Array<{ text?: string; content?: string; note?: string; children?: unknown[] }>
-      }>(fullText, '自动生成思维导图')
+      }>(fullText, translate(locale, 'host.query.autoGenerateStepLabel'), locale)
 
       const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : []
       if (rawNodes.length === 0) {
-        throw new Error('导图节点列表为空')
+        throw new Error(translate(locale, 'host.query.emptyMindMapNodes'))
       }
 
       const BRANCH_PALETTE = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#db2777', '#0891b2']
+      const defaultNodeText = translate(locale, 'host.query.defaultNodeText')
       const convertNode = (
         raw: Record<string, unknown>,
         branchColor: string,
@@ -657,7 +697,7 @@ export class DshNativeQueryRuntime {
         const kids = Array.isArray(raw.children) ? (raw.children as Array<Record<string, unknown>>) : []
         return {
           id: `n-${randomUUID().slice(0, 7)}`,
-          text: String(raw.text || '要点').trim().slice(0, 48),
+          text: String(raw.text || defaultNodeText).trim().slice(0, 48),
           note: String(raw.note || raw.content || '').trim().slice(0, 160) || undefined,
           color: branchColor,
           dir: topDir,
@@ -725,21 +765,27 @@ export class DshNativeQueryRuntime {
       }
 
       const mapTitle = `${input.title}${input.scopeLabel ? ` · ${input.scopeLabel}` : ''}`
-      return configMgr.getStore().saveMindMap({
-        title: parsed.title?.trim() || mapTitle,
-        description: `由 DSH 智能提炼自《${input.title}》${scopeStr}`,
-        linkedArchiveId: input.archiveId,
-        connectorMode: 'rounded',
-        arrangeMode: 'both',
-        cardStyle: cfg.defaultMindCardStyle ?? 'classic',
-        ...(generatedFrames.length > 0 ? { groupFrames: generatedFrames } : {}),
-        root: {
-          id: 'root',
-          text: parsed.title?.trim() || input.title,
+      return configMgr.getStore().saveMindMap(
+        {
+          title: parsed.title?.trim() || mapTitle,
+          description: translate(locale, 'host.query.autoGeneratedDescription', {
+            title: input.title,
+            scope: scopeStr,
+          }),
           linkedArchiveId: input.archiveId,
-          children,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          cardStyle: cfg.defaultMindCardStyle ?? 'classic',
+          ...(generatedFrames.length > 0 ? { groupFrames: generatedFrames } : {}),
+          root: {
+            id: 'root',
+            text: parsed.title?.trim() || input.title,
+            linkedArchiveId: input.archiveId,
+            children,
+          },
         },
-      })
+        locale,
+      )
     } finally {
       clearTimeout(timer)
     }

@@ -1,7 +1,8 @@
 import { useState } from 'react'
+import { useI18n } from '../../i18n/store.ts'
 import { RsBtnLabel, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiState, ReadingSpaceUiStore } from '../state.ts'
-import { CHAT_OPERATION_GROUPS, searchChatOperations, type ChatOperationEntry } from './chat-operation-catalog.ts'
+import { getChatOperationGroups, searchChatOperations, type ChatOperationEntry } from './chat-operation-catalog.ts'
 
 export type ButtonStyle = Pick<ReadingSpaceUiState, 'buttonDisplayMode' | 'iconStyle'>
 
@@ -37,25 +38,33 @@ export function ChatOperationCatalog({ ui, onChoose }: {
   ui: ButtonStyle
   onChoose: (entry: ChatOperationEntry) => void
 }) {
+  const { locale, t } = useI18n()
+  const allGroups = getChatOperationGroups(locale)
   const [query, setQuery] = useState('')
-  const [group, setGroup] = useState(CHAT_OPERATION_GROUPS[0].label)
+  const [groupKey, setGroupKey] = useState(allGroups[0].key)
   const filtered = query.trim()
-  const groups = filtered ? searchChatOperations(query) : CHAT_OPERATION_GROUPS.filter(({ label }) => label === group)
+  const groups = filtered ? searchChatOperations(query, locale) : allGroups.filter(({ key }) => key === groupKey)
   return (
-    <section className="rs-chat-lookup" aria-label="ReadingSpace 全部功能">
-      <input type="search" className="rs-input" aria-label="搜索 ReadingSpace 功能" placeholder="搜索全部功能" value={query}
-        onChange={(event) => setQuery(event.target.value)} />
+    <section className="rs-chat-lookup" aria-label={t('chat.catalog.ui.allFeaturesAria')}>
+      <input
+        type="search"
+        className="rs-input"
+        aria-label={t('chat.catalog.ui.searchAria')}
+        placeholder={t('chat.catalog.ui.searchPlaceholder')}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
       {!filtered && (
-        <div className="rs-chat-catalog-groups" role="group" aria-label="功能分类">
-          {CHAT_OPERATION_GROUPS.map(({ label, icon }) => (
-            <ActionButton ui={ui} key={label} label={label} icon={icon} pressed={label === group} onClick={() => setGroup(label)} />
+        <div className="rs-chat-catalog-groups" role="group" aria-label={t('chat.catalog.ui.groupsAria')}>
+          {allGroups.map(({ key, label, icon }) => (
+            <ActionButton ui={ui} key={key} label={label} icon={icon} pressed={key === groupKey} onClick={() => setGroupKey(key)} />
           ))}
         </div>
       )}
       <div className="rs-chat-lookup-list rs-chat-catalog-results">
-        {!groups.length && <span role="status">没有匹配的功能。</span>}
-        {groups.map(({ label, entries }) => (
-          <section className="rs-chat-lookup" key={label} aria-label={label}>
+        {!groups.length && <span role="status">{t('chat.catalog.ui.noMatch')}</span>}
+        {groups.map(({ key, label, entries }) => (
+          <section className="rs-chat-lookup" key={key} aria-label={label}>
             {filtered && <h4>{label}</h4>}
             <div className="rs-chat-catalog-groups">
               {entries.map((entry) => (

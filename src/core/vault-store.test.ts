@@ -23,12 +23,31 @@ import { ReadingSpaceConfigManager } from '../host/config-manager.ts'
 import { parseMindMapJsonResilient } from '../host/dsh-query-service.ts'
 import { parseBingHtml, parseYoudaoHtml, parseYoudaoJsonApi } from '../host/online-dictionary-service.ts'
 import { handleBundledAssetRoute, handleRawContentRoute } from '../host/raw-routes.ts'
+import { createNoteOrganizerSkillProvider, detectNoteOrganizerEnvironment } from '../host/note-organizer-service.ts'
 import { encodeQrSvgDataUrl, parseRawCookieString, WeReadSyncService } from '../host/weread-sync-service.ts'
+import {
+  ANNOTATION_SYMBOL_PRESETS,
+  analyzeHighlightsForOrganize,
+  applyNoteOrganizerConfigPatch,
+  buildAiCustomizeNoteOrganizerPrompt,
+  buildOcrInstallPrompt,
+  DEFAULT_ANNOTATION_SYMBOLS,
+  DEFAULT_NOTE_ORGANIZE_MODES,
+  DEFAULT_NOTE_ORGANIZER_SETTINGS,
+  ESSENCE_VISUAL_LAYOUTS,
+  isBuiltinModeCustomized,
+  normalizeNoteOrganizerSettings,
+  renderNoteOrganizerSkill,
+  restoreAllNoteOrganizerDefaults,
+  restoreBuiltinModeTemplate,
+  restoreDefaultSymbols,
+} from './note-organizer.ts'
 import { buildReadingSpaceIntentPrompt, CHAT_OPERATION_MENU_PROMPT, CHAT_SHORTCUT_SOURCE, DEFAULT_CHAT_ALIASES, DEFAULT_CHAT_PROMPTS, isChatOperationMenuRequest, isPanelPrompt, isReadingSpaceToolEnabled, matchChatAlias, normalizeChatIntegration, restoreChatPromptDefaults } from './chat-shortcuts.ts'
 import { isLookupMarkDue } from './lookup-review.ts'
 import { findGuideSections, readGuideSections } from './user-guide.ts'
 import { buildVisualReplySystemPrompt, extractStandaloneSvgFromWidget, sanitizeVisualWidgetHtml } from './visual-widget.ts'
 import { TOOLBAR_REGISTRY } from './toolbar-registry.ts'
+import { zhCN } from '../i18n/locales/zh-CN/index.ts'
 import { DEFAULT_READING_STATUS_STYLES, normalizeReadingStatusStyles } from './types.ts'
 import { normalizeHighlightColor, parseWeReadExportText, ReadingSpaceVaultStore } from './vault-store.ts'
 import type { OptimizedHighlight } from './types.ts'
@@ -487,6 +506,8 @@ test('bundled guide answers usage questions with matching steps and leaves unmat
   assert.equal(lookup('怎么收藏图表到可视画布图表库')[0].title, '收藏与管理可视画布图表库')
   assert.equal(lookup('怎么清理未收藏历史图表')[0].title, '收藏与管理可视画布图表库')
   assert.equal(lookup('怎么导入外部 SVG 或 HTML 图表')[0].title, '导入外部 SVG 或 HTML 图表')
+  assert.equal(lookup('怎么用 AI 笔记整理生成笔记看板和整理长文')[0].title, '用 AI 笔记整理生成笔记看板与整理长文')
+  assert.equal(lookup('怎么让 AI 帮我定制标注符号库和整理模式')[0].title, '配置 AI 笔记整理、标注符号库与 AI 引导定制')
   assert.match(lookup('可视化回复费多少 token')[0].markdown, /600～2,500 输出 Tokens/)
   assert.match(lookup('ReadingSpace 怎么导入本地 ＰＤＦ？')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
   assert.match(lookup('How do I import a local PDF in ReadingSpace?')[0].markdown, /导入 PDF \/ EPUB \/ MD.*→ 选择文件/)
@@ -722,7 +743,7 @@ test('EPUB binary archive import, chapter parsing, LookupMark CRUD, and XMind Mi
     assert.equal(docRead.epubSummary?.chapterCount, 2)
     assert.match(docRead.content, /Active synthesis/)
 
-    // LookupMark CRUD
+    // LookupMark CRUD + case/whitespace dedup + batchDelete & lossless SRS restore
     const lm = await store.upsertLookupMark({
       filePath: imported.notePath,
       archiveId: imported.id,
@@ -730,9 +751,28 @@ test('EPUB binary archive import, chapter parsing, LookupMark CRUD, and XMind Mi
       brief: '主动综合：用自己的问题树重组作者论据',
       chapterIndex: 0,
     })
+    const lmDup = await store.upsertLookupMark({
+      filePath: imported.notePath,
+      archiveId: imported.id,
+      term: '  active   SYNTHESIS ',
+      brief: '主动综合（更新释义）',
+      chapterIndex: 0,
+    })
+    assert.equal(lmDup.id, lm.id)
     const marks = await store.listLookupMarks(imported.notePath)
     assert.equal(marks.length, 1)
     assert.equal(marks[0].id, lm.id)
+    const reviewed = await store.reviewLookupMark(lm.id, 'mastered')
+    assert.equal(reviewed?.reviewCount, 1)
+    const removed = await store.deleteLookupMarks([lm.id])
+    assert.equal(removed.length, 1)
+    assert.equal((await store.listLookupMarks(imported.notePath)).length, 0)
+    const restoredCount = await store.restoreLookupMarks(removed)
+    assert.equal(restoredCount, 1)
+    const restoredMarks = await store.listLookupMarks(imported.notePath)
+    assert.equal(restoredMarks.length, 1)
+    assert.equal(restoredMarks[0].reviewCount, 1)
+    assert.equal(restoredMarks[0].mastery, 'mastered')
     assert.equal(await store.deleteLookupMark(lm.id), true)
     assert.equal((await store.listLookupMarks(imported.notePath)).length, 0)
 
@@ -1510,8 +1550,10 @@ test('Zero hardcoded Emoji & unified terminology static gate across all non-regi
   assert.match(chatIntSrc, /addEventListener\('scroll', onScroll/)
   const archiveSrc = await readFile(join(srcRoot, 'client/spaces/ArchiveAndReaderViews.tsx'), 'utf8')
   const highlightSrc = await readFile(join(srcRoot, 'client/spaces/HighlightAndSynapseViews.tsx'), 'utf8')
-  assert.match(archiveSrc, /清除筛选 \$\{chip\.label\}/)
-  assert.match(highlightSrc, /清除筛选 \$\{chip\.label\}/)
+  assert.ok(archiveSrc.includes("t('archive.shelf.clearFilterChip'"))
+  assert.equal(zhCN.archive.shelf.clearFilterChip, '清除筛选 {label}')
+  assert.ok(highlightSrc.includes("t('highlights.cards.filters.clearChipAria'"))
+  assert.equal(zhCN.highlights.cards.filters.clearChipAria, '清除筛选 {label}')
 })
 
 test('Web extractor (WeChat / Xiaohongshu / share copy), highlight #tags & batch editing, Synapse drag order, MindCardStyle, Nav/Toolbar customization, and Dida lifecycle config', async () => {
@@ -1774,6 +1816,49 @@ test('WeRead 3-format import, highlight comment CRUD, fusion lookup marks & voca
 
     const refreshedTarget = (await store.getAllHighlights({ sourceKind: 'weread' })).find((h) => h.id === targetCard.id)
     assert.ok(refreshedTarget?.comments?.some((c) => c.type === 'fusion' && c.content.includes('系统1')))
+
+    // Same-chapter / same-page scoping prevents cross-chapter pollution while returning undo receipts
+    const scopedFile = 'Library/Books/fusion-scope-test.md'
+    const hlCh1 = await store.upsertHighlight({
+      filePath: scopedFile,
+      sourceTitle: '作用域测试书',
+      content: '刻意练习与及时反馈同等重要',
+      color: 'yellow',
+      style: 'highlight',
+      meta: { chapterIndex: 1 },
+    })
+    const hlCh2 = await store.upsertHighlight({
+      filePath: scopedFile,
+      sourceTitle: '作用域测试书',
+      content: '刻意练习需要走出舒适区',
+      color: 'yellow',
+      style: 'highlight',
+      meta: { chapterIndex: 2 },
+    })
+    const receipts: Array<{ highlightId: string; commentId: string }> = []
+    await store.upsertLookupMark(
+      {
+        filePath: scopedFile,
+        sourceTitle: '作用域测试书',
+        term: '刻意练习',
+        brief: '有目的的高质量训练',
+        detailMd: '有目的、带反馈的刻意训练。',
+        chapterIndex: 1,
+      },
+      {
+        attachFusionToHighlight: true,
+        onAttached: (r) => receipts.push(r),
+      },
+    )
+    assert.equal(receipts.length, 1)
+    assert.equal(receipts[0].highlightId, hlCh1.id)
+    const scopedAfter = await store.getAllHighlights({ filePath: scopedFile })
+    assert.equal(scopedAfter.find((h) => h.id === hlCh1.id)?.comments?.length, 1)
+    assert.equal(scopedAfter.find((h) => h.id === hlCh2.id)?.comments?.length ?? 0, 0)
+    // Undo receipt removes the synced comment cleanly
+    await store.deleteHighlightComment(receipts[0].highlightId, receipts[0].commentId)
+    const scopedUndone = await store.getAllHighlights({ filePath: scopedFile })
+    assert.equal(scopedUndone.find((h) => h.id === hlCh1.id)?.comments?.length ?? 0, 0)
 
     const reviewed1 = await store.reviewLookupMark(lookup.id, 'reviewing')
     assert.equal(reviewed1?.mastery, 'reviewing')
@@ -3050,8 +3135,10 @@ test('SynapseSpaceView & TodoReminderFields layout overflow guards and Synapse b
   assert.match(themeSrc, /select\.rs-input\s*\{[\s\S]*?text-overflow:\s*ellipsis;/)
 
   // TodoReminderFields & SynapseSpaceView left column use bounded minmax(0, 1fr) grid tracks and 100%-width selects
-  assert.match(synapseSrc, /aria-label="待办提醒设置"[\s\S]*?gridTemplateColumns:\s*'minmax\(0, 1fr\)'/)
-  assert.match(synapseSrc, /aria-label="关联阅读文献"[\s\S]*?width:\s*'100%',\s*minWidth:\s*0,\s*maxWidth:\s*'100%'/)
+  assert.match(synapseSrc, /aria-label=\{t\('highlights\.todo\.reminderGroupAria'\)\}[\s\S]*?gridTemplateColumns:\s*'minmax\(0, 1fr\)'/)
+  assert.match(synapseSrc, /aria-label=\{t\('highlights\.synapse\.linkedArchiveAria'\)\}[\s\S]*?width:\s*'100%',\s*minWidth:\s*0,\s*maxWidth:\s*'100%'/)
+  assert.equal(zhCN.highlights.todo.reminderGroupAria, '待办提醒设置')
+  assert.equal(zhCN.highlights.synapse.linkedArchiveAria, '关联阅读文献')
   assert.match(synapseSrc, /gridTemplateColumns:\s*'repeat\(auto-fit, minmax\(min\(310px, 100%\), 1fr\)\)'/)
 
   // Synapse board card & list enforce responsive maxHeight + internal vertical scroll
@@ -3241,9 +3328,11 @@ test('Visual Reply & Visual Charts: sanitizer, independent tool gating, standalo
     readFile(new URL('../client/spaces/ChatShortcutSettings.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../client/spaces/VisualChartsView.tsx', import.meta.url), 'utf8'),
   ])
-  assert.match(settingsSrc, /额外 Token 消耗为 0/)
-  assert.match(settingsSrc, /600～2,500 输出 Tokens/)
-  assert.match(chartsSrc, /600～2,500 输出 Tokens/)
+  assert.ok(settingsSrc.includes('settings.chat.visualModeOffTokenNotice'))
+  assert.match(zhCN.settings.chat.visualModeOffTokenNotice, /额外 Token 消耗为 0/)
+  assert.match(zhCN.settings.chat.visualModeOnDemandTokenNotice, /600～2,500 输出 Tokens/)
+  assert.ok(chartsSrc.includes('mind.charts.space.modeTooltipAlways'))
+  assert.match(zhCN.mind.charts.space.modeTooltipAlways, /600～2,500 输出 Tokens/)
 })
 
 test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstract cross-page doodles, cache idempotently, and bundle into .zip backups', async (t) => {
@@ -3260,12 +3349,12 @@ test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstrac
   // Simulate a legacy synced archive before doodle support (`doodleChecked` is undefined)
   const { archive: legacyArc } = await store.importWeReadOnlineBook({
     bookId,
-    title: '第一性原理演示书',
+    title: '系统思维示范书',
     author: '演示作者',
     chapterCount: 2,
     bookmarkCount: 1,
     reviewCount: 1,
-    entries: [{ bookmarkId: 'bm-1', quote: '强观点、弱持有', chapter: '第 8 章' }],
+    entries: [{ bookmarkId: 'bm-1', quote: '以证据迭代判断', chapter: '第 8 章' }],
     metadata: { bookId, kind: 'book', progress: 100, readingSeconds: 1800, watermark },
   })
   // Strip `doodleChecked` to mimic pre-upgrade persisted archive metadata
@@ -3284,7 +3373,7 @@ test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstrac
       return Response.json({
         books: [
           {
-            book: { bookId, title: '第一性原理演示书', author: '演示作者' },
+            book: { bookId, title: '系统思维示范书', author: '演示作者' },
             bookmarkCount: 1,
             reviewCount: 3,
             noteCount: 4,
@@ -3296,7 +3385,7 @@ test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstrac
       })
     }
     if (url.pathname === '/web/book/readInfo') {
-      return Response.json({ bookInfo: { bookId, title: '第一性原理演示书', author: '演示作者' } })
+      return Response.json({ bookInfo: { bookId, title: '系统思维示范书', author: '演示作者' } })
     }
     if (url.pathname === '/web/book/getProgress') {
       return Response.json({ book: { progress: 100, readingTime: 1800, updateTime: time } })
@@ -3307,7 +3396,7 @@ test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstrac
           { chapterUid: 11, title: '第 7 章 五个习惯' },
           { chapterUid: 14, title: '附录：延伸资源' },
         ],
-        updated: [{ bookmarkId: 'bm-1', markText: '强观点、弱持有', chapterUid: 11, style: 1, colorStyle: 2 }],
+        updated: [{ bookmarkId: 'bm-1', markText: '以证据迭代判断', chapterUid: 11, style: 1, colorStyle: 2 }],
       })
     }
     if (url.pathname === '/review/list') {
@@ -3319,7 +3408,7 @@ test('WeRead Pencil/Doodle notes sync page PNG snapshots, preserve empty-abstrac
             reviewId: 'rv-thought',
             review: {
               reviewId: 'rv-thought',
-              abstract: '强观点、弱持有',
+              abstract: '以证据迭代判断',
               content: '面对新事实随时修正结论',
               chapterUid: 11,
               type: 1,
@@ -3760,9 +3849,9 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
         return Response.json({
           bookInfo: {
             bookId: '3300099111',
-            title: '半小时讲透第一性原理（轻思维）',
-            author: '樊中恺',
-            categoryTitle: '哲学思维',
+            title: '系统思维与知识管理示范',
+            author: '示范作者',
+            categoryTitle: '方法论',
           },
         })
       case '/web/book/getProgress':
@@ -3773,9 +3862,9 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
             {
               bookId: '3300099111',
               updated: [
-                { chapterUid: 901, chapterIdx: 1, title: '前言 回归事物最基本的条件' },
-                { chapterUid: 404, chapterIdx: 2, title: '4 第一性原理在日常生活中的应用' },
-                { chapterUid: 808, chapterIdx: 3, title: '8 第一性原理的边界与谦逊' },
+                { chapterUid: 901, chapterIdx: 1, title: '前言 回归问题的基本结构' },
+                { chapterUid: 404, chapterIdx: 2, title: '4 系统方法在日常工作中的应用' },
+                { chapterUid: 808, chapterIdx: 3, title: '8 方法的边界与复盘' },
                 { chapterUid: 999, chapterIdx: 4, title: '附录：推荐阅读与延伸资源' },
               ],
             },
@@ -3785,16 +3874,16 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
         // Intentionally returned in reverse chronological order (Chapter 8 first, then Chapter 4, then Preface)
         return Response.json({
           chapters: [
-            { chapterUid: 808, chapterIdx: 3, title: '8 第一性原理的边界与谦逊' },
-            { chapterUid: 404, chapterIdx: 2, title: '4 第一性原理在日常生活中的应用' },
-            { chapterUid: 901, chapterIdx: 1, title: '前言 回归事物最基本的条件' },
+            { chapterUid: 808, chapterIdx: 3, title: '8 方法的边界与复盘' },
+            { chapterUid: 404, chapterIdx: 2, title: '4 系统方法在日常工作中的应用' },
+            { chapterUid: 901, chapterIdx: 1, title: '前言 回归问题的基本结构' },
           ],
           updated: [
             {
               bookmarkId: 'bm-ch8',
               chapterUid: 808,
               range: '520-532',
-              markText: '强观点、弱持有',
+              markText: '依据新证据及时更新结论',
               colorStyle: 0,
               style: 1,
               createTime: 1796039000,
@@ -3812,7 +3901,7 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
               bookmarkId: 'bm-preface',
               chapterUid: 901,
               range: '45-88',
-              markText: '第一性原理要求我们剥离层层假设。',
+              markText: '系统思考要求我们拆解隐含前提。',
               colorStyle: 1,
               style: 1,
               createTime: 1796010000,
@@ -3838,7 +3927,7 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
               review: {
                 reviewId: 'rv-ch4-early-doodle',
                 chapterUid: 404,
-                chapterTitle: '4 第一性原理在日常生活中的应用',
+                chapterTitle: '4 系统方法在日常工作中的应用',
                 range: '120-185',
                 abstract: '决策前先列出隐含假设并逐一检验。',
                 content: '把假设写出来本身就能消解焦虑',
@@ -3851,7 +3940,7 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
                 reviewId: 'rv-ch8-thought',
                 chapterUid: 808,
                 range: '520-532',
-                abstract: '强观点、弱持有',
+                abstract: '依据新证据及时更新结论',
                 content: '既要有清晰判断，也随时准备被新证据修正。',
                 createTime: 1796039100,
               },
@@ -3865,8 +3954,8 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
 
   const preview = await service.fetchBookPreview(dir, '3300099111', {
     bookId: '3300099111',
-    title: '半小时讲透第一性原理（轻思维）',
-    author: '樊中恺',
+    title: '系统思维与知识管理示范',
+    author: '示范作者',
     noteCount: 5,
     reviewCount: 3,
     bookmarkCount: 3,
@@ -3874,10 +3963,10 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
   assert.deepEqual(
     preview.entries.map((e) => e.quote),
     [
-      '第一性原理要求我们剥离层层假设。',
+      '系统思考要求我们拆解隐含前提。',
       '决策前先列出隐含假设并逐一检验。',
       '人脑不擅长存储孤立的信息，它擅长的是建立连接。',
-      '强观点、弱持有',
+      '依据新证据及时更新结论',
       '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。',
     ],
     'Preview entries must be ordered by book chapter order + in-chapter range startOffset (interleaving highlights & doodles)',
@@ -3887,9 +3976,9 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
   assert.equal(imported.archive.wereadMeta?.orderNormalizedVersion, 1)
 
   const docRead = await store.readDocument(imported.archive.id)
-  const posPreface = docRead.content.indexOf('## 前言 回归事物最基本的条件')
-  const posCh4 = docRead.content.indexOf('## 4 第一性原理在日常生活中的应用')
-  const posCh8 = docRead.content.indexOf('## 8 第一性原理的边界与谦逊')
+  const posPreface = docRead.content.indexOf('## 前言 回归问题的基本结构')
+  const posCh4 = docRead.content.indexOf('## 4 系统方法在日常工作中的应用')
+  const posCh8 = docRead.content.indexOf('## 8 方法的边界与复盘')
   const posAppendix = docRead.content.indexOf('## 附录：推荐阅读与延伸资源')
   assert.ok(posPreface > 0 && posPreface < posCh4 && posCh4 < posCh8 && posCh8 < posAppendix)
 
@@ -3902,10 +3991,10 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
   assert.deepEqual(
     byBookOrderAsc.highlights.map((h) => h.content),
     [
-      '第一性原理要求我们剥离层层假设。',
+      '系统思考要求我们拆解隐含前提。',
       '决策前先列出隐含假设并逐一检验。',
       '人脑不擅长存储孤立的信息，它擅长的是建立连接。',
-      '强观点、弱持有',
+      '依据新证据及时更新结论',
       '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。',
     ],
   )
@@ -3918,14 +4007,14 @@ test('Batch 2: WeRead book-order normalization, legacy self-healing, shelf/card 
   assert.equal(byCreatedDesc.highlights[0].content, '费曼技巧：学习任何新知识时，尝试用简单的语言向他人解释。')
   assert.equal(
     byCreatedDesc.highlights[byCreatedDesc.highlights.length - 1].content,
-    '第一性原理要求我们剥离层层假设。',
+    '系统思考要求我们拆解隐含前提。',
   )
 
   // Add an extra manual comment on one card and verify `commentCount` sort
   const ch8Card = (await store.getAllHighlights({ archiveId: imported.archive.id })).find((h: { content: string }) =>
-    h.content.includes('强观点、弱持有'),
+    h.content.includes('依据新证据及时更新结论'),
   )!
-  await store.addHighlightComment(ch8Card.id, '补充第二条本地思考 #第一性原理')
+  await store.addHighlightComment(ch8Card.id, '补充第二条本地思考 #系统思维')
   const byCommentDesc = await store.getAllHighlights({
     archiveId: imported.archive.id,
     sortBy: 'commentCount',
@@ -4208,11 +4297,11 @@ test('Batch 3 (Module H): Visual Canvas 3-tab lifecycle, auto-save history, lega
 
   // 5. External manual SVG/HTML import (`sourceKind: 'manual_import'`, script sanitization, `starred: true`)
   const importedRes = (await handleInternalPanelApi(cfg, bridge, 'visualCharts.save', {
-    title: '外部导入第一性原理矩阵',
+    title: '外部导入结构对比矩阵',
     summary: '手动上传 SVG 架构图',
     kind: 'comparison',
     widgetCode: '<svg viewBox="0 0 680 180" onload="alert(1)"><script>evil()</script><rect width="120" height="60"/></svg>',
-    tags: ['#手动导入', '第一性原理'],
+    tags: ['#手动导入', '系统思维'],
     starred: true,
     sourceKind: 'manual_import',
   })) as { chart: { id: string; starred?: boolean; sourceKind?: string; widgetCode: string } }
@@ -4933,4 +5022,482 @@ test('MarginNote-style continuous excerpt auto-mind: selected-card sibling child
   assert.equal(ch1Node.children.length, 1)
   assert.equal(ch1Node.children[0].text, '1.1 系统快慢')
   assert.equal(ch1Node.children[0].children.length, 2, 'Both excerpts in 1.1 should group under the same 1.1 sub-chapter node')
+})
+
+test('AI note organizer generic example presets (4 defaults), 4 modes, dynamic skill injection, AI config patch, noise pre-screen, OCR prompt, dual-view persistence, Obsidian guard & privacy gate', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'rs-note-organizer-'))
+  const obsDir = await mkdtemp(join(tmpdir(), 'rs-note-organizer-obs-'))
+  await mkdir(join(obsDir, '.obsidian'), { recursive: true })
+  const originalHome = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  t.after(async () => {
+    if (originalHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = originalHome
+    await rm(root, { recursive: true, force: true })
+    await rm(obsDir, { recursive: true, force: true })
+  })
+
+  // 1. Default 4 generic e-book example symbols + 3 generic presets + 5 built-in organize modes (incl. paper-photo-scan)
+  assert.equal(DEFAULT_ANNOTATION_SYMBOLS.length, 4)
+  assert.equal(DEFAULT_NOTE_ORGANIZE_MODES.length, 5)
+  assert.ok(DEFAULT_NOTE_ORGANIZE_MODES.some((m) => m.id === 'paper-photo-scan' && m.title === '纸书拍照整理'))
+  assert.equal(DEFAULT_NOTE_ORGANIZER_SETTINGS.defaultModeId, 'symbol-structured')
+  assert.equal(DEFAULT_NOTE_ORGANIZER_SETTINGS.activePresetId, 'ebook-minimal')
+  assert.equal(DEFAULT_NOTE_ORGANIZER_SETTINGS.saveBehavior, 'ask-every-time')
+
+  // Cross-platform zero-URL install prompts & graceful env detection (OCR + optional paper scan CLI)
+  for (const plat of ['darwin', 'win32', 'linux'] as const) {
+    const prompt = buildOcrInstallPrompt(plat)
+    assert.ok(prompt.includes('Tesseract'))
+    assert.ok(prompt.includes('chi_sim'))
+    assert.equal(/https?:\/\//i.test(prompt), false, `Install prompt for ${plat} must contain zero external URLs`)
+  }
+  const missingEnv = await detectNoteOrganizerEnvironment({
+    forceRefresh: true,
+    tesseractBin: '__nonexistent_tesseract_binary_for_test__',
+    scanToolBin: '__nonexistent_scan_book_page_binary_for_test__',
+  })
+  assert.equal(missingEnv.tesseractAvailable, false)
+  assert.equal(missingEnv.ocrReady, false)
+  assert.match(missingEnv.ocrMessage, /未检测到本地 OCR/)
+  assert.equal(missingEnv.scanToolAvailable, false)
+  assert.match(missingEnv.scanToolMessage ?? '', /未检测到本地纸书拉平脚本/)
+
+  // Legacy saved configs (with only 4 modes) automatically merge newly added built-in paper-photo-scan mode
+  const upgradedLegacy = normalizeNoteOrganizerSettings({
+    modes: DEFAULT_NOTE_ORGANIZE_MODES.filter((m) => m.id !== 'paper-photo-scan').map((m) => ({ ...m })),
+  })
+  assert.equal(upgradedLegacy.modes.length, 5)
+  assert.ok(upgradedLegacy.modes.some((m) => m.id === 'paper-photo-scan'))
+
+  // 2. Dynamic skill registration reflects saved symbol & mode customizations without restart
+  const cfg = new ReadingSpaceConfigManager()
+  const bridge = new StandaloneBridgeController(cfg)
+  await cfg.load()
+  const orgProvider = createNoteOrganizerSkillProvider(cfg, {
+    providerName: 'readingspace-note-organizer',
+    resourceBase: { kind: 'directory', path: root },
+    locator: new URL('file:///virtual/readingspace-note-organizer.md'),
+    rank: 0,
+  })
+  const listed = await orgProvider.list()
+  assert.equal(listed[0]?.name, 'readingspace-note-organizer')
+  const beforeSkill = (await orgProvider.get()).content
+  assert.match(beforeSkill, /核心要点/)
+  assert.match(beforeSkill, /标准分栏整理/)
+  assert.doesNotMatch(beforeSkill, /精粹/)
+  assert.deepEqual(
+    ESSENCE_VISUAL_LAYOUTS.map((l) => l.shortLabel),
+    ['总览看板', '图解卡片', '康奈尔双栏', '脉络自测'],
+  )
+  assert.equal(ANNOTATION_SYMBOL_PRESETS.length, 3)
+  assert.equal(ANNOTATION_SYMBOL_PRESETS.find((p) => p.id === 'ebook-minimal')?.symbols.length, 4)
+  assert.equal(ANNOTATION_SYMBOL_PRESETS.find((p) => p.id === 'paper-general')?.symbols.length, 6)
+  assert.equal(ANNOTATION_SYMBOL_PRESETS.find((p) => p.id === 'academic-6')?.symbols.length, 6)
+  assert.match(buildAiCustomizeNoteOrganizerPrompt(DEFAULT_NOTE_ORGANIZER_SETTINGS, 'onboard'), /rs_propose_note_organizer_config/)
+  assert.match(buildAiCustomizeNoteOrganizerPrompt(DEFAULT_NOTE_ORGANIZER_SETTINGS, 'optimize'), /rs_propose_note_organizer_config/)
+
+  // Verify AI config patch helper & Panel RPC (`noteOrganizer.applyConfigPatch`) work cleanly and hot-update skill
+  const patchPreview = applyNoteOrganizerConfigPatch(DEFAULT_NOTE_ORGANIZER_SETTINGS, {
+    presetId: 'paper-general',
+    upsertSymbols: [{ symbol: '※', label: '金句收藏', category: 'margin', actionPrompt: '单独归入金句收藏区' }],
+    defaultVisualLayout: 'swiss-cornell',
+    defaultModeId: 'one-page-brief',
+  })
+  assert.equal(patchPreview.nextSettings.symbols.length, 7)
+  assert.equal(patchPreview.nextSettings.defaultVisualLayout, 'swiss-cornell')
+  assert.equal(patchPreview.nextSettings.defaultModeId, 'one-page-brief')
+  assert.ok(patchPreview.diffItems.length >= 3)
+  const rpcPatched = (await handleInternalPanelApi(cfg, bridge, 'noteOrganizer.applyConfigPatch', {
+    patch: {
+      presetId: 'academic-6',
+      upsertSymbols: [{ symbol: '※', label: '金句收藏', category: 'margin', actionPrompt: '归入金句摘录' }],
+      defaultVisualLayout: 'timeline-recall',
+    },
+  })) as { noteOrganizer: import('./note-organizer.ts').NoteOrganizerSettings; diffItems: string[] }
+  assert.equal(rpcPatched.noteOrganizer.symbols.length, 7)
+  assert.equal(rpcPatched.noteOrganizer.defaultVisualLayout, 'timeline-recall')
+  assert.match((await orgProvider.get()).content, /金句收藏/)
+  // Restore back to 4-symbol generic default before continuing remaining assertions
+  await handleInternalPanelApi(cfg, bridge, 'config.update', { noteOrganizer: DEFAULT_NOTE_ORGANIZER_SETTINGS })
+
+  // Customize symbol + edit built-in mode + add custom mode via RPC config.update
+  const customSymbol = {
+    id: 'sym-custom-case',
+    symbol: '◇',
+    category: 'margin' as const,
+    label: '案例金句',
+    scopeRule: '画在经典案例旁',
+    actionPrompt: '归入「经典案例库」并提炼迁移法则',
+    enabled: true,
+  }
+  const editedBuiltinModes = DEFAULT_NOTE_ORGANIZER_SETTINGS.modes.map((m) =>
+    m.id === 'symbol-structured'
+      ? { ...m, skillTemplate: `${m.skillTemplate}\n\n## 自定义追加要求\n请附带案例卡片。` }
+      : m,
+  )
+  assert.equal(isBuiltinModeCustomized(editedBuiltinModes[0]), true)
+  const customMode = {
+    id: 'mode-academic',
+    title: '论文精读模式',
+    shortLabel: '论文精读',
+    description: '提炼研究问题与实验基线',
+    skillTemplate: '# 论文精读\n{{symbol_table}}\n{{judgment_rules}}',
+  }
+  await handleInternalPanelApi(cfg, bridge, 'config.update', {
+    noteOrganizer: {
+      symbols: [...DEFAULT_NOTE_ORGANIZER_SETTINGS.symbols, customSymbol],
+      modes: [...editedBuiltinModes, customMode],
+      defaultModeId: 'mode-academic',
+      defaultVisualLayout: 'mental-model-atlas',
+      saveBehavior: 'use-default-targets',
+      defaultTargets: ['visual-essence', 'markdown-doc', 'quicknote-todo'],
+    },
+  })
+
+  // Dynamic skill immediately reflects the new symbol & default mode without restart!
+  const afterSkill = (await orgProvider.get()).content
+  assert.match(afterSkill, /◇/)
+  assert.match(afterSkill, /案例金句/)
+  assert.match(afterSkill, /当前默认执行模式：`mode-academic` · 论文精读模式/)
+  assert.match(afterSkill, /请附带案例卡片/)
+
+  // Restore single built-in mode & restore all defaults (keeping custom modes)
+  const restoredModeList = restoreBuiltinModeTemplate(cfg.getConfig().noteOrganizer!.modes, 'symbol-structured')
+  assert.equal(isBuiltinModeCustomized(restoredModeList.find((m) => m.id === 'symbol-structured')!), false)
+  const restoredAll = restoreAllNoteOrganizerDefaults(cfg.getConfig().noteOrganizer!, true)
+  assert.equal(restoredAll.symbols.length, 4)
+  assert.equal(restoredAll.defaultModeId, 'symbol-structured')
+  assert.ok(restoredAll.modes.some((m) => m.id === 'mode-academic'), 'Custom mode should be preserved on default restore')
+  assert.equal(restoreDefaultSymbols(cfg.getConfig().noteOrganizer!.symbols, false).length, 4)
+  assert.equal(normalizeNoteOrganizerSettings(null).symbols.length, 4)
+  assert.match(renderNoteOrganizerSkill(restoredAll), /总览看板/)
+
+  // Reopen ConfigManager and verify persistence
+  const reopened = new ReadingSpaceConfigManager()
+  const reloadedCfg = await reopened.load()
+  assert.equal(reloadedCfg.noteOrganizer?.defaultModeId, 'mode-academic')
+  assert.equal(reloadedCfg.noteOrganizer?.defaultVisualLayout, 'mental-model-atlas')
+  assert.equal(reloadedCfg.noteOrganizer?.symbols.length, 5)
+
+  // 3. Heuristic noise pre-screen & bundle construction + dual-view persistence
+  const store = cfg.getStore()
+  const book = await store.createOrUpdateArchiveDocument({
+    id: 'arc-demo-systems',
+    title: '系统思维入门指南',
+    author: '示范作者',
+    content: '# 第一章\n通过拆解系统反馈回路理解复杂问题。',
+  })
+  const doodleRel = '.reading-space/weread-assets/demo-sys/page-28.png'
+  const doodleAbs = join(store.getLibraryPath(), doodleRel)
+  await mkdir(join(store.getLibraryPath(), '.reading-space/weread-assets/demo-sys'), { recursive: true })
+  await writeFile(doodleAbs, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]), 'binary')
+
+  const hlKeep = await store.upsertHighlight({
+    id: 'hl-sys-core',
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '清晰的反馈回路比零散经验更能帮助系统稳定演化。',
+    style: 'highlight',
+    color: 'yellow',
+    meta: { chapterTitle: '第 1 章', wereadRange: '100-140' },
+  })
+  const hlTest = await store.upsertHighlight({
+    id: 'hl-sys-test',
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '测试',
+    meta: { chapterTitle: '前言' },
+  })
+  const hlRvDup = await store.upsertHighlight({
+    id: 'weread:rv-sys-dup',
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '清晰的反馈回路比零散经验更能帮助系统稳定演化。',
+    meta: { chapterTitle: '第 1 章', wereadRange: '100-140' },
+  })
+  const hlFrag = await store.upsertHighlight({
+    id: 'hl-sys-frag',
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '回路',
+    meta: { chapterTitle: '第 1 章' },
+  })
+  const hlDoodle = await store.upsertHighlight({
+    id: 'hl-sys-doodle',
+    archiveId: book.id,
+    filePath: book.notePath,
+    sourceTitle: book.title,
+    content: '[插图]',
+    tags: ['涂鸦笔记'],
+    meta: { chapterTitle: '第 3 章', imageAssetPath: doodleRel },
+  })
+
+  const pre = analyzeHighlightsForOrganize([hlKeep, hlTest, hlRvDup, hlFrag, hlDoodle])
+  assert.ok(pre.noiseCandidates.some((n) => n.highlightId === hlTest.id && n.reason === 'test-card'))
+  assert.ok(pre.noiseCandidates.some((n) => n.highlightId === hlRvDup.id && n.reason === 'duplicate-review'))
+  assert.ok(pre.noiseCandidates.some((n) => n.highlightId === hlFrag.id && n.reason === 'short-fragment'))
+  assert.equal(pre.doodleCandidates.length, 1)
+  assert.equal(pre.doodleCandidates[0]?.needsRightPageCompletion, true)
+
+  const bundleRes = (await handleInternalPanelApi(cfg, bridge, 'noteOrganizer.bundle', {
+    archiveId: book.id,
+    runLocalOcr: false,
+  })) as { bundle: import('./note-organizer.ts').NoteOrganizeBundle }
+  assert.equal(bundleRes.bundle.stats.totalCards, 5)
+  assert.equal(bundleRes.bundle.stats.doodleCards, 1)
+  assert.equal(bundleRes.bundle.stats.noiseCandidateCount, 3)
+  assert.equal(bundleRes.bundle.doodleCandidates[0]?.absImagePath, doodleAbs)
+
+  // Unconfirmed noise deletion MUST be skipped
+  const unconfirmedApply = (await handleInternalPanelApi(cfg, bridge, 'noteOrganizer.apply', {
+    archiveId: book.id,
+    cleanHighlightIds: [hlTest.id],
+  })) as { result: import('./note-organizer.ts').NoteOrganizeApplyResult }
+  assert.equal(unconfirmedApply.result.cleanedHighlightIds.length, 0)
+  assert.ok(unconfirmedApply.result.skippedReasons.length >= 1)
+
+  // Confirmed atomic dual-view persistence (Visual Note Board + Attached Markdown Doc + Clean + Enrich + Todo)
+  const applyRes = (await handleInternalPanelApi(cfg, bridge, 'noteOrganizer.apply', {
+    archiveId: book.id,
+    visualEssence: {
+      title: '笔记看板 · 《系统思维入门指南》',
+      summary: '反馈回路拆解与结构化复盘总览',
+      layoutId: 'bento-poster',
+      widgetCode: '<div class="board"><h2>系统思维</h2><svg viewBox="0 0 680 120"><rect x="20" y="20" width="200" height="60" rx="8"/></svg></div>',
+    },
+    markdownDoc: {
+      title: 'AI 整理笔记 · 《系统思维入门指南》',
+      content: '# AI 整理笔记 · 《系统思维入门指南》\n\n> [!IMPORTANT]\n> 识别变量 → 梳理回路 → 定期复盘。',
+    },
+    confirmCleanHighlights: true,
+    cleanHighlightIds: [hlTest.id, hlRvDup.id],
+    enrichHighlights: [
+      {
+        highlightId: hlDoodle.id,
+        appendComment: '[右页手写补全] 在日常知识复盘中建立正负反馈闭环',
+        addTags: ['系统思维', '方法论'],
+      },
+    ],
+    todos: [
+      {
+        title: '每周做一次结构化复盘',
+        content: '对照目标与反馈记录微调下一步动作',
+        priority: 'high',
+      },
+    ],
+  })) as { result: import('./note-organizer.ts').NoteOrganizeApplyResult }
+
+  assert.ok(applyRes.result.visualChart?.id)
+  assert.equal(applyRes.result.essenceDoc?.essenceDocPath, `.reading-space/essence-notes/${book.id}.md`)
+  assert.deepEqual(applyRes.result.cleanedHighlightIds.sort(), [hlTest.id, hlRvDup.id].sort())
+  assert.deepEqual(applyRes.result.enrichedHighlightIds, [hlDoodle.id])
+  assert.equal(applyRes.result.createdTodoIds.length, 1)
+
+  // Attached organized doc MUST NOT clutter the main archive shelf with a duplicate card
+  const archivesAfter = await store.listArchives()
+  assert.equal(archivesAfter.filter((a) => a.title.includes('系统思维入门指南')).length, 1)
+  const updatedBook = archivesAfter.find((a) => a.id === book.id)!
+  assert.equal(updatedBook.essenceDocPath, `.reading-space/essence-notes/${book.id}.md`)
+  assert.equal(updatedBook.essenceVisualChartId, applyRes.result.visualChart!.id)
+
+  // Reader seamlessly loads `essence:<archiveId>` with bidirectional deep-link metadata
+  const essenceDocRead = await store.readDocument(`essence:${book.id}`)
+  assert.equal(essenceDocRead.isEssenceDoc, true)
+  assert.equal(essenceDocRead.sourceArchiveId, book.id)
+  assert.equal(essenceDocRead.sourceArchiveTitle, book.title)
+  assert.equal(essenceDocRead.sourceEssenceVisualChartId, applyRes.result.visualChart!.id)
+  assert.match(essenceDocRead.content, /识别变量/)
+
+  // Visual chart stored with `kind: 'essence'` and `linkedArchiveId`
+  const charts = await store.listVisualCharts()
+  const savedEssenceChart = charts.find((c) => c.id === applyRes.result.visualChart!.id)
+  assert.equal(savedEssenceChart?.kind, 'essence')
+  assert.equal(savedEssenceChart?.linkedArchiveId, book.id)
+
+  // Enriched doodle card received comment and deduplicated tags; cleaned cards removed
+  const remainingHighlights = await store.getAllHighlights()
+  assert.equal(remainingHighlights.some((h) => h.id === hlTest.id), false)
+  const enrichedDoodle = remainingHighlights.find((h) => h.id === hlDoodle.id)!
+  assert.ok(enrichedDoodle.comments?.some((c) => c.content.includes('在日常知识复盘中建立正负反馈闭环')))
+  assert.ok(enrichedDoodle.tags?.includes('系统思维'))
+
+  // UI store deep-links & operation catalog search
+  const ui = new ReadingSpaceUiStore()
+  ui.navigateToEssenceDoc(book.id)
+  assert.equal(ui.getSnapshot().activeSpace, 'reader')
+  assert.equal(ui.getSnapshot().readerTarget, `essence:${book.id}`)
+  ui.navigateToSettings('ai', { focusSection: 'note-organizer' })
+  assert.equal(ui.getSnapshot().settingsTarget?.focusSection, 'note-organizer')
+  assert.ok(
+    searchChatOperations('标注符号库').some(({ entries }) => entries.some((entry) => entry.id === 'note-organizer')),
+  )
+
+  // Full library .zip backup & restore preserves attached organized doc and visual board
+  const exported = await store.exportFullLibraryArchiveZip()
+  const restoreDir = await mkdtemp(join(tmpdir(), 'rs-note-organizer-restore-'))
+  t.after(() => rm(restoreDir, { recursive: true, force: true }))
+  const restoredStore = new ReadingSpaceVaultStore(restoreDir, { allowStandaloneSeed: false })
+  await restoredStore.importFullLibraryArchiveZip(exported.zipBytes, { mode: 'replace' })
+  const restoredDoc = await restoredStore.readDocument(`essence:${book.id}`)
+  assert.equal(restoredDoc.isEssenceDoc, true)
+  assert.match(restoredDoc.content, /识别变量/)
+  assert.ok((await restoredStore.listVisualCharts()).some((c) => c.kind === 'essence' && c.linkedArchiveId === book.id))
+
+  // External Obsidian safety boundary rejects writing or deleting organized docs
+  const obsStore = new ReadingSpaceVaultStore(obsDir, { allowStandaloneSeed: false })
+  await assert.rejects(() => obsStore.saveArchiveEssenceNote(book.id, '# test'), /Obsidian/)
+  await assert.rejects(() => obsStore.deleteArchiveEssenceNote(book.id), /Obsidian/)
+
+  // Guard: bundled note organizer defaults & starter presets stay minimal and generic
+  assert.deepEqual(
+    ANNOTATION_SYMBOL_PRESETS.map((p) => p.id),
+    ['ebook-minimal', 'paper-general', 'academic-6'],
+  )
+  assert.equal(DEFAULT_ANNOTATION_SYMBOLS.length, 4)
+  assert.ok(ANNOTATION_SYMBOL_PRESETS.every((p) => p.symbols.length <= 6))
+
+  // Guard: every `type: 'object'` in `src/host/tools.ts` MUST explicitly declare `additionalProperties: true | false`
+  // so DSH's strict `defineTool` JSON Schema validator never throws and rolls back all `rs_*` tools.
+  const toolsSource = await readFile(new URL('../host/tools.ts', import.meta.url), 'utf8')
+  const objectMatches = [...toolsSource.matchAll(/type:\s*['"]object['"]/g)]
+  assert.ok(objectMatches.length >= 15, 'Expected at least 15 object schemas in src/host/tools.ts')
+  for (const m of objectMatches) {
+    const start = m.index ?? 0
+    const windowSlice = toolsSource.slice(start, start + 200)
+    assert.match(
+      windowSlice,
+      /additionalProperties:\s*(true|false)/,
+      `Every object JSON schema in src/host/tools.ts must explicitly declare additionalProperties (near offset ${start})`,
+    )
+  }
+  assert.equal(
+    isReadingSpaceToolEnabled('rs_propose_note_organizer_config', normalizeChatIntegration({ toolsEnabled: true, panelsEnabled: true })),
+    true,
+  )
+  assert.equal(
+    isReadingSpaceToolEnabled('rs_propose_note_organizer_config', normalizeChatIntegration({ toolsEnabled: true, panelsEnabled: false })),
+    false,
+  )
+  assert.equal(
+    isReadingSpaceToolEnabled('rs_update_note_organizer_config', normalizeChatIntegration({ toolsEnabled: true, panelsEnabled: false })),
+    true,
+  )
+})
+
+test('Lookup marks decouple underline trace from vocab book, default prefs stay opt-in, and toolbar delete icons are wired', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rs-lookup-vocab-decouple-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const config = new ReadingSpaceConfigManager({ standaloneLibraryPath: dir })
+  const store = config.getStore()
+  await store.initialize()
+  const bridge = new StandaloneBridgeController(config)
+
+  // 1. Default trace-only lookup (`inVocabBook: false`) stays in doc lookup marks but stays out of vocab overview
+  const traceOnly = await store.upsertLookupMark({
+    filePath: 'book.md',
+    term: 'serendipity',
+    brief: '意外发现珍奇事物的运气',
+    inVocabBook: false,
+  })
+  assert.equal(traceOnly.inVocabBook, false)
+
+  // 2. Legacy/default mark without explicit `inVocabBook` remains treated as enrolled (`!== false`)
+  const legacyEnrolled = await store.upsertLookupMark({
+    filePath: 'book.md',
+    term: 'heuristic',
+    brief: '启发式方法',
+  })
+  assert.equal(legacyEnrolled.inVocabBook, undefined)
+
+  // 3. Explicit enrolled mark (`inVocabBook: true`)
+  const explicitEnrolled = await store.upsertLookupMark({
+    filePath: 'book.md',
+    term: 'epistemology',
+    brief: '认识论',
+    inVocabBook: true,
+  })
+  assert.equal(explicitEnrolled.inVocabBook, true)
+
+  const allMarks = await store.listLookupMarks('book.md')
+  assert.equal(allMarks.length, 3)
+  const overviewBefore = await store.getOverview(bridge.getStatus())
+  assert.equal(overviewBefore.totalLookupMarks, 2)
+  assert.equal(overviewBefore.dueLookupMarks, 2)
+
+  // 4. Updating definition without `inVocabBook` preserves prior `false` state
+  const refreshedTrace = await store.upsertLookupMark({
+    id: traceOnly.id,
+    filePath: 'book.md',
+    term: 'serendipity',
+    brief: '意外发现珍奇事物的运气（更新释义）',
+  })
+  assert.equal(refreshedTrace.inVocabBook, false)
+
+  // 5. Reversible enrollment toggle: false -> true -> false keeps lookup mark intact
+  const promoted = await store.upsertLookupMark({
+    id: traceOnly.id,
+    filePath: 'book.md',
+    term: 'serendipity',
+    brief: refreshedTrace.brief,
+    inVocabBook: true,
+  })
+  assert.equal(promoted.inVocabBook, true)
+  assert.equal((await store.getOverview(bridge.getStatus())).totalLookupMarks, 3)
+
+  const demoted = await store.upsertLookupMark({
+    id: traceOnly.id,
+    filePath: 'book.md',
+    term: 'serendipity',
+    brief: refreshedTrace.brief,
+    inVocabBook: false,
+  })
+  assert.equal(demoted.inVocabBook, false)
+  assert.equal((await store.listLookupMarks('book.md')).length, 3)
+  assert.equal((await store.getOverview(bridge.getStatus())).totalLookupMarks, 2)
+
+  // 6. UI store defaults & undo banner / active lookup mark sync
+  const ui = new ReadingSpaceUiStore()
+  assert.equal(ui.getSnapshot().readerPrefs.autoUnderlineOnLookup, true)
+  assert.equal(ui.getSnapshot().readerPrefs.autoAddLookupToVocabBook, false)
+  ui.setActiveQueryLookupMark(demoted)
+  assert.equal(ui.getSnapshot().activeQueryLookupMark?.id, demoted.id)
+  ui.showLookupUndoBanner('已删除查词「serendipity」', [demoted], 'book.md')
+  assert.equal(ui.getSnapshot().lookupUndoBanner?.records.length, 1)
+  ui.dismissLookupUndoBanner()
+  assert.equal(ui.getSnapshot().lookupUndoBanner, null)
+
+  // 7. Static source checks for new icons, flat delete actions, overlap dropdown & plain-Chinese copy
+  const iconsSrc = await readFile(new URL('../client/icons.tsx', import.meta.url), 'utf8')
+  assert.match(iconsSrc, /highlighterSlash:\s*\{\s*lucide:\s*HighlighterSlash/)
+  assert.match(iconsSrc, /dictBookDelete:\s*\{\s*lucide:\s*DictBookDelete/)
+  const toolbarSrc = await readFile(new URL('../client/reader/SelectionToolbar.tsx', import.meta.url), 'utf8')
+  assert.ok(toolbarSrc.includes('icon="highlighterSlash"'))
+  assert.ok(toolbarSrc.includes('icon="dictBookDelete"'))
+  assert.ok(toolbarSrc.includes('reader.selection.deleteAllLabel'))
+  assert.equal(zhCN.reader.selection.deleteAllLabel, '全部删除（标画 + 查词）')
+  const querySrc = await readFile(new URL('../client/reader/QuickQueryFloatingWindow.tsx', import.meta.url), 'utf8')
+  assert.ok(querySrc.includes('reader.quickQuery.autoVocabLabel'))
+  assert.equal(zhCN.reader.quickQuery.autoVocabLabel, '自动加入生词本')
+  assert.ok(querySrc.includes('reader.quickQuery.removedVocabToast'))
+  assert.equal(zhCN.reader.quickQuery.removedVocabToast, '已移出生词本（保留查词虚线）')
+
+  // 8. Global toolbar visibility overview & resetAllToolbars
+  ui.toggleToolbarItem('selection-toolbar', 'copy')
+  ui.toggleToolbarItem('reader-toolbar', 'bilingual')
+  assert.deepEqual(ui.getSnapshot().toolbarHiddenItems['selection-toolbar'], ['copy'])
+  assert.deepEqual(ui.getSnapshot().toolbarHiddenItems['reader-toolbar'], ['bilingual'])
+  ui.resetAllToolbars()
+  assert.deepEqual(ui.getSnapshot().toolbarHiddenItems, {})
+  assert.equal(ui.getSnapshot().selectionToolbarRows, 'auto')
+  const customizerSrc = await readFile(new URL('../client/ToolbarCustomizer.tsx', import.meta.url), 'utf8')
+  assert.ok(customizerSrc.includes('ToolbarVisibilityOverviewPanel'))
+  assert.ok(customizerSrc.includes('workbench.toolbars.overviewTitle'))
+  assert.equal(zhCN.workbench.toolbars.overviewTitle, '全局工具栏显隐总览')
+  const settingsSrc = await readFile(new URL('../client/spaces/MindAndSettingsViews.tsx', import.meta.url), 'utf8')
+  assert.ok(settingsSrc.includes('<ToolbarVisibilityOverviewPanel'))
 })

@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useI18n } from '../../i18n/index.ts'
 import { RsBtnLabel, RsIcon, SpaceIcon } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 
-const PLUGIN_VERSION = '0.5.0'
+const PLUGIN_VERSION = '0.6.0'
 const OFFICIAL_SITE_URL = 'https://readingspace.pages.dev'
 const GITHUB_REPO_URL = 'https://github.com/Awaker-OTE/readingspace-dsh'
 const GITHUB_ISSUES_URL = 'https://github.com/Awaker-OTE/readingspace-dsh/issues'
@@ -11,9 +12,9 @@ const CHROME_STORE_URL =
 
 const SUPPORT_QQ_NUMBER = '1799366953'
 const XHS_ACCOUNT_ID = '94380623912'
-const SOCIAL_ACCOUNT_NAME = '觉醒修炼'
+const SOCIAL_ACCOUNT_NAME = '觉醒修炼' // i18n-ignore: official social account handle
 const CONTACT_EMAIL = 'awakerote@gmail.com'
-/** 支持作者占位配置：注册爱发电或准备赞赏码后填入对应 URL / 资源路径即可自动启用 */
+/** Optional sponsorship configuration: fill URL or QR asset path to enable automatically. */
 const SPONSOR_AFDIAN_URL = ''
 const SPONSOR_QR_IMAGE_URL = ''
 
@@ -32,39 +33,6 @@ interface PlatformItem {
   href?: string
   linkLabel?: string
 }
-
-const READINGSPACE_PLATFORMS: readonly PlatformItem[] = [
-  {
-    key: 'dsh',
-    name: 'DeepSeek Harness (DSH)',
-    badge: '当前端',
-    current: true,
-    desc: 'AI 对话伴读、可视化回复图表、独立藏书文献库（PDF / EPUB / MD / 网页剪藏）、智能摘录卡片、速记板、思维导图、Edge/云端语音与本地多端接收中枢',
-    href: GITHUB_REPO_URL,
-    linkLabel: 'GitHub 源码仓库',
-  },
-  {
-    key: 'obsidian',
-    name: 'Obsidian',
-    desc: '知识库沉淀中枢、智能阅读、双向链接组织、深度回顾与本地连接服务',
-    href: `${OFFICIAL_SITE_URL}/obsidian/`,
-    linkLabel: '了解 Obsidian 版',
-  },
-  {
-    key: 'web',
-    name: 'Web 浏览器扩展',
-    desc: '网页划词、批注、剪藏、AI 页面摘录与跨端知识同步',
-    href: CHROME_STORE_URL,
-    linkLabel: 'Chrome Web Store',
-  },
-  {
-    key: 'mn',
-    name: 'MarginNote 4',
-    desc: '深度文献精读、摘录卡片回写、选区工具栏、桥接朗读与跨端输出',
-    href: `${OFFICIAL_SITE_URL}/mn/`,
-    linkLabel: '了解 MarginNote 版',
-  },
-]
 
 interface QrPreviewModalState {
   title: string
@@ -95,9 +63,43 @@ export async function copyTextToClipboard(value: string): Promise<void> {
 }
 
 export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [previewQr, setPreviewQr] = useState<QrPreviewModalState | null>(null)
+
+  const platforms: readonly PlatformItem[] = [
+    {
+      key: 'dsh',
+      name: 'DeepSeek Harness (DSH)',
+      badge: t('about.brand.currentBadge'),
+      current: true,
+      desc: t('about.brand.dshDesc'),
+      href: GITHUB_REPO_URL,
+      linkLabel: t('about.brand.dshLinkLabel'),
+    },
+    {
+      key: 'obsidian',
+      name: 'Obsidian',
+      desc: t('about.brand.obsidianDesc'),
+      href: `${OFFICIAL_SITE_URL}/obsidian/`,
+      linkLabel: t('about.brand.obsidianLinkLabel'),
+    },
+    {
+      key: 'web',
+      name: t('about.brand.webExtName'),
+      desc: t('about.brand.webExtDesc'),
+      href: CHROME_STORE_URL,
+      linkLabel: 'Chrome Web Store',
+    },
+    {
+      key: 'mn',
+      name: 'MarginNote 4',
+      desc: t('about.brand.mnDesc'),
+      href: `${OFFICIAL_SITE_URL}/mn/`,
+      linkLabel: t('about.brand.mnLinkLabel'),
+    },
+  ]
 
   useEffect(() => {
     if (!previewQr || typeof window === 'undefined') return
@@ -112,12 +114,12 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
     try {
       await copyTextToClipboard(value)
       setCopiedKey(key)
-      uiStore.showToast(`${successLabel}：${value}`)
+      uiStore.showToast(t('about.contact.copyToast', { label: successLabel, value }))
       setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev))
       }, 1800)
     } catch {
-      uiStore.showToast(`复制失败，请手动复制：${value}`)
+      uiStore.showToast(t('about.contact.copyFailedToast', { value }))
     }
   }
 
@@ -152,7 +154,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             >
               <img
                 src={ASSET_LOGO_URL}
-                alt="ReadingSpace 正式 Logo"
+                alt={t('about.brand.logoAlt')}
                 style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
               />
             </div>
@@ -176,7 +178,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   for DeepSeek Harness · v{PLUGIN_VERSION}
                 </span>
                 <span
-                  title="源码公开可审阅 · 个人与非商业研究免费使用 · 未经书面许可禁止商用与二次分发"
+                  title={t('about.brand.licenseTooltip')}
                   style={{
                     fontSize: 11,
                     color: 'var(--rs-ink-3)',
@@ -190,7 +192,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 </span>
               </div>
               <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 3 }}>
-                阅读，尽在空间 · Every Read Has Its Space · 作者 AwakerOTE
+                {t('about.brand.subtitle')}
               </div>
             </div>
           </div>
@@ -201,8 +203,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               target="_blank"
               rel="noopener noreferrer"
               className="rs-btn"
-              aria-label="ReadingSpace 官网"
-              title="访问 ReadingSpace 官方网站"
+              aria-label={t('about.brand.officialSiteLabel')}
+              title={t('about.brand.officialSiteTitle')}
               style={{ textDecoration: 'none' }}
               data-testid="about-link-official-site"
             >
@@ -210,7 +212,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="globe"
-                label="ReadingSpace 官网"
+                label={t('about.brand.officialSiteLabel')}
                 size={13}
               />
             </a>
@@ -219,8 +221,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               target="_blank"
               rel="noopener noreferrer"
               className="rs-btn"
-              aria-label="GitHub 源码仓库"
-              title="访问 GitHub 源码仓库"
+              aria-label={t('about.brand.githubRepoAria')}
+              title={t('about.brand.githubRepoTitle')}
               style={{ textDecoration: 'none' }}
               data-testid="about-link-github-repo"
             >
@@ -228,7 +230,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="star"
-                label="GitHub 仓库"
+                label={t('about.brand.githubRepoShort')}
                 size={13}
               />
             </a>
@@ -237,8 +239,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               target="_blank"
               rel="noopener noreferrer"
               className="rs-btn rs-btn-primary"
-              aria-label="问题反馈 (Issues)"
-              title="前往 GitHub Issues 提交问题或建议"
+              aria-label={t('about.brand.issuesLabel')}
+              title={t('about.brand.issuesTitle')}
               style={{ textDecoration: 'none' }}
               data-testid="about-link-github-issues"
             >
@@ -246,7 +248,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="messageSquare"
-                label="问题反馈 (Issues)"
+                label={t('about.brand.issuesLabel')}
                 size={13}
               />
             </a>
@@ -254,16 +256,20 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
         </div>
 
         <div style={{ fontSize: 12.5, color: 'var(--rs-ink-2)', lineHeight: 1.65 }}>
-          ReadingSpace 是围绕深度阅读、摘录批注、思考连接与知识沉淀打造的四端协同插件家族，支持{' '}
-          <strong style={{ color: 'var(--rs-ink-1)' }}>DeepSeek Harness (DSH)</strong>、
-          <strong style={{ color: 'var(--rs-ink-1)' }}>Obsidian</strong>、
-          <strong style={{ color: 'var(--rs-ink-1)' }}>Web 浏览器</strong> 与{' '}
-          <strong style={{ color: 'var(--rs-ink-1)' }}>MarginNote 4</strong> 四个平台。四端配合后，多格式精读、划词批注、网页剪藏、导图推演、语音伴读与 AI 深度研讨可以自然汇入同一套知识工作流。
+          {t('about.brand.introPrefix')}
+          <strong style={{ color: 'var(--rs-ink-1)' }}>DeepSeek Harness (DSH)</strong>,{' '}
+          <strong style={{ color: 'var(--rs-ink-1)' }}>Obsidian</strong>,{' '}
+          <strong style={{ color: 'var(--rs-ink-1)' }}>{t('about.brand.platformWebName')}</strong>
+          {t('about.brand.introAnd')}
+          <strong style={{ color: 'var(--rs-ink-1)' }}>MarginNote 4</strong>
+          {t('about.brand.introSuffix')}
         </div>
 
         {/* 4-Platform Ecosystem Grid */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--rs-ink-1)' }}>四端知识工作流矩阵</div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--rs-ink-1)' }}>
+            {t('about.brand.matrixTitle')}
+          </div>
           <div
             style={{
               display: 'grid',
@@ -271,7 +277,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               gap: 10,
             }}
           >
-            {READINGSPACE_PLATFORMS.map((platform) => (
+            {platforms.map((platform) => (
               <div
                 key={platform.key}
                 data-testid={`about-platform-card-${platform.key}`}
@@ -359,10 +365,10 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
         >
           <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--rs-ink-1)', display: 'flex', alignItems: 'center', gap: 6 }}>
             <SpaceIcon uiStore={uiStore} name="link" size={13} />
-            <span>四端互通进展</span>
+            <span>{t('about.brand.interopTitle')}</span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.55 }}>
-            Web 浏览器扩展与 Obsidian 已实现同步互通；MarginNote 与 Obsidian 同步持续推进中；DSH 版既可作为零依赖独立书库使用，也已支持扫描导入本地 Obsidian 知识库、开启本地桥接服务接收 Web 扩展 / MarginNote 4 推送，以及双向联动滴答清单。
+            {t('about.brand.interopDesc')}
           </div>
         </div>
       </section>
@@ -372,10 +378,10 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
         <div>
           <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}>
             <SpaceIcon uiStore={uiStore} name="info" size={15.5} />
-            <span>联系作者、反馈支持与社媒账号</span>
+            <span>{t('about.contact.sectionTitle')}</span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>
-            点击任意二维码可弹出高清大图扫码；四个平台共用以下官方反馈与社交媒体渠道
+            {t('about.contact.sectionHint')}
           </div>
         </div>
 
@@ -402,17 +408,17 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
           >
             <button
               type="button"
-              aria-label="放大查看完整 QQ 联系二维码名片"
+              aria-label={t('about.contact.qqQrAria')}
               onClick={() =>
                 setPreviewQr({
-                  title: '反馈与支持 · Awaker QQ 联系二维码',
-                  subtitle: `QQ: ${SUPPORT_QQ_NUMBER}（问题反馈、功能建议与合作交流）`,
+                  title: t('about.contact.qqQrModalTitle'),
+                  subtitle: t('about.contact.qqQrModalSubtitle', { qq: SUPPORT_QQ_NUMBER }),
                   imageUrl: ASSET_QQ_QR_URL,
                   copyValue: SUPPORT_QQ_NUMBER,
-                  copyLabel: '复制 QQ 号',
+                  copyLabel: t('about.contact.qqCopyLabel'),
                 })
               }
-              title="点击放大查看完整 QQ 联系二维码名片"
+              title={t('about.contact.qqQrTitle')}
               style={{
                 position: 'relative',
                 width: 128,
@@ -428,7 +434,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             >
               <img
                 src={ASSET_QQ_QR_URL}
-                alt="Awaker QQ 联系二维码"
+                alt={t('about.contact.qqQrAlt')}
                 style={{
                   display: 'block',
                   width: '100%',
@@ -452,14 +458,22 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   gap: 3,
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={10.5} />
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="zoomIn"
+                  label={t('about.contact.zoomShort')}
+                  size={10.5}
+                />
               </span>
             </button>
 
             <div style={{ flex: '1 1 160px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--rs-ink-1)' }}>反馈与支持</div>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--rs-ink-1)' }}>
+                {t('about.contact.qqCardTitle')}
+              </div>
               <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
-                用于问题反馈、功能建议与合作交流
+                {t('about.contact.qqCardDesc')}
               </div>
               <div
                 style={{
@@ -477,30 +491,30 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   type="button"
                   data-testid="about-copy-qq-btn"
                   className="rs-btn rs-btn-primary"
-                  aria-label="复制 QQ 号"
-                  title="复制 QQ 号到剪贴板"
-                  onClick={() => void handleCopy('qq', SUPPORT_QQ_NUMBER, 'QQ 号已复制')}
+                  aria-label={t('about.contact.qqCopyLabel')}
+                  title={t('about.contact.qqCopyTitle')}
+                  onClick={() => void handleCopy('qq', SUPPORT_QQ_NUMBER, t('about.contact.qqCopiedToast'))}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon={copiedKey === 'qq' ? 'check' : 'copy'}
-                    label={copiedKey === 'qq' ? '已复制 QQ 号' : '复制 QQ 号'}
+                    label={copiedKey === 'qq' ? t('about.contact.qqCopiedLabel') : t('about.contact.qqCopyLabel')}
                     size={12.5}
                   />
                 </button>
                 <button
                   type="button"
                   className="rs-btn"
-                  aria-label="预览 QQ 名片二维码"
-                  title="放大预览 QQ 名片二维码"
+                  aria-label={t('about.contact.qqPreviewAria')}
+                  title={t('about.contact.qqPreviewTitle')}
                   onClick={() =>
                     setPreviewQr({
-                      title: '反馈与支持 · Awaker QQ 联系二维码',
-                      subtitle: `QQ: ${SUPPORT_QQ_NUMBER}（问题反馈、功能建议与合作交流）`,
+                      title: t('about.contact.qqQrModalTitle'),
+                      subtitle: t('about.contact.qqQrModalSubtitle', { qq: SUPPORT_QQ_NUMBER }),
                       imageUrl: ASSET_QQ_QR_URL,
                       copyValue: SUPPORT_QQ_NUMBER,
-                      copyLabel: '复制 QQ 号',
+                      copyLabel: t('about.contact.qqCopyLabel'),
                     })
                   }
                 >
@@ -508,7 +522,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="zoomIn"
-                    label="预览名片"
+                    label={t('about.contact.qqPreviewLabel')}
                     size={12.5}
                   />
                 </button>
@@ -516,7 +530,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             </div>
           </div>
 
-          {/* Card B: Xiaohongshu & Bilibili (`觉醒修炼`) */}
+          {/* Card B: Xiaohongshu & Bilibili */}
           <div
             data-testid="about-social-xhs-bilibili-card"
             style={{
@@ -532,17 +546,20 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
           >
             <button
               type="button"
-              aria-label="放大查看小红书二维码"
+              aria-label={t('about.contact.xhsQrAria')}
               onClick={() =>
                 setPreviewQr({
-                  title: `小红书二维码 · ${SOCIAL_ACCOUNT_NAME}`,
-                  subtitle: `小红书号: ${XHS_ACCOUNT_ID} · Bilibili 同名账号「${SOCIAL_ACCOUNT_NAME}」`,
+                  title: t('about.contact.xhsQrModalTitle', { name: SOCIAL_ACCOUNT_NAME }),
+                  subtitle: t('about.contact.xhsQrModalSubtitle', {
+                    id: XHS_ACCOUNT_ID,
+                    name: SOCIAL_ACCOUNT_NAME,
+                  }),
                   imageUrl: ASSET_XHS_QR_URL,
                   copyValue: XHS_ACCOUNT_ID,
-                  copyLabel: '复制小红书号',
+                  copyLabel: t('about.contact.xhsCopyLabel'),
                 })
               }
-              title="点击放大查看小红书二维码"
+              title={t('about.contact.xhsQrTitle')}
               style={{
                 position: 'relative',
                 width: 128,
@@ -558,7 +575,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             >
               <img
                 src={ASSET_XHS_QR_URL}
-                alt="小红书二维码"
+                alt={t('about.contact.xhsQrAlt')}
                 style={{
                   display: 'block',
                   width: '100%',
@@ -581,7 +598,13 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   gap: 3,
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={10.5} />
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="zoomIn"
+                  label={t('about.contact.zoomShort')}
+                  size={10.5}
+                />
               </span>
             </button>
 
@@ -600,7 +623,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 >
                   <img
                     src={ASSET_XHS_LOGO_URL}
-                    alt="小红书"
+                    alt={t('about.contact.socialPlatformXhs')}
                     style={{ width: 18, height: 18, objectFit: 'contain', display: 'block' }}
                   />
                   <img
@@ -613,7 +636,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               </div>
 
               <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
-                小红书与 Bilibili 同名更新：多端工作流演示、版本动态与深度阅读技巧
+                {t('about.contact.xhsCardDesc')}
               </div>
 
               <div
@@ -625,7 +648,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   userSelect: 'text',
                 }}
               >
-                小红书号: {XHS_ACCOUNT_ID}
+                {t('about.contact.xhsIdLabel', { id: XHS_ACCOUNT_ID })}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: 2 }}>
@@ -633,15 +656,15 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   type="button"
                   data-testid="about-copy-xhs-btn"
                   className="rs-btn rs-btn-primary"
-                  aria-label="复制小红书号"
-                  title="复制小红书号到剪贴板"
-                  onClick={() => void handleCopy('xhs', XHS_ACCOUNT_ID, '小红书号已复制')}
+                  aria-label={t('about.contact.xhsCopyLabel')}
+                  title={t('about.contact.xhsCopyTitle')}
+                  onClick={() => void handleCopy('xhs', XHS_ACCOUNT_ID, t('about.contact.xhsCopiedToast'))}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon={copiedKey === 'xhs' ? 'check' : 'copy'}
-                    label={copiedKey === 'xhs' ? '已复制小红书号' : '复制小红书号'}
+                    label={copiedKey === 'xhs' ? t('about.contact.xhsCopiedLabel') : t('about.contact.xhsCopyLabel')}
                     size={12.5}
                   />
                 </button>
@@ -649,15 +672,19 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   type="button"
                   data-testid="about-copy-account-name-btn"
                   className="rs-btn"
-                  aria-label="复制账号名"
-                  onClick={() => void handleCopy('account', SOCIAL_ACCOUNT_NAME, '账号名已复制')}
-                  title="复制账号名「觉醒修炼」以便在 Bilibili 或小红书搜索"
+                  aria-label={t('about.contact.accountCopyLabel')}
+                  onClick={() => void handleCopy('account', SOCIAL_ACCOUNT_NAME, t('about.contact.accountCopiedToast'))}
+                  title={t('about.contact.accountCopyTitle', { name: SOCIAL_ACCOUNT_NAME })}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon={copiedKey === 'account' ? 'check' : 'copy'}
-                    label={copiedKey === 'account' ? '已复制账号名' : '复制账号名'}
+                    label={
+                      copiedKey === 'account'
+                        ? t('about.contact.accountCopiedLabel')
+                        : t('about.contact.accountCopyLabel')
+                    }
                     size={12.5}
                   />
                 </button>
@@ -699,11 +726,11 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
-                正式联系邮箱 ·{' '}
+                {t('about.contact.emailHeading')} ·{' '}
                 <span style={{ fontFamily: 'var(--rs-font-mono)', userSelect: 'text' }}>{CONTACT_EMAIL}</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 1 }}>
-                安装配置、使用交流、跨端授权咨询与隐私相关问题欢迎发送邮件联系
+                {t('about.contact.emailDesc')}
               </div>
             </div>
           </div>
@@ -713,23 +740,23 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               type="button"
               data-testid="about-copy-email-btn"
               className="rs-btn"
-              aria-label="复制邮箱地址"
-              title="复制联系邮箱地址"
-              onClick={() => void handleCopy('email', CONTACT_EMAIL, '联系邮箱已复制')}
+              aria-label={t('about.contact.emailCopyAria')}
+              title={t('about.contact.emailCopyTitle')}
+              onClick={() => void handleCopy('email', CONTACT_EMAIL, t('about.contact.emailCopiedToast'))}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={copiedKey === 'email' ? 'check' : 'copy'}
-                label={copiedKey === 'email' ? '已复制邮箱' : '复制邮箱'}
+                label={copiedKey === 'email' ? t('about.contact.emailCopiedLabel') : t('about.contact.emailCopyLabel')}
                 size={12.5}
               />
             </button>
             <a
               href={`mailto:${CONTACT_EMAIL}`}
               className="rs-btn"
-              aria-label="发送邮件"
-              title={`使用默认邮件客户端写信至 ${CONTACT_EMAIL}`}
+              aria-label={t('about.contact.emailSendLabel')}
+              title={t('about.contact.emailSendTitle', { email: CONTACT_EMAIL })}
               style={{ textDecoration: 'none' }}
               data-testid="about-mailto-btn"
             >
@@ -737,7 +764,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="mail"
-                label="发送邮件"
+                label={t('about.contact.emailSendLabel')}
                 size={12.5}
               />
             </a>
@@ -778,7 +805,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                 <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
-                  支持作者 · 爱发电与打赏
+                  {t('about.contact.sponsorTitle')}
                 </span>
                 {!SPONSOR_AFDIAN_URL.trim() && !SPONSOR_QR_IMAGE_URL.trim() && (
                   <span
@@ -792,14 +819,14 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                       border: '1px solid var(--rs-border)',
                     }}
                   >
-                    即将开放
+                    {t('about.contact.sponsorComingSoon')}
                   </span>
                 )}
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)', marginTop: 1, lineHeight: 1.45 }}>
                 {SPONSOR_AFDIAN_URL.trim() || SPONSOR_QR_IMAGE_URL.trim()
-                  ? '个人与非商业研究免费使用；如果 ReadingSpace 对你有帮助，欢迎通过爱发电或赞赏支持持续迭代'
-                  : '个人与非商业研究免费使用；爱发电赞助通道筹备中，当前欢迎先点亮 GitHub Star 鼓励持续迭代'}
+                  ? t('about.contact.sponsorActiveDesc')
+                  : t('about.contact.sponsorPendingDesc')}
               </div>
             </div>
           </div>
@@ -811,8 +838,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rs-btn rs-btn-primary"
-                aria-label="前往爱发电支持作者"
-                title="前往爱发电主页支持 ReadingSpace 持续开发"
+                aria-label={t('about.contact.sponsorAfdianAria')}
+                title={t('about.contact.sponsorAfdianTitle')}
                 style={{ textDecoration: 'none' }}
                 data-testid="about-sponsor-afdian-link"
               >
@@ -820,7 +847,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="heart"
-                  label="爱发电支持"
+                  label={t('about.contact.sponsorAfdianLabel')}
                   size={12.5}
                 />
               </a>
@@ -829,17 +856,15 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 type="button"
                 className="rs-btn"
                 data-testid="about-sponsor-afdian-placeholder-btn"
-                aria-label="爱发电支持（筹备中，即将开放）"
-                title="爱发电赞助主页筹备中，开放后可直接跳转支持"
-                onClick={() =>
-                  uiStore.showToast('爱发电赞助主页筹备中，即将开放；当前欢迎先点亮 GitHub Star 支持作者')
-                }
+                aria-label={t('about.contact.sponsorPendingAria')}
+                title={t('about.contact.sponsorPendingTitle')}
+                onClick={() => uiStore.showToast(t('about.contact.sponsorPendingToast'))}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="heart"
-                  label="爱发电（筹备中）"
+                  label={t('about.contact.sponsorPendingLabel')}
                   size={12.5}
                 />
               </button>
@@ -850,15 +875,15 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 type="button"
                 className="rs-btn"
                 data-testid="about-sponsor-qr-btn"
-                aria-label="查看打赏二维码"
-                title="放大预览微信/支付宝赞赏码"
+                aria-label={t('about.contact.sponsorQrAria')}
+                title={t('about.contact.sponsorQrTitle')}
                 onClick={() =>
                   setPreviewQr({
-                    title: '支持作者 · 赞赏二维码',
-                    subtitle: '感谢对 ReadingSpace 独立开发与长期维护的支持',
+                    title: t('about.contact.sponsorQrModalTitle'),
+                    subtitle: t('about.contact.sponsorQrModalSubtitle'),
                     imageUrl: SPONSOR_QR_IMAGE_URL.trim(),
                     copyValue: CONTACT_EMAIL,
-                    copyLabel: '复制联系邮箱',
+                    copyLabel: t('about.contact.emailCopyFullLabel'),
                   })
                 }
               >
@@ -866,7 +891,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="qrcode"
-                  label="打赏赞赏码"
+                  label={t('about.contact.sponsorQrLabel')}
                   size={12.5}
                 />
               </button>
@@ -877,8 +902,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
               target="_blank"
               rel="noopener noreferrer"
               className="rs-btn"
-              aria-label="前往 GitHub 点亮 Star 支持作者"
-              title="前往 GitHub 源码仓库点亮 Star 支持作者"
+              aria-label={t('about.contact.sponsorStarAria')}
+              title={t('about.contact.sponsorStarTitle')}
               style={{ textDecoration: 'none' }}
               data-testid="about-sponsor-star-btn"
             >
@@ -886,7 +911,7 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="star"
-                label="点亮 Star"
+                label={t('about.contact.sponsorStarLabel')}
                 size={12.5}
               />
             </a>
@@ -936,8 +961,8 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 type="button"
                 className="rs-btn rs-btn-ghost"
                 onClick={() => setPreviewQr(null)}
-                aria-label="关闭二维码预览"
-                title="关闭二维码预览"
+                aria-label={t('about.contact.qrCloseAria')}
+                title={t('about.contact.qrCloseAria')}
                 style={{ padding: '4px 6px' }}
               >
                 <RsIcon name="close" mode={ui.iconStyle} size={13.5} />
@@ -981,24 +1006,30 @@ export function AboutAndContactSection({ uiStore }: { uiStore: ReadingSpaceUiSto
                 className="rs-btn rs-btn-primary"
                 aria-label={previewQr.copyLabel}
                 title={previewQr.copyLabel}
-                onClick={() => void handleCopy('modal', previewQr.copyValue, '已复制到剪贴板')}
+                onClick={() => void handleCopy('modal', previewQr.copyValue, t('about.contact.copiedClipboard'))}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon={copiedKey === 'modal' ? 'check' : 'copy'}
-                  label={copiedKey === 'modal' ? '已复制' : previewQr.copyLabel}
+                  label={copiedKey === 'modal' ? t('common.action.copied') : previewQr.copyLabel}
                   size={12.5}
                 />
               </button>
               <button
                 type="button"
                 className="rs-btn"
-                aria-label="关闭弹窗"
-                title="关闭弹窗"
+                aria-label={t('about.contact.modalCloseAria')}
+                title={t('about.contact.modalCloseAria')}
                 onClick={() => setPreviewQr(null)}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="关闭" size={12.5} />
+                <RsBtnLabel
+                  mode={ui.buttonDisplayMode}
+                  iconStyle={ui.iconStyle}
+                  icon="close"
+                  label={t('common.action.close')}
+                  size={12.5}
+                />
               </button>
             </div>
           </div>

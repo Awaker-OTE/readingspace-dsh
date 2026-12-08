@@ -4,6 +4,7 @@ import type {
   OnlineDictionarySense,
   OnlineDictionarySourceId,
 } from '../core/types.ts'
+import { translate, type LocaleId } from '../i18n/engine.ts'
 
 const CACHE_TTL_MS = 10 * 60 * 1000
 const MAX_CACHE_ENTRIES = 200
@@ -55,6 +56,7 @@ function uniqStrings(items: string[]): string[] {
 
 function splitPosAndMeaning(line: string): { pos?: string; meaning: string } {
   const s = line.trim()
+  // i18n-ignore: youdao dictionary html pos parser
   const m = s.match(/^([a-zA-Z]{1,8}\.|网络|Web)\s*(.+)$/i)
   if (m) {
     return { pos: m[1], meaning: m[2].trim() }
@@ -62,35 +64,39 @@ function splitPosAndMeaning(line: string): { pos?: string; meaning: string } {
   return { meaning: s }
 }
 
-export function formatOnlineDictionaryMarkdown(res: {
-  sourceName: string
-  word: string
-  ipas: string[]
-  senses: OnlineDictionarySense[]
-  inflections?: string[]
-  phrases?: string[]
-  examples?: string[]
-}): string {
+export function formatOnlineDictionaryMarkdown(
+  res: {
+    sourceName: string
+    word: string
+    ipas: string[]
+    senses: OnlineDictionarySense[]
+    inflections?: string[]
+    phrases?: string[]
+    examples?: string[]
+  },
+  locale: LocaleId = 'zh-CN',
+): string {
   const lines: string[] = []
   const ipaPart = res.ipas.length > 0 ? `  ${res.ipas.join(' · ')}` : ''
   lines.push(`**${res.word}**${ipaPart}  *(${res.sourceName})*`)
   lines.push('')
 
   if (res.senses.length > 0) {
+    const joiner = translate(locale, 'host.dictionary.meaningJoiner')
     for (const s of res.senses) {
       const prefix = s.pos ? `**${s.pos}** ` : ''
-      lines.push(`- ${prefix}${s.meanings.join('；')}`)
+      lines.push(`- ${prefix}${s.meanings.join(joiner)}`)
     }
   }
 
   if (res.inflections && res.inflections.length > 0) {
     lines.push('')
-    lines.push(`**词形变化**：${res.inflections.join(' / ')}`)
+    lines.push(translate(locale, 'host.dictionary.inflectionsLabel', { items: res.inflections.join(' / ') }))
   }
 
   if (res.phrases && res.phrases.length > 0) {
     lines.push('')
-    lines.push('**常用短语**：')
+    lines.push(translate(locale, 'host.dictionary.phrasesHeading'))
     for (const p of res.phrases.slice(0, 6)) {
       lines.push(`- ${p}`)
     }
@@ -98,7 +104,7 @@ export function formatOnlineDictionaryMarkdown(res: {
 
   if (res.examples && res.examples.length > 0) {
     lines.push('')
-    lines.push('**双语例句**：')
+    lines.push(translate(locale, 'host.dictionary.examplesHeading'))
     for (const ex of res.examples.slice(0, 4)) {
       lines.push(`- ${ex}`)
     }
@@ -110,6 +116,7 @@ export function formatOnlineDictionaryMarkdown(res: {
 export function parseYoudaoJsonApi(
   json: Record<string, unknown>,
   fallbackQuery: string,
+  locale: LocaleId = 'zh-CN',
 ): OnlineDictionaryResult | null {
   try {
     const ecWordList = ((json.ec as { word?: Array<Record<string, unknown>> } | undefined)?.word ?? [])
@@ -125,10 +132,10 @@ export function parseYoudaoJsonApi(
 
     const ipas: string[] = []
     if (typeof ecWord?.ukphone === 'string' && ecWord.ukphone.trim()) {
-      ipas.push(`英 /${ecWord.ukphone.trim()}/`)
+      ipas.push(translate(locale, 'host.dictionary.ukIpa', { ipa: ecWord.ukphone.trim() }))
     }
     if (typeof ecWord?.usphone === 'string' && ecWord.usphone.trim()) {
-      ipas.push(`美 /${ecWord.usphone.trim()}/`)
+      ipas.push(translate(locale, 'host.dictionary.usIpa', { ipa: ecWord.usphone.trim() }))
     }
     if (ipas.length === 0 && typeof ceWord?.phone === 'string' && ceWord.phone.trim()) {
       ipas.push(`[${ceWord.phone.trim()}]`)
@@ -220,25 +227,29 @@ export function parseYoudaoJsonApi(
 
     const encoded = encodeURIComponent(returnPhrase.trim() || fallbackQuery.trim())
     const audio: OnlineDictionaryAudio[] = [
-      { label: '英音', url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=1` },
-      { label: '美音', url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=2` },
+      { label: translate(locale, 'host.dictionary.ukAudio'), url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=1` },
+      { label: translate(locale, 'host.dictionary.usAudio'), url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=2` },
     ]
 
     const sourceUrl = `https://dict.youdao.com/w/${encodeURIComponent(fallbackQuery.trim())}`
     const word = stripTags(returnPhrase) || fallbackQuery.trim()
-    const markdown = formatOnlineDictionaryMarkdown({
-      sourceName: '有道词典',
-      word,
-      ipas,
-      senses,
-      inflections,
-      phrases,
-      examples,
-    })
+    const sourceName = translate(locale, 'host.dictionary.youdaoName')
+    const markdown = formatOnlineDictionaryMarkdown(
+      {
+        sourceName,
+        word,
+        ipas,
+        senses,
+        inflections,
+        phrases,
+        examples,
+      },
+      locale,
+    )
 
     return {
       source: 'youdao',
-      sourceName: '有道词典',
+      sourceName,
       query: fallbackQuery.trim(),
       word,
       found: true,
@@ -256,7 +267,11 @@ export function parseYoudaoJsonApi(
   }
 }
 
-export function parseYoudaoHtml(html: string, fallbackQuery: string): OnlineDictionaryResult | null {
+export function parseYoudaoHtml(
+  html: string,
+  fallbackQuery: string,
+  locale: LocaleId = 'zh-CN',
+): OnlineDictionaryResult | null {
   const sourceUrl = `https://dict.youdao.com/w/${encodeURIComponent(fallbackQuery.trim())}`
   const keywordMatch =
     html.match(/<span[^>]*class="[^"]*\bkeyword\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i) ??
@@ -290,6 +305,7 @@ export function parseYoudaoHtml(html: string, fallbackQuery: string): OnlineDict
   if (scopedHtml) {
     while ((lm = liRe.exec(scopedHtml)) !== null) {
       const txt = stripTags(lm[1])
+      // i18n-ignore: youdao html audio-control label filter
       if (!txt || /^(语速|发音)/.test(txt)) continue
       const { pos, meaning } = splitPosAndMeaning(txt)
       if (!meaning) continue
@@ -328,13 +344,14 @@ export function parseYoudaoHtml(html: string, fallbackQuery: string): OnlineDict
 
   const encoded = encodeURIComponent(word)
   const audio: OnlineDictionaryAudio[] = [
-    { label: '英音', url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=1` },
-    { label: '美音', url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=2` },
+    { label: translate(locale, 'host.dictionary.ukAudio'), url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=1` },
+    { label: translate(locale, 'host.dictionary.usAudio'), url: `https://dict.youdao.com/dictvoice?audio=${encoded}&type=2` },
   ]
+  const sourceName = translate(locale, 'host.dictionary.youdaoName')
 
   return {
     source: 'youdao',
-    sourceName: '有道词典',
+    sourceName,
     query: fallbackQuery.trim(),
     word,
     found: true,
@@ -342,18 +359,25 @@ export function parseYoudaoHtml(html: string, fallbackQuery: string): OnlineDict
     audio,
     senses,
     ...(phrases.length > 0 ? { phrases } : {}),
-    markdown: formatOnlineDictionaryMarkdown({
-      sourceName: '有道词典',
-      word,
-      ipas: uniqIpas,
-      senses,
-      phrases,
-    }),
+    markdown: formatOnlineDictionaryMarkdown(
+      {
+        sourceName,
+        word,
+        ipas: uniqIpas,
+        senses,
+        phrases,
+      },
+      locale,
+    ),
     sourceUrl,
   }
 }
 
-export function parseBingHtml(html: string, fallbackQuery: string): OnlineDictionaryResult | null {
+export function parseBingHtml(
+  html: string,
+  fallbackQuery: string,
+  locale: LocaleId = 'zh-CN',
+): OnlineDictionaryResult | null {
   const sourceUrl = `https://cn.bing.com/dict/search?q=${encodeURIComponent(fallbackQuery.trim())}`
 
   // Extract headword from `#headword`
@@ -385,15 +409,20 @@ export function parseBingHtml(html: string, fallbackQuery: string): OnlineDictio
     const u = m[0]
     if (seenUrls.has(u)) continue
     seenUrls.add(u)
-    const label = audio.length === 0 ? '美音' : audio.length === 1 ? '英音' : `发音 ${audio.length + 1}`
+    const label =
+      audio.length === 0
+        ? translate(locale, 'host.dictionary.usAudio')
+        : audio.length === 1
+          ? translate(locale, 'host.dictionary.ukAudio')
+          : translate(locale, 'host.dictionary.audioN', { n: audio.length + 1 })
     audio.push({ label, url: u })
     if (audio.length >= 2) break
   }
   if (audio.length === 0 && word) {
     const enc = encodeURIComponent(word)
     audio.push(
-      { label: '美音', url: `https://dict.youdao.com/dictvoice?type=2&audio=${enc}` },
-      { label: '英音', url: `https://dict.youdao.com/dictvoice?type=1&audio=${enc}` },
+      { label: translate(locale, 'host.dictionary.usAudio'), url: `https://dict.youdao.com/dictvoice?type=2&audio=${enc}` },
+      { label: translate(locale, 'host.dictionary.ukAudio'), url: `https://dict.youdao.com/dictvoice?type=1&audio=${enc}` },
     )
   }
 
@@ -420,7 +449,7 @@ export function parseBingHtml(html: string, fallbackQuery: string): OnlineDictio
     const mtMatch = html.match(/<div[^>]*class="[^"]*\bp1-11\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)
     const mtText = stripTags(mtMatch?.[1] || '')
     if (mtText) {
-      senses.push({ pos: '释义', meanings: [mtText] })
+      senses.push({ pos: translate(locale, 'host.dictionary.fallbackPos'), meanings: [mtText] })
     }
   }
 
@@ -446,9 +475,11 @@ export function parseBingHtml(html: string, fallbackQuery: string): OnlineDictio
     return null
   }
 
+  const sourceName = translate(locale, 'host.dictionary.bingName')
+
   return {
     source: 'bing',
-    sourceName: 'Bing 词典',
+    sourceName,
     query: fallbackQuery.trim(),
     word,
     found: true,
@@ -457,14 +488,17 @@ export function parseBingHtml(html: string, fallbackQuery: string): OnlineDictio
     senses,
     ...(inflections.length > 0 ? { inflections } : {}),
     ...(examples.length > 0 ? { examples } : {}),
-    markdown: formatOnlineDictionaryMarkdown({
-      sourceName: 'Bing 词典',
-      word,
-      ipas: uniqIpas,
-      senses,
-      inflections,
-      examples,
-    }),
+    markdown: formatOnlineDictionaryMarkdown(
+      {
+        sourceName,
+        word,
+        ipas: uniqIpas,
+        senses,
+        inflections,
+        examples,
+      },
+      locale,
+    ),
     sourceUrl,
   }
 }
@@ -494,9 +528,10 @@ async function fetchTextWithTimeout(url: string, timeoutMs = 8500): Promise<stri
 export async function lookupOnlineDictionary(
   rawTerm: string,
   source: OnlineDictionarySourceId,
+  locale: LocaleId = 'zh-CN',
 ): Promise<OnlineDictionaryResult> {
   const query = rawTerm.replace(/\s+/g, ' ').trim().slice(0, 120)
-  const sourceName = source === 'bing' ? 'Bing 词典' : '有道词典'
+  const sourceName = translate(locale, source === 'bing' ? 'host.dictionary.bingName' : 'host.dictionary.youdaoName')
   const fallbackSourceUrl =
     source === 'bing'
       ? `https://cn.bing.com/dict/search?q=${encodeURIComponent(query)}`
@@ -514,11 +549,11 @@ export async function lookupOnlineDictionary(
       senses: [],
       markdown: '',
       sourceUrl: fallbackSourceUrl,
-      error: '请输入要查询的单词或短语',
+      error: translate(locale, 'host.dictionary.enterTermError'),
     }
   }
 
-  const cacheKey = `${source}::${query.toLowerCase()}`
+  const cacheKey = `${locale}::${source}::${query.toLowerCase()}`
   const cached = dictCache.get(cacheKey)
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
     return cached.result
@@ -533,18 +568,18 @@ export async function lookupOnlineDictionary(
         const jsonUrl = `https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4&q=${encodeURIComponent(query)}&le=en`
         const rawJson = await fetchTextWithTimeout(jsonUrl, 7000)
         const obj = JSON.parse(rawJson) as Record<string, unknown>
-        parsed = parseYoudaoJsonApi(obj, query)
+        parsed = parseYoudaoJsonApi(obj, query, locale)
       } catch {
         parsed = null
       }
 
       if (!parsed) {
         const html = await fetchTextWithTimeout(fallbackSourceUrl, 8000)
-        parsed = parseYoudaoHtml(html, query)
+        parsed = parseYoudaoHtml(html, query, locale)
       }
     } else {
       const html = await fetchTextWithTimeout(fallbackSourceUrl, 8500)
-      parsed = parseBingHtml(html, query)
+      parsed = parseBingHtml(html, query, locale)
     }
 
     const finalRes: OnlineDictionaryResult =
@@ -557,9 +592,9 @@ export async function lookupOnlineDictionary(
         ipas: [],
         audio: [],
         senses: [],
-        markdown: `${sourceName}暂未收录「${query}」的词条释义，可切换另一词典来源或使用 AI 词典结合语境解析。`,
+        markdown: translate(locale, 'host.dictionary.notFoundMarkdown', { sourceName, query }),
         sourceUrl: fallbackSourceUrl,
-        error: `${sourceName}未找到「${query}」的标准词条释义`,
+        error: translate(locale, 'host.dictionary.notFoundError', { sourceName, query }),
       }
 
     if (dictCache.size >= MAX_CACHE_ENTRIES) {
@@ -572,8 +607,8 @@ export async function lookupOnlineDictionary(
     const rawMsg = err instanceof Error ? err.message : String(err)
     const readableErr =
       rawMsg.includes('abort') || rawMsg.includes('AbortError')
-        ? `${sourceName}请求超时，请稍后重试或切换其他词典来源`
-        : `${sourceName}连接异常（${rawMsg}），可切换其他词典或使用 AI 词典`
+        ? translate(locale, 'host.dictionary.timeoutError', { sourceName })
+        : translate(locale, 'host.dictionary.networkError', { sourceName, detail: rawMsg })
     return {
       source,
       sourceName,

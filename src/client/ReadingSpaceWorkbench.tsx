@@ -12,6 +12,7 @@ import {
 import { createPortal } from 'react-dom'
 import { moveListItem } from '../core/list-order.ts'
 import type {
+  LanguagePreference,
   ReadingSpaceOverview,
   ReadingSpacePluginConfig,
   RsColorMode,
@@ -19,6 +20,7 @@ import type {
   RsThemeId,
   SpaceId,
 } from '../core/types.ts'
+import { getResolvedLocale, i18nStore, translate, translateDynamic, useI18n, type MessageKey } from '../i18n/index.ts'
 import { CLIENT_DEFAULT_NAV_TAB_ORDER, rsApi } from './api.ts'
 import { FloatingMiniDock, WorkbenchMiniDockTray } from './FloatingMiniDock.tsx'
 import { RsBtnLabel, RsIcon, SpaceBtnLabel } from './icons.tsx'
@@ -55,6 +57,8 @@ class WorkbenchSpaceErrorBoundary extends Component<
 
   render(): ReactNode {
     if (this.state.error !== null) {
+      const locale = getResolvedLocale()
+      const retryLabel = translate(locale, 'workbench.shell.errorBoundaryRetry')
       return (
         <div
           className="rs-card"
@@ -67,7 +71,9 @@ class WorkbenchSpaceErrorBoundary extends Component<
             background: 'var(--rs-surface, #ffffff)',
           }}
         >
-          <div style={{ fontWeight: 600, fontSize: 14 }}>当前视图渲染遇到异常</div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>
+            {translate(locale, 'workbench.shell.errorBoundaryTitle')}
+          </div>
           <div style={{ fontSize: 12, color: 'var(--rs-ink-2, #57534E)', fontFamily: 'var(--rs-font-mono, monospace)' }}>
             {this.state.error}
           </div>
@@ -75,14 +81,14 @@ class WorkbenchSpaceErrorBoundary extends Component<
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="重试并返回主页"
-              title="重试并返回主页"
+              aria-label={retryLabel}
+              title={retryLabel}
               onClick={() => {
                 this.setState({ error: null })
                 this.props.onResetHome()
               }}
             >
-              <RsBtnLabel icon="refresh" label="重试并返回主页" size={13} />
+              <RsBtnLabel icon="refresh" label={retryLabel} size={13} />
             </button>
           </div>
         </div>
@@ -104,17 +110,34 @@ export interface WorkbenchShellProps {
   ) => void
 }
 
-export const SPACE_NAV_META: Record<SpaceId, { id: SpaceId; label: string; shortLabel: string }> = {
-  home: { id: 'home', label: '主页概览', shortLabel: '主页' },
-  archive: { id: 'archive', label: '藏书文献', shortLabel: '藏书' },
-  reader: { id: 'reader', label: '沉浸阅读', shortLabel: '阅读' },
-  highlights: { id: 'highlights', label: '摘录卡片', shortLabel: '卡片' },
-  synapse: { id: 'synapse', label: '闪念速记', shortLabel: '闪记' },
-  mind: { id: 'mind', label: '思维导图', shortLabel: '导图' },
-  charts: { id: 'charts', label: '可视画布', shortLabel: '画布' },
-  audio: { id: 'audio', label: '音频朗读', shortLabel: '音频' },
-  data: { id: 'data', label: '全域检索', shortLabel: '检索' },
-  settings: { id: 'settings', label: '空间设置', shortLabel: '设置' },
+function makeSpaceNavMeta(id: SpaceId, labelKey: MessageKey, shortKey: MessageKey) {
+  return {
+    id,
+    labelKey,
+    shortKey,
+    get label() {
+      return translateDynamic(getResolvedLocale(), labelKey)
+    },
+    get shortLabel() {
+      return translateDynamic(getResolvedLocale(), shortKey)
+    },
+  }
+}
+
+export const SPACE_NAV_META: Record<
+  SpaceId,
+  { id: SpaceId; labelKey: MessageKey; shortKey: MessageKey; readonly label: string; readonly shortLabel: string }
+> = {
+  home: makeSpaceNavMeta('home', 'nav.spaces.home', 'nav.spaces.homeShort'),
+  archive: makeSpaceNavMeta('archive', 'nav.spaces.archive', 'nav.spaces.archiveShort'),
+  reader: makeSpaceNavMeta('reader', 'nav.spaces.reader', 'nav.spaces.readerShort'),
+  highlights: makeSpaceNavMeta('highlights', 'nav.spaces.highlights', 'nav.spaces.highlightsShort'),
+  synapse: makeSpaceNavMeta('synapse', 'nav.spaces.synapse', 'nav.spaces.synapseShort'),
+  mind: makeSpaceNavMeta('mind', 'nav.spaces.mind', 'nav.spaces.mindShort'),
+  charts: makeSpaceNavMeta('charts', 'nav.spaces.charts', 'nav.spaces.chartsShort'),
+  audio: makeSpaceNavMeta('audio', 'nav.spaces.audio', 'nav.spaces.audioShort'),
+  data: makeSpaceNavMeta('data', 'nav.spaces.data', 'nav.spaces.dataShort'),
+  settings: makeSpaceNavMeta('settings', 'nav.spaces.settings', 'nav.spaces.settingsShort'),
 }
 
 export function ReadingSpaceWorkbench({
@@ -126,6 +149,7 @@ export function ReadingSpaceWorkbench({
   onInsertReference,
 }: WorkbenchShellProps) {
   ensureRsThemeStyles()
+  const { t, locale } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
   const [overview, setOverview] = useState<ReadingSpaceOverview | null>(null)
@@ -183,6 +207,7 @@ export function ReadingSpaceWorkbench({
           quickQueryModelOverride: res.config.quickQueryModelOverride,
           mindMapModelOverride: res.config.mindMapModelOverride,
           aiPrompts: res.config.aiPrompts,
+          noteOrganizer: res.config.noteOrganizer,
           audioQueueAutoContinue: Boolean(res.config.audioQueueAutoContinue),
           didaEnabled: Boolean(res.config.integrations?.didaEnabled),
           didaAutoSync: Boolean(res.config.integrations?.didaAutoSync),
@@ -214,6 +239,7 @@ export function ReadingSpaceWorkbench({
           pomodoroSoundEnabled: res.config.pomodoroSoundEnabled,
           uiSkin: res.config.uiSkin,
           heatmapPalette: res.config.heatmapPalette,
+          language: res.config.language,
         },
       )
     } catch (err) {
@@ -325,6 +351,30 @@ export function ReadingSpaceWorkbench({
     }
   }
 
+  const handleSelectLanguage = async (language: LanguagePreference) => {
+    uiStore.setLanguage(language, false)
+    const nextLocale = i18nStore.getResolvedLocale()
+    const langKey: MessageKey =
+      language === 'zh-CN'
+        ? 'common.language.zhCN'
+        : language === 'en'
+          ? 'common.language.en'
+          : language === 'ja'
+            ? 'common.language.ja'
+            : 'common.language.auto'
+    uiStore.showToast(
+      translate(nextLocale, 'settings.appearance.languageSaved', {
+        lang: translateDynamic(nextLocale, langKey),
+      }),
+    )
+    try {
+      const res = await rsApi.updateConfig({ language })
+      setConfig(res.config)
+    } catch {
+      /* cached locally */
+    }
+  }
+
   const rawSpaceIds: SpaceId[] =
     Array.isArray(ui.navTabOrder) && ui.navTabOrder.length > 0
       ? ui.navTabOrder
@@ -430,10 +480,13 @@ export function ReadingSpaceWorkbench({
   const namedMode = btnMode === 'text' ? 'text' : 'both'
 
   const headerToolbarItems = [
-    { key: 'import', label: '导入文章 / 新建' },
-    { key: 'search', label: '全域检索' },
-    { key: 'theme', label: '外观主题切换' },
-    { key: 'modeSwitch', label: isFullWorkspace ? '切换伴读侧栏' : '切换全屏工作台' },
+    { key: 'import', label: t('workbench.toolbars.registry.workbenchHeaderImport') },
+    { key: 'search', label: t('workbench.toolbars.registry.workbenchHeaderSearch') },
+    { key: 'theme', label: t('workbench.toolbars.registry.workbenchHeaderTheme') },
+    {
+      key: 'modeSwitch',
+      label: isFullWorkspace ? t('workbench.shell.switchToCompanion') : t('workbench.shell.switchToWorkspace'),
+    },
   ]
 
   const navCustomizerPopover = navMenuOpen && createPortal(
@@ -445,12 +498,12 @@ export function ReadingSpaceWorkbench({
       data-rs-scheme={resolvedScheme}
       data-rs-ignore-anchor="true"
       role="region"
-      aria-label="导航 Tab 排序与显隐"
+      aria-label={t('workbench.shell.navMenuTitle')}
       style={{
         position: 'fixed',
         ...navMenuPosition,
         boxSizing: 'border-box',
-        width: 'min(266px, calc(100vw - 16px))',
+        width: 'min(296px, calc(100vw - 16px))',
         maxHeight: 'calc(100dvh - 16px)',
         overflowY: 'auto',
         color: 'var(--rs-ink-1)',
@@ -476,12 +529,12 @@ export function ReadingSpaceWorkbench({
           fontWeight: 600,
         }}
       >
-        <span>导航 Tab 排序与显隐</span>
+        <span>{t('workbench.shell.navMenuTitle')}</span>
         <button
           type="button"
           className="rs-btn rs-btn-ghost"
-          aria-label="重置导航排序与显隐"
-          title="恢复默认导航顺序并显示全部空间"
+          aria-label={t('workbench.shell.navResetAria')}
+          title={t('workbench.shell.navResetTitle')}
           onClick={() => uiStore.setNavTabsConfig(CLIENT_DEFAULT_NAV_TAB_ORDER, [])}
           style={{
             color: 'var(--rs-accent)',
@@ -490,11 +543,11 @@ export function ReadingSpaceWorkbench({
             padding: '2px 5px',
           }}
         >
-          <RsBtnLabel mode={btnMode} iconStyle={ui.iconStyle} icon="undo" label="重置" size={11} />
+          <RsBtnLabel mode={btnMode} iconStyle={ui.iconStyle} icon="undo" label={t('common.action.reset')} size={11} />
         </button>
       </div>
       <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
-        拖动把手或使用上移、下移调整顺序。勾选后显示导航项。
+        {t('workbench.shell.navMenuHint')}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 280, overflowY: 'auto' }}>
         {([...navDialogIds, 'settings' as const]).map((sid) => {
@@ -545,7 +598,9 @@ export function ReadingSpaceWorkbench({
               {canReorder ? (
                 <ReorderArrows {...reorderProps} />
               ) : (
-                <span style={{ color: 'var(--rs-ink-3)' }}>{compactNav ? '固定在末尾' : '固定在底部'}</span>
+                <span style={{ color: 'var(--rs-ink-3)' }}>
+                  {compactNav ? t('workbench.shell.navLockedEnd') : t('workbench.shell.navLockedBottom')}
+                </span>
               )}
             </div>
           )
@@ -611,7 +666,7 @@ export function ReadingSpaceWorkbench({
           <span
             className="rs-window-no-drag"
             onClick={() => uiStore.setActiveSpace('home')}
-            title="返回 ReadingSpace 主页"
+            title={t('workbench.shell.backHomeTitle')}
             style={{
               width: 22,
               height: 22,
@@ -670,7 +725,11 @@ export function ReadingSpaceWorkbench({
                   flexShrink: 0,
                 }}
               />
-              <span>{overview?.isStandaloneMode !== false ? '独立空间' : overview?.libraryName || '挂载库'}</span>
+              <span>
+                {overview?.isStandaloneMode !== false
+                  ? t('workbench.shell.standaloneBadge')
+                  : overview?.libraryName || t('workbench.shell.mountedBadgeFallback')}
+              </span>
             </span>
           )}
           <WorkbenchMiniDockTray uiStore={uiStore} compact={isCompactHeader} />
@@ -682,15 +741,15 @@ export function ReadingSpaceWorkbench({
               type="button"
               className="rs-btn rs-btn-primary"
               onClick={() => uiStore.openArchiveImportModal('url')}
-              aria-label="导入文章或新建文献"
-              title="抓取文章链接或导入 PDF / EPUB / Markdown"
+              aria-label={t('workbench.shell.importAria')}
+              title={t('workbench.shell.importTitle')}
               style={{ padding: isCompactHeader ? '5px 7px' : '6px 10px', fontSize: 12 }}
             >
               <RsBtnLabel
                 mode={btnMode}
                 iconStyle={ui.iconStyle}
                 icon="plus"
-                label={isFullWorkspace && !isCompactHeader ? '导入文章 / 新建' : '导入'}
+                label={isFullWorkspace && !isCompactHeader ? t('workbench.shell.importFull') : t('workbench.shell.importShort')}
                 size={13}
               />
             </button>
@@ -701,15 +760,15 @@ export function ReadingSpaceWorkbench({
               type="button"
               className="rs-btn rs-btn-secondary"
               onClick={() => uiStore.setActiveSpace('data')}
-              aria-label="全域跨空间检索"
-              title="全域跨空间检索"
+              aria-label={t('workbench.shell.globalSearchAria')}
+              title={t('workbench.shell.globalSearchAria')}
               style={{ padding: isCompactHeader ? '5px 7px' : '6px 10px', fontSize: 12 }}
             >
               <RsBtnLabel
                 mode={btnMode}
                 iconStyle={ui.iconStyle}
                 icon="search"
-                label={isFullWorkspace && !isCompactHeader ? '全域检索' : '检索'}
+                label={isFullWorkspace && !isCompactHeader ? t('nav.spaces.data') : t('nav.spaces.dataShort')}
                 size={13}
               />
             </button>
@@ -722,8 +781,8 @@ export function ReadingSpaceWorkbench({
               <button
                 type="button"
                 data-testid="workbench-theme-switcher-button"
-                aria-label="切换界面皮肤与色盘"
-                title={`界面皮肤：${activeSkinMeta.name} · 色盘：${activeThemeMeta.name}`}
+                aria-label={t('workbench.shell.skinThemeAria')}
+                title={t('workbench.shell.skinThemeTitle', { skin: activeSkinMeta.name, theme: activeThemeMeta.name })}
                 className="rs-btn rs-btn-secondary"
                 onClick={() => setThemeMenuOpen((v) => !v)}
                 style={{
@@ -736,7 +795,11 @@ export function ReadingSpaceWorkbench({
                   mode={btnMode}
                   iconStyle={ui.iconStyle}
                   icon="palette"
-                  label={isFullWorkspace && !isCompactHeader ? `${activeSkinMeta.name} · ${activeThemeMeta.name}` : '皮肤'}
+                  label={
+                    isFullWorkspace && !isCompactHeader
+                      ? `${activeSkinMeta.name} · ${activeThemeMeta.name}`
+                      : t('workbench.shell.skinShort')
+                  }
                   size={13.5}
                 />
               </button>
@@ -748,7 +811,7 @@ export function ReadingSpaceWorkbench({
                     position: 'absolute',
                     top: 'calc(100% + 7px)',
                     right: 0,
-                    width: 292,
+                    width: 'min(336px, calc(100vw - 16px))',
                     padding: 12,
                     borderRadius: 'var(--rs-radius-card)',
                     background: 'var(--rs-surface)',
@@ -762,7 +825,7 @@ export function ReadingSpaceWorkbench({
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 650 }}>界面皮肤（整体 UI 架构）</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 650 }}>{t('workbench.shell.skinMenuHeading')}</span>
                       <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{activeSkinMeta.name}</span>
                     </div>
                     <div className="rs-segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
@@ -772,10 +835,10 @@ export function ReadingSpaceWorkbench({
                           type="button"
                           className="rs-segmented-item"
                           data-active={ui.uiSkin === sk.id ? 'true' : 'false'}
-                          aria-label={`切换皮肤：${sk.name}`}
+                          aria-label={t('workbench.shell.switchSkinAria', { name: sk.name })}
                           title={`${sk.name} · ${sk.tagline}`}
                           onClick={() => void handleSelectSkin(sk.id)}
-                          style={{ justifyContent: 'center', padding: '4px 6px', fontSize: 11.5 }}
+                          style={{ justifyContent: 'center', padding: '4px 4px', fontSize: 11.5, whiteSpace: 'nowrap', minWidth: 0 }}
                         >
                           <span>{sk.name}</span>
                         </button>
@@ -785,22 +848,22 @@ export function ReadingSpaceWorkbench({
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6, borderTop: '1px solid var(--rs-border)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 650 }}>主题色盘（全皮肤通用）</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 650 }}>{t('workbench.shell.themeMenuHeading')}</span>
                       <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{activeThemeMeta.name}</span>
                     </div>
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-                      {RS_THEME_DEFINITIONS.map((t) => {
-                        const selected = ui.theme === t.id
-                        const swatchBg = resolvedScheme === 'dark' ? t.preview.darkCanvas : t.preview.canvas
+                      {RS_THEME_DEFINITIONS.map((themeItem) => {
+                        const selected = ui.theme === themeItem.id
+                        const swatchBg = resolvedScheme === 'dark' ? themeItem.preview.darkCanvas : themeItem.preview.canvas
                         return (
                           <button
-                            key={t.id}
+                            key={themeItem.id}
                             type="button"
-                            data-testid={`theme-option-${t.id}`}
-                            aria-label={`切换色盘：${t.name}`}
-                            title={`${t.name} · ${t.tagline}`}
-                            onClick={() => void handleSelectTheme(t.id)}
+                            data-testid={`theme-option-${themeItem.id}`}
+                            aria-label={t('workbench.shell.switchThemeAria', { name: themeItem.name })}
+                            title={`${themeItem.name} · ${themeItem.tagline}`}
+                            onClick={() => void handleSelectTheme(themeItem.id)}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -832,11 +895,11 @@ export function ReadingSpaceWorkbench({
                                   flexShrink: 0,
                                 }}
                               >
-                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: t.preview.primary }} />
-                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: t.preview.accent }} />
+                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: themeItem.preview.primary }} />
+                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: themeItem.preview.accent }} />
                               </span>
                               <span style={{ fontSize: 11.5, fontWeight: selected ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {t.name}
+                                {themeItem.name}
                               </span>
                             </div>
                             {selected && (
@@ -858,13 +921,13 @@ export function ReadingSpaceWorkbench({
                       gap: 6,
                     }}
                   >
-                    <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>明暗模式</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>{t('workbench.shell.colorModeLabel')}</span>
                     <div className="rs-segmented">
                       {(
                         [
-                          ['auto', 'monitor', '自动'],
-                          ['light', 'sun', '浅色'],
-                          ['dark', 'moon', '深色'],
+                          ['auto', 'monitor', t('workbench.shell.colorModeAutoShort')],
+                          ['light', 'sun', t('workbench.shell.colorModeLightShort')],
+                          ['dark', 'moon', t('workbench.shell.colorModeDarkShort')],
                         ] as const
                       ).map(([m, ic, label]) => (
                         <button
@@ -872,14 +935,91 @@ export function ReadingSpaceWorkbench({
                           type="button"
                           className="rs-segmented-item"
                           data-active={ui.colorMode === m ? 'true' : 'false'}
-                          aria-label={`明暗模式：${label}`}
-                          title={`明暗模式：${label}`}
+                          aria-label={t('workbench.shell.colorModeAria', { label })}
+                          title={t('workbench.shell.colorModeAria', { label })}
                           onClick={() => void handleSelectColorMode(m)}
                           style={{ padding: '3px 7px', fontSize: 11 }}
                         >
                           <RsBtnLabel mode={namedMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11.5} />
                         </button>
                       ))}
+                    </div>
+                  </div>
+
+                  <div
+                    data-testid="workbench-popover-language-section"
+                    style={{
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--rs-border)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: 11.5, color: 'var(--rs-ink-2)' }}>
+                        {t('settings.appearance.language')}
+                      </span>
+                      <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
+                        {translateDynamic(
+                          locale,
+                          ui.language === 'zh-CN'
+                            ? 'common.language.zhCN'
+                            : ui.language === 'en'
+                              ? 'common.language.en'
+                              : ui.language === 'ja'
+                                ? 'common.language.ja'
+                                : 'common.language.auto',
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      className="rs-segmented"
+                      style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)' }}
+                    >
+                      {(
+                        [
+                          ['auto', 'monitor', 'common.language.autoShort', 'common.language.auto'],
+                          ['zh-CN', 'languages', 'common.language.zhCN', 'common.language.zhCN'],
+                          ['en', 'languages', 'common.language.en', 'common.language.en'],
+                          ['ja', 'languages', 'common.language.ja', 'common.language.ja'],
+                        ] as const
+                      ).map(([lang, ic, shortKey, fullKey]) => {
+                        const active = ui.language === lang
+                        const shortLabel = translateDynamic(locale, shortKey)
+                        const fullLabel = translateDynamic(locale, fullKey)
+                        const optionTitle = t('settings.appearance.languageOptionTitle', {
+                          label: t('settings.appearance.language'),
+                          value: fullLabel,
+                        })
+                        return (
+                          <button
+                            key={lang}
+                            type="button"
+                            data-testid={`language-option-${lang}`}
+                            className="rs-segmented-item"
+                            data-active={active ? 'true' : 'false'}
+                            aria-label={optionTitle}
+                            title={optionTitle}
+                            onClick={() => void handleSelectLanguage(lang)}
+                            style={{
+                              justifyContent: 'center',
+                              padding: '3px 4px',
+                              fontSize: 11,
+                              whiteSpace: 'nowrap',
+                              minWidth: 0,
+                            }}
+                          >
+                            <RsBtnLabel
+                              mode={namedMode}
+                              iconStyle={ui.iconStyle}
+                              icon={ic}
+                              label={shortLabel}
+                              size={11}
+                            />
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 </div>
@@ -894,15 +1034,15 @@ export function ReadingSpaceWorkbench({
                 type="button"
                 className="rs-btn rs-btn-secondary"
                 onClick={onSwitchToMainPage}
-                aria-label="切换全屏主工作台"
-                title="切换全屏主工作台"
+                aria-label={t('workbench.shell.workspaceSwitchAria')}
+                title={t('workbench.shell.workspaceSwitchAria')}
                 style={{ padding: isCompactHeader ? '5px 7px' : '6px 9px', fontSize: 12 }}
               >
                 <RsBtnLabel
                   mode={btnMode}
                   iconStyle={ui.iconStyle}
                   icon="fullscreen"
-                  label={wbWidth < 490 ? '全屏' : '全屏工作台'}
+                  label={wbWidth < 490 ? t('workbench.shell.workspaceShort') : t('workbench.shell.workspaceFull')}
                   size={13}
                 />
               </button>
@@ -915,15 +1055,15 @@ export function ReadingSpaceWorkbench({
                 type="button"
                 className="rs-btn rs-btn-secondary"
                 onClick={onSwitchToCompanionSidebar}
-                aria-label="切换右侧伴读侧栏"
-                title="切换右侧伴读侧栏"
+                aria-label={t('workbench.shell.companionSwitchAria')}
+                title={t('workbench.shell.companionSwitchAria')}
                 style={{ padding: isCompactHeader ? '5px 7px' : '6px 9px', fontSize: 12 }}
               >
                 <RsBtnLabel
                   mode={btnMode}
                   iconStyle={ui.iconStyle}
                   icon="sidebar"
-                  label={isCompactHeader ? '侧栏' : '伴读侧栏'}
+                  label={isCompactHeader ? t('nav.companion.sidebarShort') : t('nav.companion.sidebar')}
                   size={13}
                 />
               </button>
@@ -932,7 +1072,7 @@ export function ReadingSpaceWorkbench({
           <ToolbarCustomizer
             uiStore={uiStore}
             toolbarId="workbench-header"
-            title="顶栏按钮显隐"
+            title={t('workbench.shell.headerToolbarCustomizeTitle')}
             items={headerToolbarItems}
             compact
           />
@@ -959,26 +1099,33 @@ export function ReadingSpaceWorkbench({
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--rs-ink-1)' }}>
             <RsIcon name="bell" mode={ui.iconStyle} size={13.5} style={{ color: '#D97706' }} />
             <span>
-              <strong>Edge 神经语音连接已断开</strong>：使用期间请尽量保持 Microsoft Edge 浏览器及语音服务标签页处于打开状态。
+              <strong>{t('workbench.shell.edgeDisconnectedBold')}</strong>
+              {t('workbench.shell.edgeDisconnectedRest')}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="重新连接 Edge 语音"
+              aria-label={t('workbench.shell.edgeReconnectAria')}
               disabled={!canUseLocalEdgeCompanion()}
-              title="重新打开并连接 Microsoft Edge 神经语音服务页"
+              title={t('workbench.shell.edgeReconnectTitle')}
               onClick={() => void uiStore.openEdgeCompanionInBrowser()}
               style={{ padding: '4px 9px', fontSize: 11.5 }}
             >
-              <RsBtnLabel mode={btnMode} iconStyle={ui.iconStyle} icon="refresh" label="一键重连 Edge" size={11.5} />
+              <RsBtnLabel
+                mode={btnMode}
+                iconStyle={ui.iconStyle}
+                icon="refresh"
+                label={t('workbench.shell.edgeReconnectLabel')}
+                size={11.5}
+              />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭断连提醒"
-              title="关闭此提醒"
+              aria-label={t('workbench.shell.edgeDismissAria')}
+              title={t('workbench.shell.edgeDismissTitle')}
               onClick={() => uiStore.dismissEdgeDisconnectedNotice()}
               style={{ padding: '3px 6px', fontSize: 11.5 }}
             >
@@ -1057,7 +1204,11 @@ export function ReadingSpaceWorkbench({
                   }}
                   onClick={() => uiStore.setActiveSpace(item.id)}
                   aria-label={item.label}
-                  title={isLockedEnd ? `${item.label}（固定在末尾）` : `${item.label}（可按住拖动调整顺序）`}
+                  title={
+                    isLockedEnd
+                      ? t('workbench.shell.navItemLockedTitle', { label: item.label })
+                      : t('workbench.shell.navItemDragTitle', { label: item.label })
+                  }
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -1093,15 +1244,21 @@ export function ReadingSpaceWorkbench({
               type="button"
               className="rs-btn rs-btn-ghost"
               onClick={() => setNavMenuOpen((v) => !v)}
-              aria-label="自定义导航排序与显隐"
-              title="拖动排序或勾选显示 / 隐藏顶部导航 Tab"
+              aria-label={t('workbench.shell.navCustomizeAria')}
+              title={t('workbench.shell.navCustomizeTitle')}
               style={{
                 padding: '4px 6px',
                 fontSize: 11,
                 color: navMenuOpen || hiddenSpaceSet.size > 0 ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
               }}
             >
-              <RsBtnLabel mode={btnMode} iconStyle={ui.iconStyle} icon="sliders" label="导航" size={12.5} />
+              <RsBtnLabel
+                mode={btnMode}
+                iconStyle={ui.iconStyle}
+                icon="sliders"
+                label={t('workbench.shell.navCustomizeShort')}
+                size={12.5}
+              />
             </button>
           </div>
         </div>
@@ -1115,7 +1272,7 @@ export function ReadingSpaceWorkbench({
           <aside
             className="rs-scroll rs-workbench-sidebar"
             style={{
-              width: 188,
+              width: 204,
               padding: '12px 10px',
               borderRight: '1px solid var(--rs-border)',
               background: 'var(--rs-sidebar)',
@@ -1144,7 +1301,7 @@ export function ReadingSpaceWorkbench({
                     letterSpacing: '0.04em',
                   }}
                 >
-                  空间导航 (可拖动)
+                  {t('workbench.shell.sidebarNavHeading')}
                 </span>
                 <button
                   ref={navTriggerRef}
@@ -1152,15 +1309,21 @@ export function ReadingSpaceWorkbench({
                   type="button"
                   className="rs-btn rs-btn-ghost"
                   onClick={() => setNavMenuOpen((v) => !v)}
-                  aria-label="显示或隐藏空间顺序"
-                  title="显示 / 隐藏或调整空间顺序"
+                  aria-label={t('workbench.shell.sidebarCustomizeAria')}
+                  title={t('workbench.shell.sidebarCustomizeTitle')}
                   style={{
                     padding: '2px 5px',
                     fontSize: 10.5,
                     color: navMenuOpen || hiddenSpaceSet.size > 0 ? 'var(--rs-accent)' : 'var(--rs-ink-3)',
                   }}
                 >
-                  <RsBtnLabel mode={btnMode} iconStyle={ui.iconStyle} icon="sliders" label="定制" size={11.5} />
+                  <RsBtnLabel
+                    mode={btnMode}
+                    iconStyle={ui.iconStyle}
+                    icon="sliders"
+                    label={t('workbench.shell.sidebarCustomizeShort')}
+                    size={11.5}
+                  />
                 </button>
               </div>
 
@@ -1203,7 +1366,7 @@ export function ReadingSpaceWorkbench({
                       data-active={active ? 'true' : 'false'}
                       onClick={() => uiStore.setActiveSpace(item.id)}
                       aria-label={item.label}
-                      title={`${item.label}（按住可拖动调整导航顺序）`}
+                      title={t('workbench.shell.navItemSidebarDragTitle', { label: item.label })}
                       style={{
                         border: isDropTarget ? '1.5px dashed var(--rs-accent)' : undefined,
                         cursor: draggingNavId === item.id ? 'grabbing' : 'pointer',
@@ -1241,8 +1404,8 @@ export function ReadingSpaceWorkbench({
                 type="button"
                 className="rs-nav-item"
                 data-active={ui.activeSpace === 'settings' ? 'true' : 'false'}
-                aria-label="设置与连接"
-                title="设置与连接"
+                aria-label={t('workbench.shell.settingsAndConnectors')}
+                title={t('workbench.shell.settingsAndConnectors')}
                 onClick={() => uiStore.setActiveSpace('settings')}
               >
                 {namedMode !== 'text' && (
@@ -1250,7 +1413,7 @@ export function ReadingSpaceWorkbench({
                     <RsIcon name="settings" mode={ui.iconStyle} size={14.5} />
                   </span>
                 )}
-                <span>设置与连接</span>
+                <span>{t('workbench.shell.settingsAndConnectors')}</span>
               </button>
             </div>
           </aside>
@@ -1289,7 +1452,7 @@ export function ReadingSpaceWorkbench({
           className="rs-toast-floating"
           data-rs-ignore-anchor="true"
           onClick={() => uiStore.dismissToast()}
-          title="点击关闭提示"
+          title={t('workbench.shell.toastDismissTitle')}
           style={{
             position: 'fixed',
             right: 22,
@@ -1348,30 +1511,30 @@ export function ReadingSpaceWorkbench({
               {ui.speechRate}x
             </span>
             {ui.ttsFallbackActive && (
-              <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>· 系统语音降级</span>
+              <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{t('workbench.shell.audioSystemFallback')}</span>
             )}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label={ui.isPlaying ? '暂停播放' : '继续播放'}
-              title={ui.isPlaying ? '暂停播放' : '继续播放'}
+              aria-label={ui.isPlaying ? t('workbench.shell.audioPauseAria') : t('workbench.shell.audioResumeAria')}
+              title={ui.isPlaying ? t('workbench.shell.audioPauseAria') : t('workbench.shell.audioResumeAria')}
               onClick={uiStore.togglePlayPause}
             >
               <RsBtnLabel
                 mode={btnMode}
                 iconStyle={ui.iconStyle}
                 icon={ui.isPlaying ? 'pause' : 'play'}
-                label={ui.isPlaying ? '暂停' : '继续'}
+                label={ui.isPlaying ? t('workbench.shell.audioPauseShort') : t('workbench.shell.audioResumeShort')}
                 size={12}
               />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="停止并清空音频栏"
-              title="停止并清空音频栏"
+              aria-label={t('workbench.shell.audioStopAria')}
+              title={t('workbench.shell.audioStopAria')}
               onClick={uiStore.clearAudioQueue}
               style={{ padding: '4px 6px' }}
             >

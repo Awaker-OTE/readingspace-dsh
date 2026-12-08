@@ -16,6 +16,7 @@ export const VISUAL_CHART_KINDS: readonly VisualChartKind[] = [
   'chart',
   'summary',
   'interactive',
+  'essence',
 ]
 
 export interface VisualReplyTurnPayload {

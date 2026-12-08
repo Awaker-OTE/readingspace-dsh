@@ -2,8 +2,16 @@ import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { EdgeCompanionStatus, EdgeCompanionVoiceInfo } from '../core/types.ts'
-import { BUILTIN_EDGE_VOICES } from './tts-service.ts'
+import type { EdgeCompanionStatus, EdgeCompanionVoiceInfo, LanguagePreference } from '../core/types.ts'
+import {
+  LOCALES,
+  normalizeLocaleId,
+  normalizeNavigatorLanguage,
+  toIntlLocale,
+  translate,
+  type LocaleId,
+} from '../i18n/engine.ts'
+import { getBuiltinEdgeVoices } from './tts-service.ts'
 
 interface CompanionClient {
   id: string
@@ -21,18 +29,68 @@ interface PendingUtterance {
 interface CompanionUiPrefs {
   buttonDisplayMode?: 'icon' | 'both' | 'text'
   iconStyle?: 'lucide' | 'emoji'
+  language?: LanguagePreference
 }
 
-function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): string {
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function resolveCompanionPageLocale(req: IncomingMessage, prefs?: CompanionUiPrefs): LocaleId {
+  const fromPref = normalizeLocaleId(prefs?.language)
+  if (fromPref) return fromPref
+  const pick = (name: string): string | undefined => {
+    const v = req.headers[name] ?? req.headers[name.toLowerCase()]
+    return Array.isArray(v) ? v[0] : v
+  }
+  const rsHeader = pick('x-rs-locale')
+  const fromRs = normalizeLocaleId(rsHeader) ?? normalizeNavigatorLanguage(rsHeader)
+  if (fromRs) return fromRs
+  const accept = pick('accept-language')?.split(',')[0]?.split(';')[0]
+  const fromAccept = normalizeNavigatorLanguage(accept)
+  if (fromAccept) return fromAccept
+  return 'zh-CN'
+}
+
+function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs, locale: LocaleId = 'zh-CN'): string {
   const btnMode: 'icon' | 'both' | 'text' =
     prefs?.buttonDisplayMode === 'icon' || prefs?.buttonDisplayMode === 'text' ? prefs.buttonDisplayMode : 'both'
   const iconStyle: 'lucide' | 'emoji' = prefs?.iconStyle === 'emoji' ? 'emoji' : 'lucide'
+  const m = LOCALES[locale].host.edgeCompanion
+  const jsStrings = {
+    activateBtn: m.activateBtn,
+    stopBtn: m.stopBtn,
+    nonEdgeHintPrefix: m.nonEdgeHintPrefix,
+    nonEdgeHintMid: m.nonEdgeHintMid,
+    nonEdgeHintSuffix: m.nonEdgeHintSuffix,
+    voicesReadyNatural: m.voicesReadyNatural,
+    voicesDetectedSystem: m.voicesDetectedSystem,
+    speakingPrefix: m.speakingPrefix,
+    speakingVoiceWrap: m.speakingVoiceWrap,
+    speakingColon: m.speakingColon,
+    openQuote: m.openQuote,
+    closeQuote: m.closeQuote,
+    unsupportedSpeech: m.unsupportedSpeech,
+    pausedWaiting: m.pausedWaiting,
+    warmupText: m.warmupText,
+    statusConnectedEdge: m.statusConnectedEdge,
+    statusConnectedBrowser: m.statusConnectedBrowser,
+    activateBtnActive: m.activateBtnActive,
+    liveReady: m.liveReady,
+    beforeUnloadPrompt: m.beforeUnloadPrompt,
+    defaultWarmupVoice: locale === 'ja' ? 'Nanami' : locale === 'en' ? 'Jenny' : 'Xiaoxiao',
+  }
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${toIntlLocale(locale)}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ReadingSpace · Edge TTS 语音服务</title>
+  <title>${escapeHtmlText(m.pageTitle)}</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -65,7 +123,7 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
     body {
       margin: 0;
       min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Meiryo", sans-serif;
       background: var(--bg);
       color: var(--ink-1);
       display: flex;
@@ -176,22 +234,22 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
 </head>
 <body>
   <div class="card">
-    <div id="statusBadge" class="badge warn"><span class="dot"></span><span id="statusText">等待点击激活语音授权</span></div>
-    <h1>ReadingSpace · Edge TTS 语音服务</h1>
+    <div id="statusBadge" class="badge warn"><span class="dot"></span><span id="statusText">${escapeHtmlText(m.statusWaiting)}</span></div>
+    <h1>${escapeHtmlText(m.heading)}</h1>
     <p id="browserHint">
-      保持此 Microsoft Edge 标签页在后台打开（可最小化窗口），DeepSeek Harness 即可直接调用本机 Edge TTS 原版 <strong>晓晓 / 云希 Online (Natural)</strong> 语音，免配置密钥、歌词逐句同步。
+      ${escapeHtmlText(m.browserHintPrefix)}<strong>${escapeHtmlText(m.browserHintVoices)}</strong>${escapeHtmlText(m.browserHintSuffix)}
     </p>
     <div style="padding:11px 14px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:12.5px;line-height:1.55;font-weight:500;">
-      重要提醒：使用语音朗读期间，<strong>请尽量不要关闭 Microsoft Edge 浏览器及当前标签页</strong>（可将窗口最小化到后台运行）。一旦关闭浏览器或此标签页，语音服务将立即断开，需回到 DeepSeek Harness 重新点击连接。
+      ${escapeHtmlText(m.warningPrefix)}<strong>${escapeHtmlText(m.warningStrong)}</strong>${escapeHtmlText(m.warningSuffix)}
     </div>
     <div class="btn-row">
-      <button id="activateBtn" class="btn-primary" type="button" aria-label="点击激活 Edge TTS 语音" title="点击激活 Edge TTS 语音">点击激活 Edge TTS 语音</button>
-      <button id="stopBtn" class="btn-secondary" type="button" aria-label="停止当前朗读" title="停止当前朗读" style="display:none">停止当前朗读</button>
+      <button id="activateBtn" class="btn-primary" type="button" aria-label="${escapeHtmlText(m.activateBtn)}" title="${escapeHtmlText(m.activateBtn)}">${escapeHtmlText(m.activateBtn)}</button>
+      <button id="stopBtn" class="btn-secondary" type="button" aria-label="${escapeHtmlText(m.stopBtn)}" title="${escapeHtmlText(m.stopBtn)}" style="display:none">${escapeHtmlText(m.stopBtn)}</button>
     </div>
-    <div class="live-box" id="liveBox">点击上方按钮完成一次浏览器语音授权后，即可切回 DeepSeek Harness 开始音频朗读。</div>
+    <div class="live-box" id="liveBox">${escapeHtmlText(m.liveInitial)}</div>
     <div class="voice-meta">
-      <span id="voiceCount">正在检测当前浏览器内置 Edge TTS 音色…</span>
-      <span>仅限本机 127.0.0.1 安全回环通信</span>
+      <span id="voiceCount">${escapeHtmlText(m.voiceDetecting)}</span>
+      <span>${escapeHtmlText(m.loopbackOnly)}</span>
     </div>
   </div>
 
@@ -200,6 +258,7 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
       const TOKEN = ${JSON.stringify(token)};
       const BTN_MODE = ${JSON.stringify(btnMode)};
       const ICON_STYLE = ${JSON.stringify(iconStyle)};
+      const L = ${JSON.stringify(jsStrings)};
       const isEdge = /Edg\\//i.test(navigator.userAgent || '');
       const statusBadge = document.getElementById('statusBadge');
       const statusText = document.getElementById('statusText');
@@ -208,6 +267,12 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
       const stopBtn = document.getElementById('stopBtn');
       const liveBox = document.getElementById('liveBox');
       const voiceCount = document.getElementById('voiceCount');
+
+      function fmt(tpl, params) {
+        return String(tpl).replace(/\\{([A-Za-z0-9_]+)\\}/g, function(w, k) {
+          return k in params ? String(params[k]) : w;
+        });
+      }
 
       function buildBtnIconHtml(kind) {
         if (ICON_STYLE === 'emoji') {
@@ -238,8 +303,8 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
         }
       }
 
-      renderBtnContent(activateBtn, 'activate', '点击激活 Edge TTS 语音');
-      renderBtnContent(stopBtn, 'stop', '停止当前朗读');
+      renderBtnContent(activateBtn, 'activate', L.activateBtn);
+      renderBtnContent(stopBtn, 'stop', L.stopBtn);
 
       let activated = false;
       let audioCtx = null;
@@ -248,7 +313,16 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
       let speakDelayTimer = null;
 
       if (!isEdge) {
-        browserHint.innerHTML = '提示：检测到当前浏览器不是 <strong>Microsoft Edge</strong>。建议复制本页地址在 Microsoft Edge 中打开，以启用微软原版 <code>Online (Natural)</code> 晓晓 / 云希 Edge TTS 音色。';
+        browserHint.textContent = '';
+        browserHint.appendChild(document.createTextNode(L.nonEdgeHintPrefix));
+        const st = document.createElement('strong');
+        st.textContent = 'Microsoft Edge';
+        browserHint.appendChild(st);
+        browserHint.appendChild(document.createTextNode(L.nonEdgeHintMid));
+        const cd = document.createElement('code');
+        cd.textContent = 'Online (Natural)';
+        browserHint.appendChild(cd);
+        browserHint.appendChild(document.createTextNode(L.nonEdgeHintSuffix));
       }
 
       function voicePriorityRank(v) {
@@ -260,9 +334,12 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
         else if (lang.startsWith('zh')) score += 150;
         else if (lang === 'en-us') score += 300;
         else if (lang.startsWith('en')) score += 200;
+        else if (lang === 'ja-jp') score += 300;
+        else if (lang.startsWith('ja')) score += 200;
         if (/xiaoxiao/i.test(name)) score += 90;
         else if (/yunxi/i.test(name)) score += 80;
         else if (/xiaoyi|yunjian/i.test(name)) score += 70;
+        else if (/nanami|keita/i.test(name)) score += 75;
         else if (/jenny|aria/i.test(name)) score += 60;
         return score;
       }
@@ -270,19 +347,19 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
       function mapVoicesPayload() {
         if (!('speechSynthesis' in window)) return [];
         const raw = window.speechSynthesis.getVoices() || [];
-        const relevant = raw.filter(v => /^(zh|en)/i.test(v.lang || ''));
+        const relevant = raw.filter(v => /^(zh|en|ja)/i.test(v.lang || ''));
         relevant.sort((a, b) => voicePriorityRank(b) - voicePriorityRank(a));
         const naturalCount = relevant.filter(v => /online\\s*\\(natural\\)/i.test(v.name)).length;
         voiceCount.textContent = naturalCount > 0
-          ? '已就绪 ' + naturalCount + ' 款微软 Edge TTS 音色（共 ' + relevant.length + ' 款中英音色）'
-          : '已检测到 ' + relevant.length + ' 款系统语音';
-        return relevant.slice(0, 48).map(v => ({
+          ? fmt(L.voicesReadyNatural, { naturalCount, totalCount: relevant.length })
+          : fmt(L.voicesDetectedSystem, { totalCount: relevant.length });
+        return relevant.slice(0, 60).map(v => ({
           id: v.name,
           name: v.name
             .replace(/^Microsoft\\s+/i, '')
             .replace(/\\s+Online\\s*\\(Natural\\)\\s*-\\s*/i, ' · Edge TTS · '),
-          lang: /^zh/i.test(v.lang) ? 'zh' : 'en',
-          gender: /(yunxi|yunjian|yunyang|guy|christopher|eric|ryan)/i.test(v.name) ? 'male' : 'female',
+          lang: /^ja/i.test(v.lang) ? 'ja' : (/^zh/i.test(v.lang) ? 'zh' : 'en'),
+          gender: /(yunxi|yunjian|yunyang|guy|christopher|eric|ryan|keita|daichi|naoki)/i.test(v.name) ? 'male' : 'female',
           natural: /online\\s*\\(natural\\)/i.test(v.name)
         }));
       }
@@ -328,25 +405,28 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
         const all = ('speechSynthesis' in window) ? (window.speechSynthesis.getVoices() || []) : [];
         if (!all.length) return null;
 
+        const hasJapaneseKana = /[\\u3040-\\u30ff]/.test(text);
         const hanChars = (text.match(/[\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]/g) || []).length;
         const latinTokens = (text.match(/[A-Za-z][A-Za-z0-9+#./-]*/g) || []);
         const latinChars = latinTokens.reduce((s, t) => s + t.length, 0);
-        const pureEnglishSentence = hanChars === 0 && latinChars >= 6;
+        const pureEnglishSentence = !hasJapaneseKana && hanChars === 0 && latinChars >= 6;
 
         const pref = String(preferredVoice || 'Xiaoxiao').toLowerCase();
         const shortToken = pref
           .replace(/^microsoft\\s+/i, '')
-          .replace(/^zh-cn-|^zh-tw-|^zh-hk-|^en-us-|^en-gb-/i, '')
+          .replace(/^zh-cn-|^zh-tw-|^zh-hk-|^en-us-|^en-gb-|^ja-jp-/i, '')
           .replace(/neural$/i, '')
           .split(/[\\s·(-]/)[0]
           .trim();
 
-        if (!pureEnglishSentence) {
+        if (!pureEnglishSentence && (!hasJapaneseKana || pref.startsWith('ja') || pref.includes('nanami') || pref.includes('keita'))) {
           const exact = all.find(v => v.name === preferredVoice || v.voiceURI === preferredVoice);
           if (exact) return exact;
         }
 
-        const targetLangPrefix = pureEnglishSentence ? 'en' : (hanChars > 0 ? 'zh' : (pref.startsWith('en') ? 'en' : 'zh'));
+        const targetLangPrefix = hasJapaneseKana
+          ? 'ja'
+          : (pureEnglishSentence ? 'en' : (hanChars > 0 ? 'zh' : (pref.startsWith('ja') ? 'ja' : (pref.startsWith('en') ? 'en' : 'zh'))));
         const pool = all.filter(v => (v.lang || '').toLowerCase().startsWith(targetLangPrefix));
         const candidates = pool.length ? pool : all;
 
@@ -357,9 +437,11 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
           if (/online\\s*\\(natural\\)/.test(n)) s += 300;
           if (!pureEnglishSentence && shortToken && n.includes(shortToken)) s += 180;
           if (targetLangPrefix === 'zh' && lang === 'zh-cn') s += 120;
+          if (targetLangPrefix === 'ja' && lang === 'ja-jp') s += 120;
           if (targetLangPrefix === 'en' && lang === 'en-us') s += 90;
+          if (targetLangPrefix === 'ja' && (n.includes('nanami') || n.includes('keita'))) s += 85;
           if (pureEnglishSentence && (n.includes('jenny') || n.includes('aria') || n.includes('guy'))) s += 80;
-          if (!pureEnglishSentence && (n.includes('xiaoxiao') || n.includes('yunxi'))) s += 70;
+          if (targetLangPrefix === 'zh' && (n.includes('xiaoxiao') || n.includes('yunxi'))) s += 70;
           return s;
         };
         candidates.sort((a, b) => score(b) - score(a));
@@ -391,12 +473,17 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
           utter.voice = chosen;
           utter.lang = chosen.lang || 'zh-CN';
         } else {
-          utter.lang = /[\\u4e00-\\u9fa5]/.test(cmd.text) ? 'zh-CN' : 'en-US';
+          utter.lang = /[\\u3040-\\u30ff]/.test(cmd.text)
+            ? 'ja-JP'
+            : (/[\\u4e00-\\u9fa5]/.test(cmd.text) ? 'zh-CN' : 'en-US');
         }
         utter.rate = Math.max(0.5, Math.min(2.2, Number(cmd.rate) || 1.0));
         utter.volume = 1.0;
 
-        liveBox.textContent = '正在播报' + (chosen ? '（' + chosen.name.replace(/^Microsoft\\s+/i, '').split(' - ')[0] + '）' : '') + '：\\n“' + cmd.text + '”';
+        const chosenShort = chosen ? chosen.name.replace(/^Microsoft\\s+/i, '').split(' - ')[0] : '';
+        liveBox.textContent = L.speakingPrefix
+          + (chosenShort ? fmt(L.speakingVoiceWrap, { voice: chosenShort }) : '')
+          + L.speakingColon + '\\n' + L.openQuote + cmd.text + L.closeQuote;
         stopBtn.style.display = 'inline-block';
 
         let settled = false;
@@ -429,7 +516,7 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
 
       function handleSpeakCommand(cmd) {
         if (!('speechSynthesis' in window)) {
-          void postCallback(cmd.utteranceId, 'error', '当前浏览器不支持 speechSynthesis');
+          void postCallback(cmd.utteranceId, 'error', L.unsupportedSpeech);
           return;
         }
         if (safetyTimer) {
@@ -476,7 +563,7 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
           currentUtteranceId = null;
           stopBtn.style.display = 'none';
           try { window.speechSynthesis.cancel(); } catch (_) {}
-          liveBox.textContent = '已暂停朗读，等待下一句播报指令…';
+          liveBox.textContent = L.pausedWaiting;
         });
         es.onopen = () => {
           void reportVoices();
@@ -491,8 +578,8 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
             if (window.speechSynthesis.paused) window.speechSynthesis.resume();
             window.speechSynthesis.cancel();
             setTimeout(() => {
-              const warm = new SpeechSynthesisUtterance('Edge 语音已连接');
-              const v = pickBestVoice('Edge 语音已连接', 'Xiaoxiao');
+              const warm = new SpeechSynthesisUtterance(L.warmupText);
+              const v = pickBestVoice(L.warmupText, L.defaultWarmupVoice);
               if (v) warm.voice = v;
               warm.volume = 0.9;
               warm.rate = 1.1;
@@ -501,11 +588,9 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
           } catch (_) {}
         }
         statusBadge.className = 'badge';
-        statusText.textContent = isEdge
-          ? '已连接 · Microsoft Edge TTS 在线'
-          : '已连接 · 当前浏览器语音服务在线';
-        renderBtnContent(activateBtn, 'check', '已激活 Edge TTS（请保持此标签页开启）');
-        liveBox.textContent = 'Edge TTS 语音服务已就绪！现在切回 DeepSeek Harness 点击「朗读」或「试听音色」，将直接通过此页面清晰播报。';
+        statusText.textContent = isEdge ? L.statusConnectedEdge : L.statusConnectedBrowser;
+        renderBtnContent(activateBtn, 'check', L.activateBtnActive);
+        liveBox.textContent = L.liveReady;
         void reportVoices();
       });
 
@@ -520,7 +605,7 @@ function renderEdgeCompanionHtml(token: string, prefs?: CompanionUiPrefs): strin
       window.addEventListener('beforeunload', (ev) => {
         if (activated) {
           ev.preventDefault();
-          ev.returnValue = '关闭此页面将断开 ReadingSpace 的 Edge TTS 语音服务，确定关闭吗？';
+          ev.returnValue = L.beforeUnloadPrompt;
         }
       });
 
@@ -602,8 +687,8 @@ export class EdgeVoiceCompanionHub {
     return `http://127.0.0.1:${this.port}/companion?token=${this.token}`
   }
 
-  getStatus(): EdgeCompanionStatus {
-    const defaultVoices: EdgeCompanionVoiceInfo[] = BUILTIN_EDGE_VOICES.map((v) => ({
+  getStatus(locale: LocaleId = 'zh-CN'): EdgeCompanionStatus {
+    const defaultVoices: EdgeCompanionVoiceInfo[] = getBuiltinEdgeVoices(locale).map((v) => ({
       id: v.id,
       name: v.name,
       lang: v.lang,
@@ -624,7 +709,7 @@ export class EdgeVoiceCompanionHub {
     return this.activated && this.clients.size > 0
   }
 
-  async openInMicrosoftEdge(): Promise<{
+  async openInMicrosoftEdge(locale: LocaleId = 'zh-CN'): Promise<{
     opened: boolean
     companionUrl: string
     status: EdgeCompanionStatus
@@ -660,22 +745,24 @@ export class EdgeVoiceCompanionHub {
     return {
       opened,
       companionUrl,
-      status: this.getStatus(),
+      status: this.getStatus(locale),
       message: opened
-        ? '已在 Microsoft Edge 打开语音服务页，请在页面中点击一次「激活 Edge TTS 语音」即可畅听晓晓/云希音色'
-        : '未能自动打开 Microsoft Edge（请确认已安装 Edge，或点击「复制服务地址」粘贴至 Edge 打开）',
+        ? translate(locale, 'host.edgeCompanion.openedMessage')
+        : translate(locale, 'host.edgeCompanion.openFailedMessage'),
     }
   }
 
   async speakSentence(
     options: { text: string; voice?: string; rate?: number },
     signal?: AbortSignal,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ spoken: boolean }> {
     const cleanText = options.text.replace(/\s+/g, ' ').trim()
     if (!cleanText) return { spoken: true }
     if (!this.isReadyToSpeak()) {
-      throw Object.assign(new Error('本机 Edge TTS 语音服务尚未连接或未点击激活'), {
+      throw Object.assign(new Error(translate(locale, 'host.edgeCompanion.notActiveError')), {
         code: 'EDGE_COMPANION_NOT_ACTIVE',
+        errorCode: 'tts_unavailable' as const,
       })
     }
 
@@ -797,7 +884,9 @@ export class EdgeVoiceCompanionHub {
     }
 
     if (req.method === 'GET' && url.pathname === '/companion') {
-      const html = renderEdgeCompanionHtml(this.token, this.getUiPrefs?.())
+      const prefs = this.getUiPrefs?.()
+      const pageLocale = resolveCompanionPageLocale(req, prefs)
+      const html = renderEdgeCompanionHtml(this.token, prefs, pageLocale)
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -850,7 +939,7 @@ export class EdgeVoiceCompanionHub {
           parsed.push({
             id,
             name,
-            lang: r.lang === 'en' ? 'en' : 'zh',
+            lang: r.lang === 'ja' ? 'ja' : r.lang === 'en' ? 'en' : 'zh',
             gender: r.gender === 'male' ? 'male' : 'female',
             natural: Boolean(r.natural),
           })

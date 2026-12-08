@@ -629,16 +629,30 @@ Ctrl / ⌘ + Z 撤销。阅读器划词「加入导图」后，已打开的思�
 ## 可视画布
 
 ### 收藏与管理可视画布图表库
-[rs-help-keywords]: # "可视画布 | 可视化图表 | 收藏图表 | 取消收藏图表 | 可视画布图表库 | 可视化图表库 | 收藏图表库 | 全部历史图表 | 清理未收藏历史 | 图表标签 | 批量删除图表 | 图表批量加入速记 | 导出图表文件"
+[rs-help-keywords]: # "可视画布 | 可视化图表 | 收藏图表 | 取消收藏图表 | 可视画布图表库 | 可视化图表库 | 收藏图表库 | 全部历史图表 | 清理未收藏历史 | 图表标签 | 批量删除图表 | 图表批量加入速记 | 导出图表文件 | AI 笔记整理分类"
 
 对话、快捷台、侧栏或全屏工作台图表卡片顶栏 → 点「收藏图表」（再次点击「已收藏」可取消星标）→ 打开「可视画布」切换「当前对话 / 全部历史 / 收藏图表库」核对。
 
-在「全部历史」或「收藏图表库」按关键词、图表类型或 `#标签` 筛选 → 开启「多选」可执行「批量收藏」「批量加入速记」「批量删除」，在「全部历史」可点「清理未收藏历史」一键清空临时图解并保留全部星标藏品。
+在「全部历史」或「收藏图表库」按关键词、图表类型（含「AI 笔记整理」专属分类）或 `#标签` 筛选 → 开启「多选」可执行「批量收藏」「批量加入速记」「批量删除」，在「全部历史」可点「清理未收藏历史」一键清空临时图解并保留全部星标藏品。
 
-「当前对话」仅显示当前会话的图表。对话图表可用「定位对话」回到对应轮次。删除记录随备份保存，恢复较早的备份后仍隐藏本机已经删除的图表。配图中的对话图表由本地模拟模型生成。
+「当前对话」仅显示当前会话的图表。对话图表可用「定位对话」回到对应轮次，由书籍整理生成的「笔记看板」可直接点「整理长文」或「打开原书」双向深链直达。删除记录随备份保存，恢复较早的备份后仍隐藏本机已经删除的图表。配图中的对话图表由本地模拟模型生成。
 
 [![工作台可视画布空间与收藏图表库](images/visual-charts-library.png)](images/visual-charts-library.png)
 [![可视画布全部历史归档与一键清理未收藏历史](images/visual-charts-history.png)](images/visual-charts-history.png)
+
+### 用 AI 笔记整理生成笔记看板与整理长文
+[rs-help-keywords]: # "整理笔记 | AI 笔记整理 | 整理长文 | 笔记看板 | 双视图整理 | 涂鸦补全 | 噪音清理 | 保存确认卡 | 书籍整理笔记 | 摘录批量整理 | 识图补全 | readingspace-note-organizer | rs_get_note_organize_bundle | rs_propose_note_organization | rs_apply_note_organization"
+
+在「藏书文献」书籍卡片/列表底栏点「整理」（或「更多 → 整理笔记」切换 4 套整理模式）、沉浸阅读顶栏点「整理笔记」、或在「摘录卡片」批量栏/单卡更多菜单点「整理笔记 / 识图补全」→ 自动切至 DSH 对话框并填入整理指令 → 发送后由 AI 调用 `rs_get_note_organize_bundle` 与 `rs_propose_note_organization` 生成交互式保存确认卡 → 审阅「笔记看板」「整理长文」「卡片治理」「待办与导图」四页签并勾选确认项 → 点「确认并保存」完成原子保存。
+
+保存后将在「藏书文献」原书上点亮「整理长文」与「笔记看板」双入口（整理长文挂载于 `.reading-space/essence-notes/` 不重复占书架卡片），在阅读器查看整理长文可一键点「返回原书」或「笔记看板」，在「可视画布」筛「AI 笔记整理」可一键跳回「整理长文」或「打开原书」。勾选删除噪音卡片时会同步记录本地删除墓碑防止微信读书增量同步回弹，且严格仅作用于 DSH 独立知识库，绝不触碰外部 `.obsidian` 仓库。全库 `.zip` 备份自动随库打包并还原整理长文。
+
+注：保存确认卡与整理示例图使用隔离演示资料与模拟整理响应生成。
+
+[![藏书文献卡片与列表已生成整理长文与笔记看板快捷入口](images/note-organizer-entry-shelf.png)](images/note-organizer-entry-shelf.png)
+[![DSH 对话末尾的分栏预审与一键原子保存确认卡](images/note-organizer-confirm-card.png)](images/note-organizer-confirm-card.png)
+[![沉浸阅读器查看挂载原书的整理长文、顶栏整理菜单与双向深链](images/note-organizer-essence-reader.png)](images/note-organizer-essence-reader.png)
+[![可视画布中按 AI 笔记整理分类检视笔记看板与双向深链](images/note-organizer-visual-essence.png)](images/note-organizer-visual-essence.png)
 
 ### 导入外部 SVG 或 HTML 图表
 [rs-help-keywords]: # "导入图表 | 导入SVG | 导入HTML | 上传SVG图表 | 粘贴HTML图表 | 手动导入图表 | 外部图表入库"
@@ -851,6 +865,15 @@ DSH 输入框 → 输入 `@` 与关键词 → 选文献、摘录或导图节点 
 
 [![独立皮肤、主题色盘和按钮显示设置](images/appearance.png)](images/appearance.png)
 
+### 切换界面语言（中 / 英 / 日三语与跟随系统）
+[rs-help-keywords]: # "界面语言 | 中英日 | 三语 | 切换语言 | 英文界面 | 日文界面 | 跟随系统 | English | 日本語 | i18n | locale"
+
+「设置与连接」→「外观与导航」→ 在「界面语言」分段按钮点选「跟随系统」「中文」「English」或「日本語」；也可直接点击工作台顶栏右侧的皮肤与色盘快捷按钮，在弹出面板底部「界面语言」栏随时切换 → 全工作台、伴读侧栏、迷你浮窗、操作面板与默认 AI 提示词即时热切换，无需重启或刷新页面。选择「跟随系统」时自动跟随 DSH 宿主或系统语言（非中/英/日系统默认回退英文）。
+
+[![设置页界面语言切换（跟随系统 / 中文 / English / 日本語）](images/appearance-language.png)](images/appearance-language.png)
+
+[![工作台顶栏皮肤与色盘快捷面板底部切换界面语言](images/workbench-language-popover.png)](images/workbench-language-popover.png)
+
 ### 自定义藏书阅读状态颜色与图标
 [rs-help-keywords]: # "阅读状态颜色 | 阅读状态图标 | 在读颜色 | 待读颜色 | 已读颜色 | 自定义阅读状态 | 恢复默认状态样式"
 
@@ -874,6 +897,21 @@ DSH 输入框 → 输入 `@` 与关键词 → 选文献、摘录或导图节点 
 思维导图提炼可独立选模型。
 
 [![模型分配和提示词入口](images/ai-model.png)](images/ai-model.png)
+
+### 配置 AI 笔记整理、标注符号库与 AI 引导定制
+[rs-help-keywords]: # "AI 笔记整理设置 | 标注符号库 | 符号参考示例 | 电子书通用示例 | 纸书手写通用示例 | 学术文献精读示例 | 边栏标记 | 正文标记 | 整理模式 | 纸书拍照整理 | 纸质书拍照 | 书页拉平 | Skill 模板 | 恢复默认示例 | 让 AI 帮我定制 | AI 优化配置 | 配置预览确认卡 | rs_propose_note_organizer_config | rs_update_note_organizer_config | 本地 OCR | Tesseract | 安装辅助提示词 | 总览看板 | 图解卡片 | 康奈尔双栏 | 脉络自测"
+
+「设置与连接」→「AI 模型与提示词」→ 滚动至「AI 笔记整理」→ 可直接点选 3 套通用参考示例（电子书通用示例 4 项［默认］ / 纸书手写通用示例 6 项 / 学术文献精读示例 6 项，自定义配置仅保存在本机数据中）、5 套整理模式（标准分栏整理 / 清洗与补全 / 主题重构 / 一页速览 / 纸书拍照整理，兼容电子书/微信读书涂鸦与纸质书实拍双模式）及 4 套笔记看板版式（总览看板 / 图解卡片 / 康奈尔双栏 / 脉络自测）→ 所有更改即时保存并动态刷新 `readingspace-note-organizer` 技能，无需重启 DSH 即可生效。
+
+若不想手动填表，点顶部「让 AI 帮我定制」或「AI 优化当前配置」→ 在 DSH 对话回答 AI 的 2~3 个阅读习惯问题 → 审阅回答末尾生成的「AI 笔记整理配置预览与确认卡」→ 点「确认应用并立即生效」（或在对话中用文字明确确认由 AI 调用 `rs_update_note_organizer_config` 直接写回设置）。
+
+需要精细定制时，展开底部 3 个高级折叠区：自定义标注符号列表（含清晰字段标签与常用判读范围快捷选择、支持增删改排序与恢复默认示例）、整理模式与 Skill 提示词模板（含「纸书拍照整理」模板，支持纯像素曲面拉平、原像素局部证据与左书页打点对照双视角看板，并支持动态变量一键插入与实时 Skill 预览）、以及跨平台识图与本地 OCR 环境自检（支持多模态视觉直读、本机 `tesseract` + `chi_sim` 离线预提取、可选纸书纯像素拉平脚本 `scan-book-page` / `READINGSPACE_SCAN_SCRIPT` 自动探测与纯文本无损降级，Windows / macOS 与 Desktop / Web 全端通用）。
+
+注：AI 配置预览确认卡配图使用模拟模型演示生成。
+
+[![设置页 AI 笔记整理极简总览、AI 定制入口、3 套参考示例、5 套整理模式与 4 套笔记看板版式](images/note-organizer-settings.png)](images/note-organizer-settings.png)
+[![展开高级编辑区查看带完整字段标签的标注符号编辑与 5 套整理模式模板](images/note-organizer-modes.png)](images/note-organizer-modes.png)
+[![对话中由 AI 提问定制并生成一键生效的 AI 笔记整理配置确认卡](images/note-organizer-config-card.png)](images/note-organizer-config-card.png)
 
 ### 在生态连接器管理微信读书账号与续期
 [rs-help-keywords]: # "生态连接器微信读书 | 检测并续期连接 | 微信读书续期 | 扫码换绑 | 清除Cookie | 退出微信读书 | 远端删除默认策略 | WeRead connector"

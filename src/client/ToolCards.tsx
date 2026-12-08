@@ -1,5 +1,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import type { AnnotationStyle, HighlightColor } from '../core/types.ts'
+import { translateDynamic, type MessageKey } from '../i18n/engine.ts'
+import { useI18n } from '../i18n/store.ts'
 import { RsBtnLabel, RsIcon } from './icons.tsx'
 import { annotationQuoteStyle, resolveColorToken, resolveStyleLabel } from './spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from './state.ts'
@@ -19,15 +21,21 @@ export interface ReadingSpaceToolCardProps {
   onOpenMindMap?: (id: string) => void
 }
 
-const TOOL_TITLES: Record<string, string> = {
-  rs_overview: 'ReadingSpace 个人知识空间总览',
-  rs_list_library: 'ReadingSpace 藏书文献检索',
-  rs_import_url: 'ReadingSpace 网页正文提取入库',
-  rs_read_document: 'ReadingSpace 精读文献读取',
-  rs_search_knowledge: 'ReadingSpace 全空间跨维检索',
-  rs_save_card_or_note: 'ReadingSpace 洞见沉淀回写',
-  rs_upsert_mindmap: 'ReadingSpace 思维导图构建',
-  rs_show_widget: 'ReadingSpace 可视画布生成',
+const TOOL_TITLE_KEYS: Record<string, MessageKey> = {
+  rs_overview: 'chat.toolCards.titles.rs_overview',
+  rs_list_library: 'chat.toolCards.titles.rs_list_library',
+  rs_import_url: 'chat.toolCards.titles.rs_import_url',
+  rs_read_document: 'chat.toolCards.titles.rs_read_document',
+  rs_search_knowledge: 'chat.toolCards.titles.rs_search_knowledge',
+  rs_save_card_or_note: 'chat.toolCards.titles.rs_save_card_or_note',
+  rs_upsert_mindmap: 'chat.toolCards.titles.rs_upsert_mindmap',
+  rs_show_widget: 'chat.toolCards.titles.rs_show_widget',
+  rs_propose_mindmap: 'chat.toolCards.titles.rs_propose_mindmap',
+  rs_get_note_organize_bundle: 'chat.toolCards.titles.rs_get_note_organize_bundle',
+  rs_propose_note_organization: 'chat.toolCards.titles.rs_propose_note_organization',
+  rs_apply_note_organization: 'chat.toolCards.titles.rs_apply_note_organization',
+  rs_propose_note_organizer_config: 'chat.toolCards.titles.rs_propose_note_organizer_config',
+  rs_update_note_organizer_config: 'chat.toolCards.titles.rs_update_note_organizer_config',
 }
 
 const noopSubscribe = () => () => {}
@@ -39,6 +47,7 @@ export function ReadingSpaceToolCard({
   onOpenReader,
   onOpenMindMap,
 }: ReadingSpaceToolCardProps) {
+  const { locale, t } = useI18n()
   const [expanded, setExpanded] = useState(true)
   const iconStyle = useSyncExternalStore(
     uiStore ? uiStore.subscribe : noopSubscribe,
@@ -70,6 +79,9 @@ export function ReadingSpaceToolCard({
   const previewHighlights = Array.isArray(meta.previewHighlights)
     ? (meta.previewHighlights as Array<Record<string, unknown>>)
     : []
+
+  const titleKey = TOOL_TITLE_KEYS[toolName]
+  const resolvedTitle = titleKey ? translateDynamic(locale, titleKey) : toolName
 
   return (
     <div
@@ -117,11 +129,13 @@ export function ReadingSpaceToolCard({
             R
           </span>
           <span>
-            {TOOL_TITLES[toolName] || toolName}
+            {resolvedTitle}
             {args.query ? ` · "${String(args.query)}"` : ''}
           </span>
         </div>
-        <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>{expanded ? '收起 ▾' : '展开 ▸'}</span>
+        <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
+          {expanded ? t('chat.toolCards.collapseCaret') : t('chat.toolCards.expandCaret')}
+        </span>
       </div>
 
       {expanded && (
@@ -130,14 +144,14 @@ export function ReadingSpaceToolCard({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
               {(
                 [
-                  ['archive', '藏书文献', meta.totalArchives],
-                  ['highlights', '摘录卡', meta.totalHighlights],
-                  ['synapse', '闪念/待办', meta.totalQuickNotes],
-                  ['mind', '思维导图', meta.totalMindMaps],
+                  ['archive', t('chat.toolCards.statArchives'), meta.totalArchives],
+                  ['highlights', t('chat.toolCards.statHighlights'), meta.totalHighlights],
+                  ['synapse', t('chat.toolCards.statQuickNotes'), meta.totalQuickNotes],
+                  ['mind', t('chat.toolCards.statMindMaps'), meta.totalMindMaps],
                 ] as const
               ).map(([ic, lbl, val]) => (
                 <span
-                  key={lbl}
+                  key={ic}
                   style={{
                     padding: '4px 9px',
                     borderRadius: 'var(--rs-radius-ctrl)',
@@ -151,7 +165,8 @@ export function ReadingSpaceToolCard({
                 >
                   <RsIcon name={ic} mode={iconStyle} size={12.5} />
                   <span>
-                    {lbl}：<strong className="rs-num">{String(val ?? 0)}</strong>
+                    {t('chat.toolCards.statColon', { label: lbl })}
+                    <strong className="rs-num">{String(val ?? 0)}</strong>
                   </span>
                 </span>
               ))}
@@ -175,10 +190,15 @@ export function ReadingSpaceToolCard({
                     }}
                   >
                     <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', marginBottom: 4 }}>
-                      [{resolveStyleLabel(st)}] 《{String(item.sourceTitle || item.filePath || '')}》
+                      {t('chat.toolCards.highlightHeader', {
+                        style: resolveStyleLabel(st),
+                        source: String(item.sourceTitle || item.filePath || ''),
+                      })}
                     </div>
                     <div className="rs-reading" style={{ lineHeight: 1.55 }}>
-                      <span style={annotationQuoteStyle(st, col)}>“{String(item.content ?? '')}”</span>
+                      <span style={annotationQuoteStyle(st, col)}>
+                        {t('chat.toolCards.quoteText', { text: String(item.content ?? '') })}
+                      </span>
                     </div>
                   </div>
                 )
@@ -188,20 +208,22 @@ export function ReadingSpaceToolCard({
 
           {(toolName === 'rs_read_document' || toolName === 'rs_import_url') && meta.notePath !== undefined && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-              <span className="rs-display">《{String(meta.title || meta.notePath)}》</span>
+              <span className="rs-display">
+                {t('chat.toolCards.bookWrap', { title: String(meta.title || meta.notePath) })}
+              </span>
               {onOpenReader && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="在阅读器中打开"
-                  title="在阅读器中打开"
+                  aria-label={t('chat.turnActions.openInReader')}
+                  title={t('chat.turnActions.openInReader')}
                   onClick={() => onOpenReader(String(meta.id || meta.notePath))}
                 >
                   <RsBtnLabel
                     mode={buttonDisplayMode}
                     iconStyle={iconStyle}
                     icon="reader"
-                    label="在阅读器中打开"
+                    label={t('chat.turnActions.openInReader')}
                     size={12}
                   />
                 </button>
@@ -211,20 +233,22 @@ export function ReadingSpaceToolCard({
 
           {toolName === 'rs_upsert_mindmap' && meta.id !== undefined && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
-              <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已写入思维导图《{String(meta.title)}》</span>
+              <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>
+                {t('chat.toolCards.mindMapWritten', { title: String(meta.title) })}
+              </span>
               {onOpenMindMap && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="查看导图"
-                  title="查看导图"
+                  aria-label={t('chat.toolCards.viewMindMap')}
+                  title={t('chat.toolCards.viewMindMap')}
                   onClick={() => onOpenMindMap(String(meta.id))}
                 >
                   <RsBtnLabel
                     mode={buttonDisplayMode}
                     iconStyle={iconStyle}
                     icon="mind"
-                    label="查看导图"
+                    label={t('chat.toolCards.viewMindMap')}
                     size={12}
                   />
                 </button>
@@ -238,24 +262,26 @@ export function ReadingSpaceToolCard({
 
           {toolName === 'rs_show_widget' && (() => {
             const vw = meta.readingSpaceVisualWidget as Record<string, unknown> | undefined
-            const chartTitle = String(vw?.title ?? args.title ?? '可视化回复')
+            const chartTitle = String(vw?.title ?? args.title ?? t('chat.turnActions.defaultVisualTitle'))
             const chartId = typeof vw?.id === 'string' ? vw.id : undefined
             return (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>已生成可视画布《{chartTitle}》</span>
+                <span style={{ color: 'var(--rs-accent)', fontWeight: 600 }}>
+                  {t('chat.toolCards.visualGenerated', { title: chartTitle })}
+                </span>
                 {uiStore && (
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="侧栏查看图表"
-                    title="在右侧栏「可视画布」Tab 中打开"
+                    aria-label={t('chat.toolCards.viewChartSidebarAria')}
+                    title={t('chat.toolCards.viewChartSidebarTitle')}
                     onClick={() => uiStore.openVisualChartsSidebar({ focusChartId: chartId, subTab: 'session' })}
                   >
                     <RsBtnLabel
                       mode={buttonDisplayMode}
                       iconStyle={iconStyle}
                       icon="charts"
-                      label="侧栏查看"
+                      label={t('chat.toolCards.viewChartSidebarLabel')}
                       size={12}
                     />
                   </button>

@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEpubAssetBytes } from '../core/epub-service.ts'
+import { resolveRequestLocale, translate, type LocaleId } from '../i18n/engine.ts'
 import { readJsonBody, writeJson } from './bridge-server.ts'
 import type { ReadingSpaceChatActions } from './chat-actions.ts'
 import type { ReadingSpaceConfigManager } from './config-manager.ts'
@@ -108,10 +109,12 @@ export async function handleRawContentRoute(
   req: IncomingMessage,
   res: ServerResponse,
   chatActions: ReadingSpaceChatActions,
+  locale?: LocaleId,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
   const sub = url.pathname.slice('/readingspace/raw/'.length)
   const store = configMgr.getStore()
+  const reqLocale = locale ?? resolveRequestLocale(req.headers, configMgr.getConfig().language)
 
   try {
     if (sub === 'chat-pdf' && req.method === 'POST') {
@@ -126,7 +129,7 @@ export async function handleRawContentRoute(
         name: url.searchParams.get('name') ?? '',
         bytes: length === undefined ? undefined : Number(length),
         data: req.iterator({ destroyOnReturn: false }),
-      }).finally(() => req.resume())
+      }, reqLocale).finally(() => req.resume())
       writeJson(res, 200, { ok: true, value: action })
       return
     }
@@ -208,6 +211,7 @@ export async function handleRawContentRoute(
         cacheDir,
         voiceOverride: voice,
         rate,
+        locale: reqLocale,
       })
       res.writeHead(200, {
         'content-type': result.contentType,
@@ -239,7 +243,11 @@ export async function handleRawContentRoute(
       if (!configMgr.isStandaloneMode()) {
         writeJson(res, 403, {
           ok: false,
-          error: { code: 'OBSIDIAN_MOUNT_PROTECTED', message: '当前处于外部 Obsidian 挂载模式，请先切回 DSH 独立空间再导入备份' },
+          error: {
+            code: 'OBSIDIAN_MOUNT_PROTECTED',
+            errorCode: 'backup_restore_failed',
+            message: translate(reqLocale, 'host.rawRoutes.obsidianMountBackupForbidden'),
+          },
         })
         return
       }
@@ -251,14 +259,28 @@ export async function handleRawContentRoute(
         const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
         total += b.length
         if (total > maxUpload) {
-          writeJson(res, 413, { ok: false, error: { code: 'TOO_LARGE', message: '备份文件超过 512 MB 上限' } })
+          writeJson(res, 413, {
+            ok: false,
+            error: {
+              code: 'TOO_LARGE',
+              errorCode: 'backup_restore_failed',
+              message: translate(reqLocale, 'host.rawRoutes.backupTooLarge'),
+            },
+          })
           return
         }
         chunks.push(b)
       }
       const rawBuf = Buffer.concat(chunks)
       if (rawBuf.byteLength === 0) {
-        writeJson(res, 400, { ok: false, error: { code: 'EMPTY_FILE', message: '上传的备份文件为空' } })
+        writeJson(res, 400, {
+          ok: false,
+          error: {
+            code: 'EMPTY_FILE',
+            errorCode: 'backup_restore_failed',
+            message: translate(reqLocale, 'host.rawRoutes.backupEmptyFile'),
+          },
+        })
         return
       }
       const isZip =
@@ -267,8 +289,11 @@ export async function handleRawContentRoute(
         rawBuf[1] === 0x4b &&
         (rawBuf[2] === 0x03 || rawBuf[2] === 0x05)
       const result = isZip
-        ? await store.importFullLibraryArchiveZip(new Uint8Array(rawBuf), { mode })
-        : await store.importBackupBundle(JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>, { mode })
+        ? await store.importFullLibraryArchiveZip(new Uint8Array(rawBuf), { mode, locale: reqLocale })
+        : await store.importBackupBundle(JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>, {
+            mode,
+            locale: reqLocale,
+          })
       writeJson(res, 200, { ok: true, value: { result } })
       return
     }
@@ -276,10 +301,15 @@ export async function handleRawContentRoute(
     writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: `Unknown raw route: ${sub}` } })
   } catch (error) {
     if (res.destroyed) return
-    const err = error as { statusCode?: number; message?: string }
+    const err = error as { statusCode?: number; errorCode?: string; errorParams?: Record<string, string | number>; message?: string }
     writeJson(res, err.statusCode ?? 500, {
       ok: false,
-      error: { code: 'RAW_ROUTE_ERROR', message: err.message ?? String(error) },
+      error: {
+        code: 'RAW_ROUTE_ERROR',
+        ...(err.errorCode ? { errorCode: err.errorCode } : {}),
+        ...(err.errorParams ? { errorParams: err.errorParams } : {}),
+        message: err.message ?? String(error),
+      },
     })
   }
 }
@@ -289,6 +319,7 @@ export async function handleStreamQueryRoute(
   queryRuntime: DshNativeQueryRuntime,
   req: IncomingMessage,
   res: ServerResponse,
+  locale?: LocaleId,
 ): Promise<void> {
   if (req.method !== 'POST') {
     writeJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required' } })
@@ -296,9 +327,10 @@ export async function handleStreamQueryRoute(
   }
   const abortCtrl = new AbortController()
   req.on('close', () => abortCtrl.abort())
+  const reqLocale = locale ?? resolveRequestLocale(req.headers, configMgr.getConfig().language)
   try {
     const body = await readJsonBody(req)
-    await queryRuntime.handleQuickQuerySse(configMgr, body as Record<string, string>, res, abortCtrl.signal)
+    await queryRuntime.handleQuickQuerySse(configMgr, body as Record<string, string>, res, abortCtrl.signal, reqLocale)
   } catch (error) {
     if (!res.headersSent) {
       writeJson(res, 500, {

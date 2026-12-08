@@ -14,13 +14,9 @@ import {
 } from './book-order.ts'
 import { moveListItem } from './list-order.ts'
 import { isLookupMarkDue } from './lookup-review.ts'
-import {
-  SEED_ARCHIVES,
-  SEED_HIGHLIGHTS,
-  SEED_MINDMAP,
-  SEED_QUICKNOTES,
-  SEED_SYNAPSE_STAGING,
-} from './seed.ts'
+import { buildSeedLibrary, SEED_HIGHLIGHTS } from './seed.ts'
+import { translate, type LocaleId } from '../i18n/engine.ts'
+import { RsApiError } from '../i18n/errors.ts'
 import {
   MARGINNOTE_EXPORT_SCHEMA,
   type AnnotationStyle,
@@ -78,6 +74,7 @@ const HIGHLIGHTS_SUBDIR = `${STORAGE_DIR}/highlights`
 const METADATA_SUBDIR = `${STORAGE_DIR}/metadata`
 const MINDMAPS_SUBDIR = `${STORAGE_DIR}/mindmaps`
 const VISUAL_CHARTS_SUBDIR = `${STORAGE_DIR}/visual-charts`
+const ESSENCE_NOTES_SUBDIR = `${STORAGE_DIR}/essence-notes`
 const AUDIO_CACHE_SUBDIR = `${STORAGE_DIR}/audio-cache`
 const COVERS_SUBDIR = `${STORAGE_DIR}/covers`
 const WEREAD_ASSETS_SUBDIR = `${STORAGE_DIR}/weread-assets`
@@ -95,11 +92,13 @@ const NOTICE_RECEIPTS_REL = METADATA_SUBDIR + '/notice-receipts'
 const BACKUP_RESTORE_RESULT_REL = METADATA_SUBDIR + '/last-backup-restore.json'
 const visualChartWrites = new Map<string, Promise<unknown>>()
 const SYNAPSE_BUFFER_REL = `${STORAGE_DIR}/synapse-buffer.json`
+// i18n-ignore: canonical vault path
 const CHAT_PDF_DIR = 'Library/Books/对话导入'
 const MN_MANAGED_START = '<!-- reading-space-mn-export:start -->'
 const MN_MANAGED_END = '<!-- reading-space-mn-export:end -->'
 const WEREAD_MANAGED_START = '<!-- reading-space-weread-sync:start -->'
 const WEREAD_MANAGED_END = '<!-- reading-space-weread-sync:end -->'
+// i18n-ignore: canonical weread system tag
 const WEREAD_REMOTE_DELETED_TAG = '远端已删'
 
 function weReadDoodleDirectory(archiveId: string, bookId: string): string {
@@ -129,6 +128,7 @@ function mergeWeReadMarkdown(existing: string, title: string, managed: string, c
   const comparable = paragraphs.map((part, i) => i % 2 ? '' : part.replace(/\r\n/g, '\n').trimEnd())
   const headerIndex = comparable.findIndex((part) => legacyHeader.test(part))
   if (headerIndex !== -1) {
+    // i18n-ignore: legacy weread markdown parser
     const chapters = new Set(cards.map((card) => card.meta?.chapterTitle || '精选划线与想法'))
     for (const chapter of chapters) known.add(`## ${chapter}`)
     for (const card of cards) {
@@ -136,10 +136,13 @@ function mergeWeReadMarkdown(existing: string, title: string, managed: string, c
       for (const comment of card.comments ?? []) {
         if (!isWeReadComment(comment)) continue
         const original = comment.wereadOriginalContent ?? comment.content
+        // i18n-ignore: legacy weread markdown parser
         known.add(`**想法批注**：${original}`)
+        // i18n-ignore: legacy weread markdown parser
         known.add(`**想法批注** (${comment.timestamp.slice(0, 10)})：${original}`)
       }
     }
+    // i18n-ignore: legacy weread markdown parser
     known.add('本书尚无同步的划线或想法。')
   }
   const counts = new Map<string, number>()
@@ -161,32 +164,32 @@ function archiveIdForFile(relPath: string): string {
   return pdfHash ? `arc-pdf-${pdfHash}` : `arc-${hashFilePath(relPath)}`
 }
 
-const BUILTIN_LEXICON: Record<string, { phonetic?: string; defs: string[] }> = {
-  harness: {
-    phonetic: '/ˈhɑːrnɪs/',
-    defs: [
-      'n. 智能体运行基座 / 执行挂载架（在 AI 领域指统一编排模型、工具、会话日志与插件生命周期的宿主系统）',
-      'v. 驾驭，利用并整合（力量或资源）',
-    ],
-  },
-  cordis: {
-    phonetic: '/ˈkɔːrdɪs/',
-    defs: ['n. 基于可逆副作用（Effect）与依赖注入的时空可组合插件微内核框架'],
-  },
-  synapse: {
-    phonetic: '/ˈsɪnæps/',
-    defs: [
-      'n. 神经元突触；在 ReadingSpace 中指连接零散阅读摘录与深度思考提问的「速记板」',
-    ],
-  },
-  zettelkasten: {
-    phonetic: '/ˈtsɛtlˌkɑːstən/',
-    defs: ['n. 卢曼卡片盒笔记法：强调原子化卡片、用自己的话重述，以及卡片之间的网络化双向链接'],
-  },
-  idempotent: {
-    phonetic: '/ˌaɪdɛmˈpoʊtənt/',
-    defs: ['adj. 幂等的：同一操作执行一次与重复执行多次产生的系统状态结果完全一致'],
-  },
+function getBuiltinLexicon(locale: LocaleId = 'zh-CN'): Record<string, { phonetic?: string; defs: string[] }> {
+  return {
+    harness: {
+      phonetic: '/ˈhɑːrnɪs/',
+      defs: [
+        translate(locale, 'host.vault.lexicon.harnessDef1'),
+        translate(locale, 'host.vault.lexicon.harnessDef2'),
+      ],
+    },
+    cordis: {
+      phonetic: '/ˈkɔːrdɪs/',
+      defs: [translate(locale, 'host.vault.lexicon.cordisDef1')],
+    },
+    synapse: {
+      phonetic: '/ˈsɪnæps/',
+      defs: [translate(locale, 'host.vault.lexicon.synapseDef1')],
+    },
+    zettelkasten: {
+      phonetic: '/ˈtsɛtlˌkɑːstən/',
+      defs: [translate(locale, 'host.vault.lexicon.zettelkastenDef1')],
+    },
+    idempotent: {
+      phonetic: '/ˌaɪdɛmˈpoʊtənt/',
+      defs: [translate(locale, 'host.vault.lexicon.idempotentDef1')],
+    },
+  }
 }
 
 /**
@@ -235,9 +238,14 @@ export async function atomicWriteUtf8(absPath: string, content: string): Promise
   await rename(tmpPath, absPath)
 }
 
-function stripHtmlToReadableMarkdown(html: string): { title: string; author?: string; markdown: string } {
+function stripHtmlToReadableMarkdown(
+  html: string,
+  locale: LocaleId = 'zh-CN',
+): { title: string; author?: string; markdown: string } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  const rawTitle = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, ' ').trim()) : '网页精读文章'
+  const rawTitle = titleMatch
+    ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, ' ').trim())
+    : translate(locale, 'host.vault.webArticleDefaultTitle')
   const authorMatch = html.match(/<meta[^>]+name=["']author["'][^>]+content=["']([^"']+)["']/i)
   const author = authorMatch ? decodeHtmlEntities(authorMatch[1].trim()) : undefined
 
@@ -340,11 +348,13 @@ export function parseWeReadExportText(
   rawInput: string,
   overrideTitle?: string,
   overrideAuthor?: string,
+  locale: LocaleId = 'zh-CN',
 ): WeReadImportPreview {
+  const defaultTitle = translate(locale, 'host.vault.wereadNotesDefaultTitle')
   const raw = String(rawInput || '').replace(/\r\n/g, '\n').trim()
   if (!raw) {
     return {
-      bookTitle: overrideTitle?.trim() || '微信读书笔记',
+      bookTitle: overrideTitle?.trim() || defaultTitle,
       author: overrideAuthor?.trim() || undefined,
       chapterCount: 0,
       highlightCount: 0,
@@ -419,7 +429,7 @@ export function parseWeReadExportText(
           bookTitle:
             overrideTitle?.trim() ||
             jsonTitle.replace(/^[《「]|[》」]$/g, '').trim() ||
-            '微信读书笔记',
+            defaultTitle,
           author: overrideAuthor?.trim() || jsonAuthor || undefined,
           chapterCount: Math.max(1, chapters.size),
           highlightCount: entries.length,
@@ -487,6 +497,7 @@ export function parseWeReadExportText(
       if (thoughtHeaderMatch) {
         const ts = thoughtHeaderMatch[1] || undefined
         const restLines = [thoughtHeaderMatch[2], ...lines.slice(1)].map((l) => l.trim()).filter(Boolean)
+        // i18n-ignore: weread export format parser
         const origIdx = restLines.findIndex((l) => /^(?:原文|>\s*原文)[:：]?/.test(l) || l.startsWith('原文：') || l.startsWith('原文:'))
         if (origIdx >= 0) {
           const thought = restLines.slice(0, origIdx).join('\n').trim()
@@ -551,7 +562,7 @@ export function parseWeReadExportText(
 
     const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
     return {
-      bookTitle: overrideTitle?.trim() || rawBookTitle || '微信读书笔记',
+      bookTitle: overrideTitle?.trim() || rawBookTitle || defaultTitle,
       author: overrideAuthor?.trim() || rawAuthor || undefined,
       chapterCount: Math.max(entries.length > 0 ? 1 : 0, chapters.size),
       highlightCount: entries.length,
@@ -623,7 +634,7 @@ export function parseWeReadExportText(
 
   const chapters = new Set(entries.map((e) => e.chapter).filter(Boolean))
   return {
-    bookTitle: overrideTitle?.trim() || mdTitle || '微信读书笔记',
+    bookTitle: overrideTitle?.trim() || mdTitle || defaultTitle,
     author: overrideAuthor?.trim() || mdAuthor || undefined,
     chapterCount: Math.max(entries.length > 0 ? 1 : 0, chapters.size),
     highlightCount: entries.length,
@@ -731,16 +742,16 @@ export class ReadingSpaceVaultStore {
     this.requireExistingRoot = options?.requireExistingRoot === true
   }
 
-  getLibraryPath(): string {
+  getLibraryPath(locale: LocaleId = 'zh-CN'): string {
     if (this.requireExistingRoot && !existsSync(this.libraryRoot)) {
-      throw new Error('找不到独立空间目录，请在「设置 → 存储与备份」重新选择')
+      throw new RsApiError('library_unavailable', translate(locale, 'host.vault.standaloneDirMissing'))
     }
     return this.libraryRoot
   }
 
-  getLibraryName(): string {
+  getLibraryName(locale: LocaleId = 'zh-CN'): string {
     const base = basename(this.libraryRoot)
-    return base === 'readingspace-space' ? 'ReadingSpace 个人空间' : base || 'ReadingSpace'
+    return base === 'readingspace-space' ? translate(locale, 'host.vault.personalSpaceName') : base || 'ReadingSpace'
   }
 
   async claimNotice(key: string, onClaim?: () => Promise<void>): Promise<boolean> {
@@ -780,8 +791,8 @@ export class ReadingSpaceVaultStore {
     return target
   }
 
-  async initialize(): Promise<void> {
-    this.getLibraryPath()
+  async initialize(locale: LocaleId = 'zh-CN'): Promise<void> {
+    this.getLibraryPath(locale)
     const isBrandNew = !existsSync(join(this.libraryRoot, STORAGE_DIR))
     await mkdir(join(this.libraryRoot, HIGHLIGHTS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
@@ -793,9 +804,9 @@ export class ReadingSpaceVaultStore {
     }
 
     if (isBrandNew && this.allowStandaloneSeed && !existsSync(join(this.libraryRoot, '.obsidian'))) {
-      await this.seedStandaloneSpace()
+      await this.seedStandaloneSpace(locale)
     } else if (!existsSync(join(this.libraryRoot, '.obsidian'))) {
-      await this.repairLegacyWeReadBooksIfNeeded().catch(() => {})
+      await this.repairLegacyWeReadBooksIfNeeded(locale).catch(() => {})
     }
   }
 
@@ -806,7 +817,7 @@ export class ReadingSpaceVaultStore {
    * - Rebuilds the managed Markdown section (`<!-- reading-space-weread-sync:start/end -->` or legacy pure WeRead `.md`)
    *   in strict front-to-back chapter & passage order while preserving any handwritten text outside the managed block.
    */
-  private async repairLegacyWeReadBooksIfNeeded(): Promise<void> {
+  private async repairLegacyWeReadBooksIfNeeded(locale: LocaleId = 'zh-CN'): Promise<void> {
     const index = await this.readArchivesIndex()
     const legacyWeReadBooks = Object.values(index).filter(
       (arc) =>
@@ -817,7 +828,7 @@ export class ReadingSpaceVaultStore {
 
     let indexChanged = false
     for (const arc of legacyWeReadBooks) {
-      await this.repairSingleWeReadBookOrder(arc, index)
+      await this.repairSingleWeReadBookOrder(arc, index, locale)
       indexChanged = true
     }
     if (indexChanged) {
@@ -828,6 +839,7 @@ export class ReadingSpaceVaultStore {
   private async repairSingleWeReadBookOrder(
     arc: ArchiveItem,
     indexRef: Record<string, ArchiveItem>,
+    locale: LocaleId = 'zh-CN',
   ): Promise<void> {
     const mapping = await this.readFileMapping()
     const shardRel = mapping.get(arc.notePath)
@@ -871,7 +883,7 @@ export class ReadingSpaceVaultStore {
             await atomicWriteUtf8(absShard, JSON.stringify(shard, null, 2))
           }
           orderedCards = Object.values(shard.highlights ?? {})
-            .filter((h) => h && !h.deleted && !h.meta?.wereadRemoteDeletedAt && !(h.tags ?? []).includes('远端已删'))
+            .filter((h) => h && !h.deleted && !h.meta?.wereadRemoteDeletedAt && !(h.tags ?? []).includes(WEREAD_REMOTE_DELETED_TAG))
             .sort(compareHighlightBookOrder)
         } catch {
           return // Leave the migration pending so it can retry after the shard is repaired.
@@ -888,7 +900,7 @@ export class ReadingSpaceVaultStore {
           const noteDir = posix.dirname(normalizeRelPath(arc.notePath))
           const chapterGroups = new Map<string, OptimizedHighlight[]>()
           for (const h of orderedCards) {
-            const ch = h.meta?.chapterTitle || '精选划线与想法'
+            const ch = h.meta?.chapterTitle || translate(locale, 'host.vault.wereadDefaultChapter')
             const arr = chapterGroups.get(ch) ?? []
             arr.push(h)
             chapterGroups.set(ch, arr)
@@ -900,14 +912,15 @@ export class ReadingSpaceVaultStore {
             0,
           )
           const headerStats = [
-            `共 ${textCount} 条划线`,
-            ...(doodleCount > 0 ? [`${doodleCount} 幅涂鸦笔记`] : []),
-            ...(thoughtCount > 0 ? [`${thoughtCount} 条想法`] : []),
-          ].join('、')
+            translate(locale, 'host.vault.wereadStatHighlights', { count: textCount }),
+            ...(doodleCount > 0 ? [translate(locale, 'host.vault.wereadStatDoodles', { count: doodleCount })] : []),
+            ...(thoughtCount > 0 ? [translate(locale, 'host.vault.wereadStatThoughts', { count: thoughtCount })] : []),
+          ].join(translate(locale, 'host.vault.wereadStatJoiner'))
+          const authorPart = arc.author ? translate(locale, 'host.vault.wereadAuthorPart', { author: arc.author }) : ''
           const lines: string[] = [
             WEREAD_MANAGED_START,
             '',
-            `> 来源：微信读书在线同步${arc.author ? ` · 作者：${arc.author}` : ''} · ${headerStats}`,
+            translate(locale, 'host.vault.wereadSyncHeader', { authorPart, stats: headerStats }),
             '',
           ]
           for (const [chTitle, items] of chapterGroups.entries()) {
@@ -918,13 +931,16 @@ export class ReadingSpaceVaultStore {
                   noteDir && noteDir !== '.'
                     ? posix.relative(noteDir, item.meta.imageAssetPath)
                     : item.meta.imageAssetPath
-                lines.push(`![涂鸦笔记](${mdHref})`, '')
+                lines.push(`![${translate(locale, 'host.vault.wereadDoodleAlt')}](${mdHref})`, '')
               }
               lines.push(`> ${item.content.replace(/\n/g, '\n> ')}`, '')
               for (const cmt of item.comments ?? []) {
                 if (cmt.type === 'manual' && cmt.content.trim()) {
-                  const datePart = cmt.timestamp ? cmt.timestamp.slice(0, 10) : ''
-                  lines.push(`**想法批注**${datePart ? ` (${datePart})` : ''}：${cmt.content.trim()}`, '')
+                  const datePart = cmt.timestamp ? ` (${cmt.timestamp.slice(0, 10)})` : ''
+                  lines.push(
+                    translate(locale, 'host.vault.wereadThoughtLine', { datePart, content: cmt.content.trim() }),
+                    '',
+                  )
                 }
               }
             }
@@ -950,12 +966,13 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  private async seedStandaloneSpace(): Promise<void> {
+  private async seedStandaloneSpace(locale: LocaleId = 'zh-CN'): Promise<void> {
+    const seed = buildSeedLibrary(locale)
     const now = Date.now()
     const archivesIndex: Record<string, ArchiveItem> = {}
 
-    for (let i = 0; i < SEED_ARCHIVES.length; i++) {
-      const item = SEED_ARCHIVES[i]
+    for (let i = 0; i < seed.archives.length; i++) {
+      const item = seed.archives[i]
       await atomicWriteUtf8(this.resolveSafe(item.meta.notePath), item.markdownBody)
       archivesIndex[item.meta.id] = {
         ...item.meta,
@@ -966,7 +983,7 @@ export class ReadingSpaceVaultStore {
     }
     await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(archivesIndex, null, 2))
 
-    for (const hl of SEED_HIGHLIGHTS) {
+    for (const hl of seed.highlights) {
       await this.upsertHighlight({
         id: hl.id,
         archiveId: hl.archiveId,
@@ -993,13 +1010,13 @@ export class ReadingSpaceVaultStore {
       }, { recordActivity: false })
     }
 
-    await this.saveMindMap(SEED_MINDMAP)
+    await this.saveMindMap(seed.mindMap, locale)
 
-    for (const qn of SEED_QUICKNOTES) {
-      await this.upsertQuickNote(qn, { recordActivity: false })
+    for (const qn of seed.quickNotes) {
+      await this.upsertQuickNote(qn, { recordActivity: false, locale })
     }
 
-    const staging: SynapsePromptItem[] = SEED_SYNAPSE_STAGING.map((s, idx) => ({
+    const staging: SynapsePromptItem[] = seed.synapseStaging.map((s, idx) => ({
       ...s,
       createdAt: new Date(now - (idx + 1) * 600_000).toISOString(),
       updatedAt: new Date(now - idx * 300_000).toISOString(),
@@ -1115,9 +1132,50 @@ export class ReadingSpaceVaultStore {
     itemType?: ArchiveItemType | 'all'
     query?: string
   }): Promise<ArchiveItem[]> {
-    const index = await this.readArchivesIndex()
+    const [index, visualCharts] = await Promise.all([
+      this.readArchivesIndex(),
+      this.listVisualCharts().catch(() => [] as VisualChartDoc[]),
+    ])
+    const chartIdSet = new Set(visualCharts.map((c) => c.id))
+    const latestEssenceChartByArchive = new Map<string, string>()
+    for (const chart of visualCharts) {
+      if (chart.kind === 'essence' && chart.linkedArchiveId && !latestEssenceChartByArchive.has(chart.linkedArchiveId)) {
+        latestEssenceChartByArchive.set(chart.linkedArchiveId, chart.id)
+      }
+    }
     const q = filter?.query?.trim().toLowerCase() ?? ''
     return Object.values(index)
+      .map((item) => {
+        const expectedEssenceRel = this.getEssenceNoteRelPathSafe(item.id)
+        let essenceDocPath = item.essenceDocPath
+        if (essenceDocPath) {
+          try {
+            if (!existsSync(this.resolveSafe(essenceDocPath))) essenceDocPath = undefined
+          } catch {
+            essenceDocPath = undefined
+          }
+        }
+        if (!essenceDocPath && expectedEssenceRel) {
+          try {
+            if (existsSync(this.resolveSafe(expectedEssenceRel))) essenceDocPath = expectedEssenceRel
+          } catch {
+            /* ignore */
+          }
+        }
+        const rawChartId = item.essenceVisualChartId
+        const essenceVisualChartId =
+          rawChartId && chartIdSet.has(rawChartId)
+            ? rawChartId
+            : latestEssenceChartByArchive.get(item.id)
+        if (essenceDocPath === item.essenceDocPath && essenceVisualChartId === item.essenceVisualChartId) {
+          return item
+        }
+        return {
+          ...item,
+          ...(essenceDocPath ? { essenceDocPath } : { essenceDocPath: undefined }),
+          ...(essenceVisualChartId ? { essenceVisualChartId } : { essenceVisualChartId: undefined }),
+        }
+      })
       .filter((item) => {
         if (filter?.status && filter.status !== 'all' && item.readingStatus !== filter.status) return false
         if (filter?.itemType && filter.itemType !== 'all' && item.itemType !== filter.itemType) return false
@@ -1174,12 +1232,16 @@ export class ReadingSpaceVaultStore {
       coverChecked: existing?.coverChecked,
       ...(localStatusOverride ? { localStatusOverride: true } : {}),
       wereadMeta: input.wereadMeta ?? existing?.wereadMeta,
+      ...(existing?.essenceDocPath ? { essenceDocPath: existing.essenceDocPath } : {}),
+      ...(existing?.essenceUpdatedAt ? { essenceUpdatedAt: existing.essenceUpdatedAt } : {}),
+      ...(existing?.essenceVisualChartId ? { essenceVisualChartId: existing.essenceVisualChartId } : {}),
       notePath,
       sourceUrl: input.sourceUrl ?? existing?.sourceUrl,
       coverColor: existing?.coverColor ?? COVER_PALETTE[Object.keys(index).length % COVER_PALETTE.length],
       summary: input.summary ?? existing?.summary ?? input.content?.replace(/[#>*`-]/g, '').trim().slice(0, 110),
       tags: normalizeArchiveTags([
         ...(input.tags ?? existing?.tags ?? []),
+        // i18n-ignore: canonical dsh session tag
         ...(input.sourceUrl?.startsWith('dsh://session/') ? ['DSH对话'] : []),
       ]),
       createdAt: existing?.createdAt ?? now,
@@ -1195,15 +1257,23 @@ export class ReadingSpaceVaultStore {
    * Multi-Platform Web Reader importer: supports WeChat Official Accounts (`mp.weixin.qq.com`),
    * Xiaohongshu (`xiaohongshu.com` / `xhslink.com` share texts), and general articles!
    */
-  async importUrlToArchive(rawUrlOrShareText: string, customTitle?: string, tags?: string[]): Promise<ArchiveItem> {
-    const extracted = await fetchAndExtractWebArticle(rawUrlOrShareText, customTitle)
-    const finalTitle = customTitle?.trim() || extracted.title || '网页精读文章'
+  async importUrlToArchive(
+    rawUrlOrShareText: string,
+    customTitle?: string,
+    tags?: string[],
+    locale: LocaleId = 'zh-CN',
+  ): Promise<ArchiveItem> {
+    const extracted = await fetchAndExtractWebArticle(rawUrlOrShareText, customTitle, locale)
+    const finalTitle = customTitle?.trim() || extracted.title || translate(locale, 'host.vault.webArticleDefaultTitle')
+    const authorPart = extracted.author
+      ? translate(locale, 'host.vault.webSourceAuthorPart', { author: extracted.author })
+      : ''
     const mdContent = [
       `# ${finalTitle}`,
       '',
-      `> 原文链接：${extracted.finalUrl}${extracted.author ? ` · 来源/作者：${extracted.author}` : ''}`,
+      translate(locale, 'host.vault.webSourceLinkLine', { url: extracted.finalUrl, authorPart }),
       '',
-      extracted.markdown || '（未能提取到正文段落，你可在浏览器复制全文后通过新建书稿粘贴导入）',
+      extracted.markdown || translate(locale, 'host.vault.webExtractEmptyFallback'),
       '',
     ].join('\n')
 
@@ -1264,14 +1334,15 @@ export class ReadingSpaceVaultStore {
     author?: string
     tags?: string[]
   } & ({ base64Data: string; bytes?: never } | { bytes: Buffer; base64Data?: never }),
-  options?: { preserveExistingPdf?: boolean }): Promise<ArchiveItem> {
+  options?: { preserveExistingPdf?: boolean; locale?: LocaleId }): Promise<ArchiveItem> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前处于外部 Obsidian 挂载只读保护模式，请在原库目录放入文件或切回 DSH 独立空间导入')
+      throw new RsApiError('import_failed', translate(locale, 'host.vault.obsidianImportBinaryForbidden'))
     }
-    await this.initialize()
+    await this.initialize(locale)
     const ext = extname(input.fileName).toLowerCase()
     if (ext !== '.pdf' && ext !== '.epub') {
-      throw new Error('二进制藏书导入仅支持 .pdf 或 .epub 格式')
+      throw new RsApiError('import_failed', translate(locale, 'host.vault.binaryOnlyPdfEpub'))
     }
     const itemType: ArchiveItemType = ext === '.pdf' ? 'pdf' : 'epub'
     const rawBaseName = basename(input.fileName).slice(0, -ext.length)
@@ -1294,14 +1365,20 @@ export class ReadingSpaceVaultStore {
 
     let resolvedTitle = input.title?.trim() || safeName
     let resolvedAuthor = input.author?.trim() || undefined
-    let resolvedSummary = itemType === 'pdf' ? `PDF 文献（${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB）` : 'EPUB 电子书'
+    let resolvedSummary =
+      itemType === 'pdf'
+        ? translate(locale, 'host.vault.pdfSummary', { sizeMb: (bytes.byteLength / (1024 * 1024)).toFixed(2) })
+        : translate(locale, 'host.vault.epubSummaryFallback')
 
     if (itemType === 'epub') {
       try {
-        const summary = await inspectEpubBook('preview', absTarget)
+        const summary = await inspectEpubBook('preview', absTarget, locale)
         if (!input.title?.trim() && summary.title) resolvedTitle = summary.title
         if (!resolvedAuthor && summary.creator) resolvedAuthor = summary.creator
-        resolvedSummary = `EPUB 电子书 · 共 ${summary.chapterCount} 章${summary.publisher ? ` · ${summary.publisher}` : ''}`
+        resolvedSummary = translate(locale, 'host.vault.epubSummaryChapters', {
+          count: summary.chapterCount,
+          publisherPart: summary.publisher ? ` · ${summary.publisher}` : '',
+        })
       } catch {
         // Fallback to filename metadata
       }
@@ -1450,12 +1527,13 @@ export class ReadingSpaceVaultStore {
 
   async deleteArchive(
     archiveId: string,
-    options?: { forbidExternalObsidianVault?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; locale?: LocaleId },
   ): Promise<{ deleted: boolean; removedId: string }> {
+    const locale = options?.locale ?? 'zh-CN'
     const cleanId = archiveId.trim()
     if (!cleanId) return { deleted: false, removedId: cleanId }
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此删除原库文献')
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteArchiveForbidden'))
     }
     const index = await this.readArchivesIndex()
     const item = index[cleanId]
@@ -1478,6 +1556,15 @@ export class ReadingSpaceVaultStore {
         /* ignore */
       }
     }
+    const essenceRel = item.essenceDocPath || this.getEssenceNoteRelPathSafe(item.id)
+    if (essenceRel && !existsSync(join(this.libraryRoot, '.obsidian'))) {
+      try {
+        const absEssence = this.resolveSafe(essenceRel)
+        if (existsSync(absEssence)) await rm(absEssence, { force: true })
+      } catch {
+        /* ignore */
+      }
+    }
     if (item.wereadMeta?.bookId && !existsSync(join(this.libraryRoot, '.obsidian'))) {
       try {
         const safeBookDir = weReadDoodleDirectory(item.id, item.wereadMeta.bookId)
@@ -1494,10 +1581,11 @@ export class ReadingSpaceVaultStore {
 
   async batchDeleteArchives(
     archiveIds: string[],
-    options?: { forbidExternalObsidianVault?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; locale?: LocaleId },
   ): Promise<{ removedCount: number; removedIds: string[] }> {
+    const locale = options?.locale ?? 'zh-CN'
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此批量删除原库文献')
+      throw new Error(translate(locale, 'host.vault.obsidianBatchDeleteArchiveForbidden'))
     }
     const removedIds: string[] = []
     for (const rawId of archiveIds) {
@@ -1510,9 +1598,10 @@ export class ReadingSpaceVaultStore {
   async batchUpdateArchivesStatus(
     archiveIds: string[],
     readingStatus: ReadingStatus,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ updatedCount: number }> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此批量修改原库文献状态')
+      throw new Error(translate(locale, 'host.vault.obsidianBatchUpdateStatusForbidden'))
     }
     const targetIds = new Set(archiveIds.map((x) => x.trim()).filter(Boolean))
     if (targetIds.size === 0) return { updatedCount: 0 }
@@ -1540,9 +1629,13 @@ export class ReadingSpaceVaultStore {
     return { updatedCount }
   }
 
-  async updateArchiveTags(ids: string[], patch: { add?: string[]; remove?: string[] }): Promise<number> {
+  async updateArchiveTags(
+    ids: string[],
+    patch: { add?: string[]; remove?: string[] },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<number> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，无法修改原库文献标签')
+      throw new Error(translate(locale, 'host.vault.obsidianUpdateTagsForbidden'))
     }
     const index = await this.readArchivesIndex()
     const remove = new Set(normalizeArchiveTags(patch.remove))
@@ -1640,8 +1733,9 @@ export class ReadingSpaceVaultStore {
 
   private async extractNodePdfPlainText(
     absPdfPath: string,
-    opts?: { pageStart?: number; pageEnd?: number; maxChars?: number },
+    opts?: { pageStart?: number; pageEnd?: number; maxChars?: number; locale?: LocaleId },
   ): Promise<{ text: string; numPages: number; pageStart: number; pageEnd: number }> {
+    const locale = opts?.locale ?? 'zh-CN'
     const { fileURLToPath, pathToFileURL } = await import('node:url')
     const thisDir = dirname(fileURLToPath(import.meta.url))
     const candidates = [
@@ -1703,7 +1797,7 @@ export class ReadingSpaceVaultStore {
           .replace(/[ \t]{2,}/g, ' ')
           .trim()
         if (pageStr) {
-          const block = `### 第 ${p} 页\n${pageStr}`
+          const block = translate(locale, 'host.vault.pdfPageHeading', { page: p, text: pageStr })
           pageBlocks.push(block)
           totalLen += block.length
           if (totalLen >= maxChars) break
@@ -1721,9 +1815,96 @@ export class ReadingSpaceVaultStore {
     }
   }
 
+  private getEssenceNoteRelPathSafe(archiveId: string): string | null {
+    const clean = String(archiveId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '')
+    if (!clean) return null
+    return `${ESSENCE_NOTES_SUBDIR}/${clean}.md`
+  }
+
+  async saveArchiveEssenceNote(
+    archiveId: string,
+    markdown: string,
+    options?: { visualChartId?: string; locale?: LocaleId },
+  ): Promise<{ archive: ArchiveItem; essenceDocPath: string; updatedAt: number }> {
+    const locale = options?.locale ?? 'zh-CN'
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.vault.obsidianEssenceWriteForbidden'))
+    }
+    const cleanId = archiveId.trim()
+    const relPath = this.getEssenceNoteRelPathSafe(cleanId)
+    if (!relPath) throw new Error(translate(locale, 'host.vault.invalidArchiveIdForEssence'))
+    const index = await this.readArchivesIndex()
+    const item = index[cleanId]
+    if (!item) throw new Error(translate(locale, 'host.vault.archiveNotFound', { id: cleanId }))
+    const body = String(markdown || '').trim()
+    if (!body) throw new Error(translate(locale, 'host.vault.essenceBodyRequired'))
+    const absPath = this.resolveSafe(relPath)
+    await mkdir(dirname(absPath), { recursive: true })
+    await atomicWriteUtf8(absPath, `${body}\n`)
+    const now = Date.now()
+    const updated: ArchiveItem = {
+      ...item,
+      essenceDocPath: relPath,
+      essenceUpdatedAt: now,
+      ...(options?.visualChartId ? { essenceVisualChartId: options.visualChartId } : {}),
+      updatedAt: now,
+    }
+    index[cleanId] = updated
+    await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    return { archive: updated, essenceDocPath: relPath, updatedAt: now }
+  }
+
+  async linkArchiveEssenceVisualChart(archiveId: string, visualChartId: string | null): Promise<ArchiveItem | null> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) return null
+    const cleanId = archiveId.trim()
+    if (!cleanId) return null
+    const index = await this.readArchivesIndex()
+    const item = index[cleanId]
+    if (!item) return null
+    const updated: ArchiveItem = {
+      ...item,
+      ...(visualChartId ? { essenceVisualChartId: visualChartId } : { essenceVisualChartId: undefined }),
+      updatedAt: Date.now(),
+    }
+    if (!visualChartId) delete updated.essenceVisualChartId
+    index[cleanId] = updated
+    await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    return updated
+  }
+
+  async deleteArchiveEssenceNote(archiveId: string, locale: LocaleId = 'zh-CN'): Promise<boolean> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.vault.obsidianEssenceDeleteForbidden'))
+    }
+    const cleanId = archiveId.trim()
+    const index = await this.readArchivesIndex()
+    const item = index[cleanId]
+    const relPath = item?.essenceDocPath || this.getEssenceNoteRelPathSafe(cleanId)
+    let removed = false
+    if (relPath) {
+      try {
+        const abs = this.resolveSafe(relPath)
+        if (existsSync(abs)) {
+          await rm(abs, { force: true })
+          removed = true
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (item && (item.essenceDocPath || item.essenceUpdatedAt)) {
+      const next: ArchiveItem = { ...item, updatedAt: Date.now() }
+      delete next.essenceDocPath
+      delete next.essenceUpdatedAt
+      index[cleanId] = next
+      await atomicWriteUtf8(join(this.libraryRoot, ARCHIVES_INDEX_REL), JSON.stringify(index, null, 2))
+    }
+    return removed
+  }
+
   async readDocument(
     archiveIdOrPath: string,
-    options?: { chapterIndex?: number; pageStart?: number; pageEnd?: number; includeBinaryText?: boolean },
+    options?: { chapterIndex?: number; pageStart?: number; pageEnd?: number; includeBinaryText?: boolean; locale?: LocaleId },
   ): Promise<{
     archive?: ArchiveItem
     notePath: string
@@ -1736,13 +1917,63 @@ export class ReadingSpaceVaultStore {
     updatedAt: number
     highlights: OptimizedHighlight[]
     lookupMarks: LookupMarkRecord[]
+    isEssenceDoc?: boolean
+    sourceArchiveId?: string
+    sourceArchiveTitle?: string
+    sourceEssenceVisualChartId?: string
   }> {
+    const locale = options?.locale ?? 'zh-CN'
+    if (archiveIdOrPath.startsWith('essence:') || normalizeRelPath(archiveIdOrPath).startsWith(`${ESSENCE_NOTES_SUBDIR}/`)) {
+      const rawTarget = archiveIdOrPath.startsWith('essence:')
+        ? archiveIdOrPath.slice('essence:'.length).trim()
+        : basename(normalizeRelPath(archiveIdOrPath), '.md')
+      const relPath = archiveIdOrPath.startsWith('essence:')
+        ? this.getEssenceNoteRelPathSafe(rawTarget)
+        : normalizeRelPath(archiveIdOrPath)
+      if (!relPath) throw new Error(translate(locale, 'host.vault.invalidEssencePath'))
+      const absPath = this.resolveSafe(relPath)
+      const [info, content, index, visualCharts, highlights, lookupMarks] = await Promise.all([
+        stat(absPath),
+        readFile(absPath, 'utf8'),
+        this.readArchivesIndex(),
+        this.listVisualCharts().catch(() => [] as VisualChartDoc[]),
+        this.getAllHighlights({ filePath: relPath }),
+        this.listLookupMarks(relPath),
+      ])
+      const sourceArchive =
+        index[rawTarget] ??
+        Object.values(index).find((a) => a.essenceDocPath && normalizeRelPath(a.essenceDocPath) === relPath)
+      const linkedVisualId =
+        sourceArchive?.essenceVisualChartId && visualCharts.some((c) => c.id === sourceArchive.essenceVisualChartId)
+          ? sourceArchive.essenceVisualChartId
+          : sourceArchive
+            ? visualCharts.find((c) => c.kind === 'essence' && c.linkedArchiveId === sourceArchive.id)?.id
+            : undefined
+      return {
+        archive: sourceArchive,
+        notePath: relPath,
+        title: sourceArchive
+          ? translate(locale, 'host.vault.essenceTitleWithBook', { title: sourceArchive.title })
+          : translate(locale, 'host.vault.essenceTitleFallback', { target: rawTarget }),
+        itemType: 'markdown',
+        content,
+        fileSize: info.size,
+        updatedAt: info.mtimeMs,
+        highlights,
+        lookupMarks,
+        isEssenceDoc: true,
+        sourceArchiveId: sourceArchive?.id ?? rawTarget,
+        sourceArchiveTitle: sourceArchive?.title,
+        ...(linkedVisualId ? { sourceEssenceVisualChartId: linkedVisualId } : {}),
+      }
+    }
+
     if (archiveIdOrPath.startsWith('dsh-session://')) {
       const highlights = await this.getAllHighlights({ filePath: archiveIdOrPath })
       const lookupMarks = await this.listLookupMarks(archiveIdOrPath)
       return {
         notePath: archiveIdOrPath,
-        title: highlights[0]?.sourceTitle || 'DSH 对话记录',
+        title: highlights[0]?.sourceTitle || translate(locale, 'host.vault.dshSessionDefaultTitle'),
         itemType: 'article',
         content: highlights.map((h) => `> ${h.content}`).join('\n\n'),
         fileSize: 0,
@@ -1760,10 +1991,10 @@ export class ReadingSpaceVaultStore {
     ])
 
     if (itemType === 'epub' || relPath.toLowerCase().endsWith('.epub')) {
-      const epubSummary = await inspectEpubBook(archive?.id || relPath, absPath)
+      const epubSummary = await inspectEpubBook(archive?.id || relPath, absPath, locale)
       let content = ''
       if (options?.includeBinaryText || typeof options?.chapterIndex === 'number') {
-        const extracted = await extractEpubPlainText(absPath, options?.chapterIndex, 90_000)
+        const extracted = await extractEpubPlainText(absPath, options?.chapterIndex, 90_000, locale)
         content = extracted.text
       }
       return {
@@ -1793,6 +2024,7 @@ export class ReadingSpaceVaultStore {
             pageStart: options?.pageStart,
             pageEnd: options?.pageEnd,
             maxChars: 75_000,
+            locale,
           })
           content = extracted.text
           pdfSummary = {
@@ -2183,12 +2415,13 @@ export class ReadingSpaceVaultStore {
    */
   async deleteHighlight(
     highlightId: string,
-    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean; locale?: LocaleId },
   ): Promise<{ deleted: boolean; removedId: string }> {
+    const locale = options?.locale ?? 'zh-CN'
     const cleanId = highlightId.trim()
     if (!cleanId) return { deleted: false, removedId: cleanId }
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为原 Obsidian 知识库，为保护原 Obsidian ReadingSpace 数据，禁止在此删除原库卡片')
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteHighlightForbidden'))
     }
 
     const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
@@ -2299,9 +2532,10 @@ export class ReadingSpaceVaultStore {
       removeTags?: string[]
       replaceTags?: string[]
     },
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ updatedCount: number }> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间进行批量修改')
+      throw new Error(translate(locale, 'host.vault.obsidianBatchUpdateHighlightForbidden'))
     }
     const targetIds = new Set(ids.map((x) => x.trim()).filter(Boolean))
     if (targetIds.size === 0) return { updatedCount: 0 }
@@ -2376,10 +2610,11 @@ export class ReadingSpaceVaultStore {
    */
   async batchDeleteHighlights(
     ids: string[],
-    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; recordWeReadTombstone?: boolean; locale?: LocaleId },
   ): Promise<{ removedCount: number }> {
+    const locale = options?.locale ?? 'zh-CN'
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为原 Obsidian 知识库，禁止在此批量删除原库卡片')
+      throw new Error(translate(locale, 'host.vault.obsidianBatchDeleteHighlightForbidden'))
     }
     let removedCount = 0
     for (const rawId of ids) {
@@ -2402,9 +2637,11 @@ export class ReadingSpaceVaultStore {
    * Purge ONLY copies imported from Obsidian (`sourceKind === 'obsidian'`) inside DSH standalone library.
    * Strictly refuses to run if `libraryRoot` contains `.obsidian`, ensuring 0 risk to the user's real Obsidian Vault.
    */
-  async purgeImportedObsidianContent(): Promise<{ removedHighlights: number; removedShards: number }> {
+  async purgeImportedObsidianContent(
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{ removedHighlights: number; removedShards: number }> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('安全保护拦截：检测到 .obsidian 目录，绝不在原 Obsidian 知识库内执行导入清理')
+      throw new Error(translate(locale, 'host.vault.obsidianPurgeGuard'))
     }
 
     const dir = join(this.libraryRoot, HIGHLIGHTS_SUBDIR)
@@ -2471,13 +2708,14 @@ export class ReadingSpaceVaultStore {
   async saveMediaAsset(
     dataUrlOrBase64: string,
     mimeHint?: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ assetPath: string; mimeType: string; byteLength: number }> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库只读保护：禁止直接向原库写入媒体文件，请使用 DSH 独立空间')
+      throw new Error(translate(locale, 'host.vault.obsidianMediaWriteForbidden'))
     }
-    await this.initialize()
+    await this.initialize(locale)
     const trimmed = String(dataUrlOrBase64 ?? '').trim()
-    if (!trimmed) throw new Error('图片数据不能为空')
+    if (!trimmed) throw new Error(translate(locale, 'host.vault.imageEmpty'))
 
     let mimeType = (mimeHint || 'image/png').toLowerCase()
     let rawPayload = trimmed
@@ -2497,9 +2735,9 @@ export class ReadingSpaceVaultStore {
       ? Buffer.from(decodeURIComponent(rawPayload), 'utf8')
       : Buffer.from(rawPayload.replace(/\s+/g, ''), 'base64')
 
-    if (bytes.byteLength === 0) throw new Error('图片解码后内容为空')
+    if (bytes.byteLength === 0) throw new Error(translate(locale, 'host.vault.imageDecodedEmpty'))
     if (bytes.byteLength > 12 * 1024 * 1024) {
-      throw new Error('单张图片不能超过 12 MB')
+      throw new Error(translate(locale, 'host.vault.imageTooLarge'))
     }
 
     const ext = mimeType.includes('svg')
@@ -2529,6 +2767,7 @@ export class ReadingSpaceVaultStore {
     commentText: string,
     commentType: 'ai' | 'manual' | 'fusion' = 'manual',
     images?: string[],
+    _locale: LocaleId = 'zh-CN',
   ): Promise<OptimizedHighlight | null> {
     const cleanImages = Array.isArray(images) ? images.map((x) => String(x).trim()).filter(Boolean) : []
     if (!commentText.trim() && cleanImages.length === 0) return null
@@ -2557,9 +2796,10 @@ export class ReadingSpaceVaultStore {
     commentId: string,
     nextContent: string,
     nextImages?: string[],
+    locale: LocaleId = 'zh-CN',
   ): Promise<OptimizedHighlight | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+      throw new Error(translate(locale, 'host.vault.obsidianEditCommentForbidden'))
     }
     const trimmed = nextContent.trim()
     const all = await this.getAllHighlights({ id: highlightId })
@@ -2571,7 +2811,7 @@ export class ReadingSpaceVaultStore {
         ? nextImages.map((x) => String(x).trim()).filter(Boolean)
         : existingCmt?.images ?? []
     if (!trimmed && resolvedImages.length === 0) {
-      return this.deleteHighlightComment(highlightId, commentId)
+      return this.deleteHighlightComment(highlightId, commentId, locale)
     }
     const now = Date.now()
     const nextComments = (target.comments ?? []).map((c) => {
@@ -2603,9 +2843,13 @@ export class ReadingSpaceVaultStore {
     })
   }
 
-  async updateHighlightImages(highlightId: string, images: string[]): Promise<OptimizedHighlight | null> {
+  async updateHighlightImages(
+    highlightId: string,
+    images: string[],
+    locale: LocaleId = 'zh-CN',
+  ): Promise<OptimizedHighlight | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库卡片附图')
+      throw new Error(translate(locale, 'host.vault.obsidianEditCardImagesForbidden'))
     }
     const all = await this.getAllHighlights({ id: highlightId })
     const target = all[0]
@@ -2621,9 +2865,10 @@ export class ReadingSpaceVaultStore {
   async restoreOriginalWeReadComment(
     highlightId: string,
     commentId: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<OptimizedHighlight | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：禁止直接修改原库批注')
+      throw new Error(translate(locale, 'host.vault.obsidianEditCommentForbidden'))
     }
     const all = await this.getAllHighlights()
     const target = all.find((h) => h.id === highlightId)
@@ -2651,9 +2896,10 @@ export class ReadingSpaceVaultStore {
   async deleteHighlightComment(
     highlightId: string,
     commentId: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<OptimizedHighlight | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：禁止在 DSH 内删除原库批注')
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteCommentForbidden'))
     }
     const all = await this.getAllHighlights()
     const target = all.find((h) => h.id === highlightId)
@@ -2693,7 +2939,7 @@ export class ReadingSpaceVaultStore {
 
   async upsertQuickNote(
     payload: QuickNotePayload,
-    options?: { recordActivity?: boolean },
+    options?: { recordActivity?: boolean; locale?: LocaleId },
   ): Promise<{
     clientNoteId: string
     notePath: string
@@ -2702,18 +2948,21 @@ export class ReadingSpaceVaultStore {
     syncedAt: string
     vaultName: string
   }> {
-    await this.initialize()
+    await this.initialize(options?.locale)
     const pending = this.quickNoteWrite.then(() => this.writeQuickNote(payload, options))
     this.quickNoteWrite = pending.then(() => undefined, () => undefined)
     return pending
   }
 
-  private async writeQuickNote(payload: QuickNotePayload, options?: { recordActivity?: boolean }) {
+  private async writeQuickNote(payload: QuickNotePayload, options?: { recordActivity?: boolean; locale?: LocaleId }) {
+    const locale = options?.locale ?? 'zh-CN'
     const index = await this.readQuickNoteIndex()
     const clientNoteId = payload.clientNoteId?.trim() || `qn-${randomUUID().slice(0, 8)}`
     const existing = index[clientNoteId]
     const folder = normalizeRelPath(payload.targetFolder || 'Library/Inbox') || 'Library/Inbox'
-    const safeTitle = sanitizeFileName(payload.title || payload.content.slice(0, 28) || '闪念速记')
+    const safeTitle = sanitizeFileName(
+      payload.title || payload.content.slice(0, 28) || translate(locale, 'host.vault.quickNoteDefaultTitle'),
+    )
     let notePath = existing?.notePath || normalizeRelPath(payload.notePath || `${folder}/${safeTitle}.md`)
     const pathsInUse = new Set(Object.values(index).filter((item) => item.clientNoteId !== clientNoteId).map((item) => item.notePath))
     if (pathsInUse.has(notePath) || (!existing && !payload.notePath && existsSync(this.resolveSafe(notePath)))) {
@@ -2766,7 +3015,9 @@ export class ReadingSpaceVaultStore {
       `# ${kind === 'todo' ? (completed ? '[x] ' : '[ ] ') : ''}${payload.title || safeTitle}`,
       '',
       payload.content.trim(),
-      ...(images && images.length > 0 ? ['', ...images.map((img, idx) => `![附图 ${idx + 1}](${img})`)] : []),
+      ...(images && images.length > 0
+        ? ['', ...images.map((img, idx) => `![${translate(locale, 'host.vault.imageAltN', { n: idx + 1 })}](${img})`)]
+        : []),
       '',
     ].join('\n')
 
@@ -2807,7 +3058,7 @@ export class ReadingSpaceVaultStore {
       contentHash,
       created: !existing,
       syncedAt: nowIso,
-      vaultName: this.getLibraryName(),
+      vaultName: this.getLibraryName(locale),
     }
   }
 
@@ -2837,9 +3088,9 @@ export class ReadingSpaceVaultStore {
     return (await this.readQuickNoteIndex())[clientNoteId] ?? null
   }
 
-  async deleteQuickNote(clientNoteId: string): Promise<boolean> {
+  async deleteQuickNote(clientNoteId: string, locale: LocaleId = 'zh-CN'): Promise<boolean> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内删除原库笔记')
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteQuickNoteForbidden'))
     }
     const index = await this.readQuickNoteIndex()
     const item = index[clientNoteId]
@@ -2880,8 +3131,9 @@ export class ReadingSpaceVaultStore {
 
   async upsertSynapsePrompt(
     item: Partial<SynapsePromptItem> & { content: string; pinned?: boolean; completed?: boolean },
+    locale: LocaleId = 'zh-CN',
   ): Promise<SynapsePromptItem> {
-    await this.initialize()
+    await this.initialize(locale)
     const list = await this.listSynapsePrompts()
     const nowIso = new Date().toISOString()
     const nowMs = Date.now()
@@ -2918,7 +3170,11 @@ export class ReadingSpaceVaultStore {
 
     const next: SynapsePromptItem = {
       id,
-      title: cleanedExplicitTitle || cleanedPrevTitle || cleanedFallbackTitle || '速记片段',
+      title:
+        cleanedExplicitTitle ||
+        cleanedPrevTitle ||
+        cleanedFallbackTitle ||
+        translate(locale, 'host.vault.synapseSnippetDefault'),
       content: item.content.trim(),
       tags: item.tags ?? prev?.tags ?? [],
       ...(resolvedImages && resolvedImages.length > 0 ? { images: resolvedImages } : {}),
@@ -2996,7 +3252,10 @@ export class ReadingSpaceVaultStore {
     return sorted
   }
 
-  async mergeSynapsePrompts(ids: string[]): Promise<{ merged: SynapsePromptItem | null; synapsePrompts: SynapsePromptItem[] }> {
+  async mergeSynapsePrompts(
+    ids: string[],
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{ merged: SynapsePromptItem | null; synapsePrompts: SynapsePromptItem[] }> {
     const list = await this.listSynapsePrompts()
     const idSet = new Set(ids)
     const chosen = list.filter((x) => idSet.has(x.id))
@@ -3007,7 +3266,10 @@ export class ReadingSpaceVaultStore {
     const mergedImages = Array.from(new Set(chosen.flatMap((c) => c.images ?? [])))
     const mergedItem: SynapsePromptItem = {
       id: `syn-${randomUUID().slice(0, 8)}`,
-      title: `合并片段 (${chosen.length}) · ${chosen[0].title.slice(0, 18)}`,
+      title: translate(locale, 'host.vault.synapseMergedTitle', {
+        count: chosen.length,
+        preview: chosen[0].title.slice(0, 18),
+      }),
       content: chosen.map((c) => c.content).join('\n\n'),
       tags: Array.from(new Set(chosen.flatMap((c) => c.tags))),
       ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
@@ -3050,6 +3312,7 @@ export class ReadingSpaceVaultStore {
     ids: string[],
     kind: 'note' | 'todo',
     removeSource: boolean,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ createdNotes: QuickNoteRecord[]; synapsePrompts: SynapsePromptItem[] }> {
     const idSet = new Set(ids.map((x) => x.trim()).filter(Boolean))
     const list = await this.listSynapsePrompts()
@@ -3057,25 +3320,34 @@ export class ReadingSpaceVaultStore {
     const createdNotes: QuickNoteRecord[] = []
 
     for (const item of targets) {
-      const upserted = await this.upsertQuickNote({
-        clientNoteId: `qn-from-syn-${randomUUID().slice(0, 8)}`,
-        kind,
-        completed: false,
-        title: item.title || item.content.slice(0, 28) || (kind === 'todo' ? '阅读待办' : '灵感闪念'),
-        content: item.sourceTitle
-          ? `${item.content}\n\n> 来源：《${item.sourceTitle}》`
-          : item.content,
-        tags: item.tags,
-        ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
-        ...(item.sourceUrl || item.sourceTitle
-          ? {
-              sourceContext: {
-                title: item.sourceTitle || item.title || '速记板转存',
-                url: item.sourceUrl || '',
-              },
-            }
-          : {}),
-      })
+      const upserted = await this.upsertQuickNote(
+        {
+          clientNoteId: `qn-from-syn-${randomUUID().slice(0, 8)}`,
+          kind,
+          completed: false,
+          title:
+            item.title ||
+            item.content.slice(0, 28) ||
+            translate(locale, kind === 'todo' ? 'host.vault.todoDefaultTitle' : 'host.vault.ideaDefaultTitle'),
+          content: item.sourceTitle
+            ? translate(locale, 'host.vault.synapseConvertSourceQuote', {
+                content: item.content,
+                sourceTitle: item.sourceTitle,
+              })
+            : item.content,
+          tags: item.tags,
+          ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
+          ...(item.sourceUrl || item.sourceTitle
+            ? {
+                sourceContext: {
+                  title: item.sourceTitle || item.title || translate(locale, 'host.vault.synapseConvertDefaultSource'),
+                  url: item.sourceUrl || '',
+                },
+              }
+            : {}),
+        },
+        { locale },
+      )
       const saved = await this.readQuickNote(upserted.clientNoteId)
       if (saved) createdNotes.push(saved)
     }
@@ -3093,22 +3365,28 @@ export class ReadingSpaceVaultStore {
   async sendQuickNoteToSynapse(
     clientNoteId: string,
     removeQuickNote = false,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ item: SynapsePromptItem; synapsePrompts: SynapsePromptItem[]; quickNotes: QuickNoteRecord[] }> {
     const qn = await this.readQuickNote(clientNoteId)
     if (!qn) {
-      throw new Error('未找到该闪念或待办条目')
+      throw new Error(translate(locale, 'host.vault.quickNoteNotFound'))
     }
-    const item = await this.upsertSynapsePrompt({
-      title: qn.title,
-      content: qn.content,
-      tags: qn.tags,
-      ...(qn.images && qn.images.length > 0 ? { images: qn.images } : {}),
-      sourceTitle: qn.sourceContext?.title || (qn.kind === 'todo' ? '阅读待办' : '灵感闪念'),
-      sourceUrl: qn.sourceContext?.url,
-      selected: true,
-    })
+    const item = await this.upsertSynapsePrompt(
+      {
+        title: qn.title,
+        content: qn.content,
+        tags: qn.tags,
+        ...(qn.images && qn.images.length > 0 ? { images: qn.images } : {}),
+        sourceTitle:
+          qn.sourceContext?.title ||
+          translate(locale, qn.kind === 'todo' ? 'host.vault.todoDefaultTitle' : 'host.vault.ideaDefaultTitle'),
+        sourceUrl: qn.sourceContext?.url,
+        selected: true,
+      },
+      locale,
+    )
     if (removeQuickNote && !existsSync(join(this.libraryRoot, '.obsidian'))) {
-      await this.deleteQuickNote(clientNoteId)
+      await this.deleteQuickNote(clientNoteId, locale)
     }
     return {
       item,
@@ -3119,7 +3397,7 @@ export class ReadingSpaceVaultStore {
 
   // ── 4. Mind Space & Visual Knowledge Graph (「图」) ──
 
-  private normalizeMindMapNodeTree(raw: unknown, fallbackId = 'root'): MindMapNode {
+  private normalizeMindMapNodeTree(raw: unknown, fallbackId = 'root', locale: LocaleId = 'zh-CN'): MindMapNode {
     const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
     const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `${fallbackId}-${randomUUID().slice(0, 6)}`
     const text =
@@ -3127,11 +3405,11 @@ export class ReadingSpaceVaultStore {
         ? obj.text.trim()
         : typeof obj.title === 'string' && obj.title.trim()
           ? obj.title.trim()
-          : '未命名节点'
+          : translate(locale, 'host.vault.untitledNode')
     const rawChildren = Array.isArray(obj.children) ? obj.children : []
     const children = rawChildren
       .filter((c) => c && typeof c === 'object')
-      .map((c, idx) => this.normalizeMindMapNodeTree(c, `n-${idx}`))
+      .map((c, idx) => this.normalizeMindMapNodeTree(c, `n-${idx}`, locale))
 
     return {
       ...(obj as Partial<MindMapNode>),
@@ -3141,7 +3419,7 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async listMindMaps(): Promise<MindMapDoc[]> {
+  async listMindMaps(locale: LocaleId = 'zh-CN'): Promise<MindMapDoc[]> {
     const dir = join(this.libraryRoot, MINDMAPS_SUBDIR)
     if (!existsSync(dir)) return []
     const files = await readdir(dir).catch(() => [] as string[])
@@ -3153,9 +3431,9 @@ export class ReadingSpaceVaultStore {
         if (!parsed || typeof parsed !== 'object' || !parsed.id) continue
         docs.push({
           ...parsed,
-          root: this.normalizeMindMapNodeTree(parsed.root, 'root'),
+          root: this.normalizeMindMapNodeTree(parsed.root, 'root', locale),
           floatingTopics: Array.isArray(parsed.floatingTopics)
-            ? parsed.floatingTopics.map((ft, idx) => this.normalizeMindMapNodeTree(ft, `ft-${idx}`))
+            ? parsed.floatingTopics.map((ft, idx) => this.normalizeMindMapNodeTree(ft, `ft-${idx}`, locale))
             : [],
           groupFrames: Array.isArray(parsed.groupFrames) ? parsed.groupFrames : [],
           relationships: Array.isArray(parsed.relationships) ? parsed.relationships : [],
@@ -3167,8 +3445,11 @@ export class ReadingSpaceVaultStore {
     return docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
   }
 
-  async saveMindMap(doc: Partial<MindMapDoc> & { title: string; root: MindMapNode }): Promise<MindMapDoc> {
-    await this.initialize()
+  async saveMindMap(
+    doc: Partial<MindMapDoc> & { title: string; root: MindMapNode },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<MindMapDoc> {
+    await this.initialize(locale)
     const now = Date.now()
     const id = doc.id?.trim() || `mind-${randomUUID().slice(0, 8)}`
     let prev: MindMapDoc | undefined
@@ -3180,15 +3461,15 @@ export class ReadingSpaceVaultStore {
         prev = undefined
       }
     }
-    const normalizedRoot = this.normalizeMindMapNodeTree(doc.root, 'root')
+    const normalizedRoot = this.normalizeMindMapNodeTree(doc.root, 'root', locale)
     const rawFloating = doc.floatingTopics ?? prev?.floatingTopics ?? []
     const normalizedFloating = Array.isArray(rawFloating)
-      ? rawFloating.map((ft, idx) => this.normalizeMindMapNodeTree(ft, `ft-${idx}`))
+      ? rawFloating.map((ft, idx) => this.normalizeMindMapNodeTree(ft, `ft-${idx}`, locale))
       : []
 
     const full: MindMapDoc = {
       id,
-      title: doc.title.trim() || '未命名思维导图',
+      title: doc.title.trim() || translate(locale, 'host.vault.untitledMindMap'),
       description: doc.description ?? prev?.description,
       linkedArchiveId: doc.linkedArchiveId ?? prev?.linkedArchiveId,
       connectorMode: doc.connectorMode ?? prev?.connectorMode ?? 'rounded',
@@ -3220,9 +3501,9 @@ export class ReadingSpaceVaultStore {
     return [id, `vchart-${id}`]
   }
 
-  private async withVisualChartWrite<T>(operation: () => Promise<T>): Promise<T> {
+  private async withVisualChartWrite<T>(operation: () => Promise<T>, locale: LocaleId = 'zh-CN'): Promise<T> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库只读保护：图表修改仅在 DSH 独立知识库内可用')
+      throw new Error(translate(locale, 'host.vault.obsidianVisualChartForbidden'))
     }
     const root = this.libraryRoot
     const result = (visualChartWrites.get(root) ?? Promise.resolve()).then(operation)
@@ -3294,33 +3575,39 @@ export class ReadingSpaceVaultStore {
     return docs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
   }
 
-  async saveVisualChart(doc: Partial<VisualChartDoc> & { title: string; widgetCode: string }): Promise<VisualChartDoc> {
+  async saveVisualChart(
+    doc: Partial<VisualChartDoc> & { title: string; widgetCode: string },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<VisualChartDoc> {
     return this.withVisualChartWrite(async () => {
       const id = doc.id?.trim() || `vchart-${randomUUID()}`
-      if (await this.isVisualChartDismissed(id)) throw new Error('此图表已删除')
-      return this.writeVisualChart({ ...doc, id }, await this.readVisualChart(id))
-    })
+      if (await this.isVisualChartDismissed(id, locale)) throw new Error(translate(locale, 'host.vault.visualChartDeleted'))
+      return this.writeVisualChart({ ...doc, id }, await this.readVisualChart(id), locale)
+    }, locale)
   }
 
-  async archiveVisualChart(doc: Partial<VisualChartDoc> & { id: string; title: string; widgetCode: string }): Promise<boolean> {
+  async archiveVisualChart(
+    doc: Partial<VisualChartDoc> & { id: string; title: string; widgetCode: string },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<boolean> {
     return this.withVisualChartWrite(async () => {
-      if (await this.isVisualChartDismissed(doc.id)) return false
+      if (await this.isVisualChartDismissed(doc.id, locale)) return false
       const previous = await this.readVisualChart(doc.id)
       if (previous) {
         const sessionId = previous.sessionId ?? doc.sessionId
         const turn = previous.turn ?? doc.turn
         if (sessionId === previous.sessionId && turn === previous.turn) return false
-        await this.writeVisualChart({ ...previous, sessionId, turn }, previous)
+        await this.writeVisualChart({ ...previous, sessionId, turn }, previous, locale)
       } else {
-        await this.writeVisualChart({ ...doc, starred: false, sourceKind: 'chat_reply' })
+        await this.writeVisualChart({ ...doc, starred: false, sourceKind: 'chat_reply' }, undefined, locale)
       }
       return true
-    })
+    }, locale)
   }
 
-  private async isVisualChartDismissed(id: string): Promise<boolean> {
+  private async isVisualChartDismissed(id: string, locale: LocaleId = 'zh-CN'): Promise<boolean> {
     const variants = this.expandVisualWidgetTombstoneVariants(id)
-    if (!variants.length) throw new Error('图表编号无效')
+    if (!variants.length) throw new Error(translate(locale, 'host.vault.visualChartInvalidId'))
     return (await this.getDismissedVisualWidgetIds()).some((id) => variants.includes(id))
   }
 
@@ -3339,16 +3626,20 @@ export class ReadingSpaceVaultStore {
   private async writeVisualChart(
     doc: Partial<VisualChartDoc> & { id: string; title: string; widgetCode: string },
     prev?: VisualChartDoc,
+    locale: LocaleId = 'zh-CN',
   ): Promise<VisualChartDoc> {
     const now = Date.now()
     const cleanId = prev?.id ?? doc.id
-    if (!this.expandVisualWidgetTombstoneVariants(cleanId).length) throw new Error('图表编号无效')
+    if (!this.expandVisualWidgetTombstoneVariants(cleanId).length) {
+      throw new Error(translate(locale, 'host.vault.visualChartInvalidId'))
+    }
     const targetPath = this.resolveSafe(`${VISUAL_CHARTS_SUBDIR}/${cleanId}.json`)
     const cleanWidgetCode = sanitizeVisualWidgetHtml(doc.widgetCode)
     if (!cleanWidgetCode) {
-      throw new Error('图表内容为空或未通过安全校验')
+      throw new Error(translate(locale, 'host.vault.visualChartInvalidContent'))
     }
-    const cleanTitle = (doc.title || prev?.title || '未命名可视化图表').trim().slice(0, MAX_VISUAL_WIDGET_TITLE)
+    const untitledChart = translate(locale, 'host.vault.untitledVisualChart')
+    const cleanTitle = (doc.title || prev?.title || untitledChart).trim().slice(0, MAX_VISUAL_WIDGET_TITLE)
     const rawSummary = doc.summary ?? prev?.summary
     const cleanSummary = typeof rawSummary === 'string' && rawSummary.trim()
       ? rawSummary.trim().slice(0, MAX_VISUAL_WIDGET_SUMMARY)
@@ -3366,7 +3657,7 @@ export class ReadingSpaceVaultStore {
 
     const full: VisualChartDoc = {
       id: cleanId,
-      title: cleanTitle || '未命名可视化图表',
+      title: cleanTitle || untitledChart,
       ...(cleanSummary ? { summary: cleanSummary } : {}),
       kind: normalizeVisualChartKind(doc.kind ?? prev?.kind),
       widgetCode: cleanWidgetCode,
@@ -3389,15 +3680,18 @@ export class ReadingSpaceVaultStore {
     chartId: string,
     starred: boolean,
     fallbackDoc?: Partial<VisualChartDoc> & { title: string; widgetCode: string },
+    locale: LocaleId = 'zh-CN',
   ): Promise<VisualChartDoc | null> {
     return this.withVisualChartWrite(async () => {
-      if (await this.isVisualChartDismissed(chartId)) throw new Error('此图表已删除')
+      if (await this.isVisualChartDismissed(chartId, locale)) {
+        throw new Error(translate(locale, 'host.vault.visualChartDeleted'))
+      }
       const existing = await this.readVisualChart(chartId)
-      if (existing) return this.writeVisualChart({ ...existing, starred }, existing)
+      if (existing) return this.writeVisualChart({ ...existing, starred }, existing, locale)
       if (!starred || !fallbackDoc) return null
       const [, id] = this.expandVisualWidgetTombstoneVariants(chartId)
-      return this.writeVisualChart({ ...fallbackDoc, id, starred })
-    })
+      return this.writeVisualChart({ ...fallbackDoc, id, starred }, undefined, locale)
+    }, locale)
   }
 
   private async removeDismissedChartFiles(ids: readonly string[]): Promise<number> {
@@ -3419,17 +3713,20 @@ export class ReadingSpaceVaultStore {
 
   async deleteVisualChart(
     chartId: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ deleted: boolean; removedId: string; dismissedIds: string[] }> {
     return this.withVisualChartWrite(async () => {
       const removedId = chartId.trim()
-      if (!this.expandVisualWidgetTombstoneVariants(removedId).length) throw new Error('图表编号无效')
+      if (!this.expandVisualWidgetTombstoneVariants(removedId).length) {
+        throw new Error(translate(locale, 'host.vault.visualChartInvalidId'))
+      }
       await this.recordVisualChartDeletions([removedId])
       const deleted = (await this.removeDismissedChartFiles([removedId])) > 0
       return { deleted, removedId, dismissedIds: await this.getDismissedVisualWidgetIds() }
-    })
+    }, locale)
   }
 
-  async clearUnstarredVisualCharts(): Promise<{
+  async clearUnstarredVisualCharts(locale: LocaleId = 'zh-CN'): Promise<{
     removedCount: number
     visualCharts: VisualChartDoc[]
     dismissedIds: string[]
@@ -3442,17 +3739,18 @@ export class ReadingSpaceVaultStore {
         visualCharts: await this.listVisualCharts(),
         dismissedIds: await this.getDismissedVisualWidgetIds(),
       }
-    })
+    }, locale)
   }
 
   async deleteMindMap(
     mindMapId: string,
-    options?: { forbidExternalObsidianVault?: boolean },
+    options?: { forbidExternalObsidianVault?: boolean; locale?: LocaleId },
   ): Promise<{ deleted: boolean; removedId: string }> {
+    const locale = options?.locale ?? 'zh-CN'
     const cleanId = mindMapId.trim()
     if (!cleanId) return { deleted: false, removedId: cleanId }
     if (options?.forbidExternalObsidianVault !== false && existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('当前目录为外部 Obsidian 知识库，禁止在此删除原库思维导图')
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteMindMapForbidden'))
     }
     const safeFile = `${cleanId.replace(/[^a-zA-Z0-9_-]/g, '')}.json`
     const targetPath = join(this.libraryRoot, MINDMAPS_SUBDIR, safeFile)
@@ -3493,10 +3791,11 @@ export class ReadingSpaceVaultStore {
     highlightId: string,
     mindMapId?: string,
     parentNodeId?: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ mindMap: MindMapDoc; highlight: OptimizedHighlight; alreadyAttached?: boolean; nodeId: string }> {
     const highlights = await this.getAllHighlights()
     const hl = highlights.find((h) => h.id === highlightId)
-    if (!hl) throw new Error(`未找到高亮卡片: ${highlightId}`)
+    if (!hl) throw new Error(translate(locale, 'host.vault.highlightNotFound', { id: highlightId }))
 
     const cleanInlineText = (raw: string): string =>
       raw
@@ -3508,19 +3807,24 @@ export class ReadingSpaceVaultStore {
         .replace(/\s+/g, ' ')
         .trim()
 
-    const maps = await this.listMindMaps()
+    const maps = await this.listMindMaps(locale)
     let targetMap = mindMapId
       ? maps.find((m) => m.id === mindMapId)
       : (hl.archiveId ? maps.find((m) => m.linkedArchiveId === hl.archiveId) : undefined) ?? maps[0]
 
     if (!targetMap) {
-      targetMap = await this.saveMindMap({
-        title: `${hl.sourceTitle || '阅读摘录'} 思维导图`,
-        linkedArchiveId: hl.archiveId,
-        connectorMode: 'rounded',
-        arrangeMode: 'both',
-        root: { id: 'root', text: hl.sourceTitle || '核心主题', children: [] },
-      })
+      targetMap = await this.saveMindMap(
+        {
+          title: translate(locale, 'host.vault.mindMapTitleSuffix', {
+            source: hl.sourceTitle || translate(locale, 'host.vault.defaultExcerptSource'),
+          }),
+          linkedArchiveId: hl.archiveId,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          root: { id: 'root', text: hl.sourceTitle || translate(locale, 'host.vault.defaultRootTopic'), children: [] },
+        },
+        locale,
+      )
     }
 
     // Idempotent deduplication: check both main root tree and floatingTopics!
@@ -3547,7 +3851,9 @@ export class ReadingSpaceVaultStore {
     const cleanedQuote = cleanInlineText(hl.content)
     const cleanedTitle = cleanInlineText(hl.cardTitle || '')
     const finalNodeTitle =
-      cleanedTitle || (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) || '摘录要点'
+      cleanedTitle ||
+      (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) ||
+      translate(locale, 'host.vault.defaultExcerptNodeText')
     const firstComment = hl.comments?.[0]?.content?.trim()
     const firstImage =
       hl.images?.[0] ||
@@ -3600,15 +3906,18 @@ export class ReadingSpaceVaultStore {
    * - `toc-chapter`: resolves or auto-creates nested TOC / heading nodes (`sectionPath`) under root;
    * - `root`: mounts directly under the MindMap root (or explicit `targetNodeId` if provided).
    */
-  async autoAttachHighlightToMindMap(params: {
-    highlightId: string
-    mindMapId?: string
-    newMindMapTitle?: string
-    groupMode?: ExcerptAutoMindGroupMode
-    writeAction?: ExcerptAutoMindWriteAction
-    targetNodeId?: string
-    sectionPath?: string[]
-  }): Promise<{
+  async autoAttachHighlightToMindMap(
+    params: {
+      highlightId: string
+      mindMapId?: string
+      newMindMapTitle?: string
+      groupMode?: ExcerptAutoMindGroupMode
+      writeAction?: ExcerptAutoMindWriteAction
+      targetNodeId?: string
+      sectionPath?: string[]
+    },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{
     mindMap: MindMapDoc
     highlight: OptimizedHighlight
     alreadyAttached?: boolean
@@ -3617,7 +3926,7 @@ export class ReadingSpaceVaultStore {
   }> {
     const highlights = await this.getAllHighlights()
     const hl = highlights.find((h) => h.id === params.highlightId)
-    if (!hl) throw new Error(`未找到高亮卡片: ${params.highlightId}`)
+    if (!hl) throw new Error(translate(locale, 'host.vault.highlightNotFound', { id: params.highlightId }))
 
     const cleanInlineText = (raw: string): string =>
       raw
@@ -3638,17 +3947,20 @@ export class ReadingSpaceVaultStore {
       params.groupMode === 'toc-chapter' || params.groupMode === 'root' ? params.groupMode : 'selected-node'
     const writeAction: ExcerptAutoMindWriteAction = params.writeAction === 'merge' ? 'merge' : 'child'
 
-    const maps = await this.listMindMaps()
+    const maps = await this.listMindMaps(locale)
     let targetMap: MindMapDoc | undefined
     if (params.newMindMapTitle?.trim()) {
       const title = params.newMindMapTitle.trim()
-      targetMap = await this.saveMindMap({
-        title,
-        linkedArchiveId: hl.archiveId,
-        connectorMode: 'rounded',
-        arrangeMode: 'both',
-        root: { id: 'root', text: title, children: [] },
-      })
+      targetMap = await this.saveMindMap(
+        {
+          title,
+          linkedArchiveId: hl.archiveId,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          root: { id: 'root', text: title, children: [] },
+        },
+        locale,
+      )
     } else if (params.mindMapId?.trim()) {
       targetMap = maps.find((m) => m.id === params.mindMapId!.trim())
     } else if (hl.archiveId) {
@@ -3658,14 +3970,19 @@ export class ReadingSpaceVaultStore {
     }
 
     if (!targetMap) {
-      const autoTitle = `${hl.sourceTitle || '阅读摘录'} 思维导图`
-      targetMap = await this.saveMindMap({
-        title: autoTitle,
-        linkedArchiveId: hl.archiveId,
-        connectorMode: 'rounded',
-        arrangeMode: 'both',
-        root: { id: 'root', text: hl.sourceTitle || '核心主题', children: [] },
+      const autoTitle = translate(locale, 'host.vault.mindMapTitleSuffix', {
+        source: hl.sourceTitle || translate(locale, 'host.vault.defaultExcerptSource'),
       })
+      targetMap = await this.saveMindMap(
+        {
+          title: autoTitle,
+          linkedArchiveId: hl.archiveId,
+          connectorMode: 'rounded',
+          arrangeMode: 'both',
+          root: { id: 'root', text: hl.sourceTitle || translate(locale, 'host.vault.defaultRootTopic'), children: [] },
+        },
+        locale,
+      )
     }
 
     const findNodeById = (node: MindMapNode, id: string): MindMapNode | null => {
@@ -3732,7 +4049,9 @@ export class ReadingSpaceVaultStore {
     const cleanedQuote = cleanInlineText(hl.content)
     const cleanedTitle = cleanInlineText(hl.cardTitle || '')
     const finalNodeTitle =
-      cleanedTitle || (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) || '摘录要点'
+      cleanedTitle ||
+      (cleanedQuote.length > 36 ? `${cleanedQuote.slice(0, 36)}…` : cleanedQuote) ||
+      translate(locale, 'host.vault.defaultExcerptNodeText')
     const firstComment = hl.comments?.[0]?.content?.trim()
     const firstImage =
       hl.images?.[0] ||
@@ -3755,7 +4074,9 @@ export class ReadingSpaceVaultStore {
           nodeId: containerNode.id,
         }
       }
-      const mergeSegment = firstComment ? `${cleanedQuote}（批注：${firstComment}）` : cleanedQuote
+      const mergeSegment = firstComment
+        ? translate(locale, 'host.vault.mergedNodeNoteWithComment', { quote: cleanedQuote, comment: firstComment })
+        : cleanedQuote
       if (mergeSegment) {
         containerNode.note = existingNote ? `${existingNote}\n• ${mergeSegment}` : `• ${mergeSegment}`
       }
@@ -3833,50 +4154,68 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async attachItemToMindMapNode(params: {
-    mindMapId?: string
-    newMapTitle?: string
-    targetNodeId?: string
-    mountAs?: 'child' | 'note' | 'replace'
-    text?: string
-    note?: string
-    imageUrl?: string
-    linkedHighlightId?: string
-    linkedArchiveId?: string
-    branches?: MindMapNode[]
-    replacementRoot?: MindMapNode
-  }): Promise<{ mindMap: MindMapDoc; nodeId: string; previousDoc?: MindMapDoc }> {
-    const maps = await this.listMindMaps()
+  async attachItemToMindMapNode(
+    params: {
+      mindMapId?: string
+      newMapTitle?: string
+      targetNodeId?: string
+      mountAs?: 'child' | 'note' | 'replace'
+      text?: string
+      note?: string
+      imageUrl?: string
+      linkedHighlightId?: string
+      linkedArchiveId?: string
+      branches?: MindMapNode[]
+      replacementRoot?: MindMapNode
+    },
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{ mindMap: MindMapDoc; nodeId: string; previousDoc?: MindMapDoc }> {
+    const maps = await this.listMindMaps(locale)
     let targetMap = params.mindMapId ? maps.find((m) => m.id === params.mindMapId) : maps[0]
 
     if (!targetMap || params.newMapTitle) {
-      const cleanMapTitle = (params.newMapTitle || params.text || '新建思维导图').trim().slice(0, 48)
+      const cleanMapTitle = (
+        params.newMapTitle ||
+        params.text ||
+        translate(locale, 'host.vault.newMindMapDefaultTitle')
+      )
+        .trim()
+        .slice(0, 48)
       if (params.replacementRoot) {
-        const created = await this.saveMindMap({
-          title: cleanMapTitle,
-          linkedArchiveId: params.linkedArchiveId,
-          root: this.normalizeMindMapNodeTree(params.replacementRoot, 'root'),
-        })
+        const created = await this.saveMindMap(
+          {
+            title: cleanMapTitle,
+            linkedArchiveId: params.linkedArchiveId,
+            root: this.normalizeMindMapNodeTree(params.replacementRoot, 'root', locale),
+          },
+          locale,
+        )
         return { mindMap: created, nodeId: created.root.id }
       }
-      targetMap = await this.saveMindMap({
-        title: cleanMapTitle,
-        linkedArchiveId: params.linkedArchiveId,
-        root: { id: 'root', text: cleanMapTitle, children: [] },
-      })
+      targetMap = await this.saveMindMap(
+        {
+          title: cleanMapTitle,
+          linkedArchiveId: params.linkedArchiveId,
+          root: { id: 'root', text: cleanMapTitle, children: [] },
+        },
+        locale,
+      )
     }
 
     const previousSnapshot = structuredClone(targetMap)
     const mountAs = params.mountAs ?? 'child'
 
     if (mountAs === 'replace' && params.replacementRoot) {
-      const normRoot = this.normalizeMindMapNodeTree(params.replacementRoot, 'root')
-      const replaced = await this.saveMindMap({
-        ...targetMap,
-        title: normRoot.text || targetMap.title,
-        linkedArchiveId: params.linkedArchiveId ?? targetMap.linkedArchiveId,
-        root: normRoot,
-      })
+      const normRoot = this.normalizeMindMapNodeTree(params.replacementRoot, 'root', locale)
+      const replaced = await this.saveMindMap(
+        {
+          ...targetMap,
+          title: normRoot.text || targetMap.title,
+          linkedArchiveId: params.linkedArchiveId ?? targetMap.linkedArchiveId,
+          root: normRoot,
+        },
+        locale,
+      )
       return { mindMap: replaced, nodeId: replaced.root.id, previousDoc: previousSnapshot }
     }
 
@@ -3918,13 +4257,14 @@ export class ReadingSpaceVaultStore {
       affectedNodeId = destNode.id
     } else if (Array.isArray(params.branches) && params.branches.length > 0) {
       const normalizedBranches = params.branches.map((b, idx) =>
-        this.normalizeMindMapNodeTree(b, `br-${Date.now().toString(36)}-${idx}`),
+        this.normalizeMindMapNodeTree(b, `br-${Date.now().toString(36)}-${idx}`, locale),
       )
       destNode.collapsed = false
       destNode.children.push(...normalizedBranches)
       affectedNodeId = normalizedBranches[0].id
     } else {
-      const cleanTitle = (params.text || '新增节点')
+      const defaultNewNode = translate(locale, 'host.vault.newNodeDefaultText')
+      const cleanTitle = (params.text || defaultNewNode)
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/^[#>*\-\s]+/, '')
         .replace(/\s+/g, ' ')
@@ -3935,7 +4275,7 @@ export class ReadingSpaceVaultStore {
         params.note?.trim() || (cleanTitle.length > 42 ? cleanTitle : undefined)
       const child: MindMapNode = {
         id: newNodeId,
-        text: displayTitle || '新增节点',
+        text: displayTitle || defaultNewNode,
         ...(extraNote && extraNote !== displayTitle ? { note: extraNote } : {}),
         ...(params.imageUrl ? { imageUrl: params.imageUrl } : {}),
         ...(params.linkedHighlightId ? { linkedHighlightId: params.linkedHighlightId } : {}),
@@ -3947,7 +4287,7 @@ export class ReadingSpaceVaultStore {
       affectedNodeId = newNodeId
     }
 
-    const saved = await this.saveMindMap(targetMap)
+    const saved = await this.saveMindMap(targetMap, locale)
     if (params.linkedHighlightId) {
       const hls = await this.getAllHighlights({ id: params.linkedHighlightId })
       if (hls[0]) {
@@ -3977,13 +4317,21 @@ export class ReadingSpaceVaultStore {
 
   async upsertLookupMark(
     input: Partial<LookupMarkRecord> & { filePath: string; term: string; brief: string },
-    options?: { attachFusionToHighlight?: boolean },
+    options?: {
+      attachFusionToHighlight?: boolean
+      onAttached?: (receipt: { highlightId: string; commentId: string }) => void
+    },
   ): Promise<LookupMarkRecord> {
     await this.initialize()
     const list = await this.listLookupMarks()
     const now = Date.now()
     const id = input.id?.trim() || `lm-${randomUUID().slice(0, 8)}`
-    const idx = list.findIndex((m) => m.id === id || (m.filePath === input.filePath && m.term === input.term))
+    const normTerm = input.term.trim().replace(/\s+/g, ' ').toLowerCase()
+    const idx = list.findIndex(
+      (m) =>
+        m.id === id ||
+        (m.filePath === input.filePath && m.term.trim().replace(/\s+/g, ' ').toLowerCase() === normTerm),
+    )
     const prev = idx >= 0 ? list[idx] : undefined
     const record: LookupMarkRecord = {
       id: prev ? prev.id : id,
@@ -4001,6 +4349,7 @@ export class ReadingSpaceVaultStore {
       suffix: input.suffix ?? prev?.suffix,
       cardKind: input.cardKind ?? prev?.cardKind ?? 'vocab',
       linkedHighlightId: input.linkedHighlightId ?? prev?.linkedHighlightId,
+      inVocabBook: typeof input.inVocabBook === 'boolean' ? input.inVocabBook : prev?.inVocabBook,
       mastery: input.mastery ?? prev?.mastery ?? 'learning',
       reviewCount: typeof input.reviewCount === 'number' ? input.reviewCount : (prev?.reviewCount ?? 0),
       lastReviewedAt: input.lastReviewedAt ?? prev?.lastReviewedAt,
@@ -4013,24 +4362,66 @@ export class ReadingSpaceVaultStore {
     else list.unshift(record)
     await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(list, null, 2))
 
-    // Obsidian-parity Fusion Card attachment: attach lookup insight onto matching highlight card in the same file
+    // Auto-sync lookup insight onto matching highlight card (same page/chapter first; full-book fallback only when unanchored)
     if (options?.attachFusionToHighlight && !existsSync(join(this.libraryRoot, '.obsidian'))) {
       const cleanTerm = record.term.trim()
       const fusionText = (record.detailMd || record.brief).trim().slice(0, 800)
-      if (cleanTerm.length >= 2 && fusionText) {
+      if (cleanTerm.length >= 2 && cleanTerm.length <= 120 && fusionText) {
         const docHighlights = await this.getAllHighlights({ filePath: record.filePath, limit: 200 })
-        for (const hl of docHighlights) {
-          const hit = hl.content.includes(cleanTerm) || cleanTerm.includes(hl.content)
+        const hasLocation = record.pageNumber != null || record.chapterIndex != null
+        let candidates = docHighlights
+        if (hasLocation) {
+          const located = docHighlights.filter((hl) => {
+            const hlPageStart = hl.meta?.pageStart ?? hl.pageNumber
+            const hlPageEnd = hl.meta?.pageEnd ?? hlPageStart
+            if (record.pageNumber != null && hlPageStart != null) {
+              return record.pageNumber >= hlPageStart && record.pageNumber <= (hlPageEnd ?? hlPageStart)
+            }
+            const hlCh = hl.meta?.chapterIndex ?? hl.meta?.chapterIdx
+            if (record.chapterIndex != null && hlCh != null) {
+              return record.chapterIndex === hlCh
+            }
+            return false
+          })
+          if (located.length > 0) {
+            candidates = located
+          } else {
+            // Fall back only to highlights that themselves lack page/chapter anchors (e.g. legacy WeRead cards)
+            candidates = docHighlights.filter(
+              (hl) =>
+                hl.pageNumber == null &&
+                hl.meta?.pageStart == null &&
+                hl.meta?.chapterIndex == null &&
+                hl.meta?.chapterIdx == null,
+            )
+          }
+        }
+
+        const termLower = cleanTerm.toLowerCase()
+        const prefixKey = termLower.slice(0, 12)
+        for (const hl of candidates) {
+          const hlText = hl.content.trim().toLowerCase()
+          if (!hlText) continue
+          const hit =
+            hlText === termLower ||
+            hlText.includes(termLower) ||
+            (hlText.length >= 2 && termLower.includes(hlText))
           if (!hit) continue
-          const alreadyHas = (hl.comments ?? []).some(
-            (c) => c.type === 'fusion' && c.content.includes(cleanTerm.slice(0, 12)),
-          )
+          const alreadyHas = (hl.comments ?? []).some((c) => {
+            if (c.type !== 'fusion') return false
+            const body = c.content.trim().toLowerCase()
+            return body.includes(`**[${termLower}]**`) || (prefixKey.length >= 2 && body.startsWith(`**[${prefixKey}`))
+          })
           if (!alreadyHas) {
-            await this.addHighlightComment(
+            const updated = await this.addHighlightComment(
               hl.id,
               `**[${cleanTerm}]** ${fusionText}`,
               'fusion',
             )
+            const added = updated?.comments?.[updated.comments.length - 1]
+            if (added) {
+              options.onAttached?.({ highlightId: hl.id, commentId: added.id })
+            }
           }
         }
       }
@@ -4039,9 +4430,13 @@ export class ReadingSpaceVaultStore {
     return record
   }
 
-  async reviewLookupMark(id: string, mastery: VocabMasteryLevel): Promise<LookupMarkRecord | null> {
+  async reviewLookupMark(
+    id: string,
+    mastery: VocabMasteryLevel,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<LookupMarkRecord | null> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止修改外部库标记')
+      throw new Error(translate(locale, 'host.vault.obsidianModifyMarksForbidden'))
     }
     const list = await this.listLookupMarks()
     const idx = list.findIndex((m) => m.id === id)
@@ -4077,15 +4472,23 @@ export class ReadingSpaceVaultStore {
    */
   async enrollHighlightAsFlashcard(
     highlightId: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<{ mark: LookupMarkRecord; alreadyExists: boolean; marks: LookupMarkRecord[] }> {
     const highlights = await this.getAllHighlights()
     const hl = highlights.find((h) => h.id === highlightId)
-    if (!hl) throw new Error('未找到对应的摘录卡片')
+    if (!hl) throw new Error(translate(locale, 'host.vault.highlightCardNotFound'))
 
     const existingList = await this.listLookupMarks()
     const fcId = `fc-hl:${hl.id}`
     const hit = existingList.find((m) => m.id === fcId || m.linkedHighlightId === hl.id)
     if (hit) {
+      if (hit.inVocabBook === false) {
+        const promoted = await this.upsertLookupMark({
+          ...hit,
+          inVocabBook: true,
+        })
+        return { mark: promoted, alreadyExists: false, marks: await this.listLookupMarks() }
+      }
       return { mark: hit, alreadyExists: true, marks: existingList }
     }
 
@@ -4098,10 +4501,10 @@ export class ReadingSpaceVaultStore {
       ? firstComment.slice(0, 140)
       : cleanQuote.slice(0, 140)
     const detailMd = [
-      `**摘录原文**`,
+      translate(locale, 'host.vault.flashcardQuoteHeading'),
       `> ${hl.content}`,
       ...(hl.comments && hl.comments.length > 0
-        ? ['', '**批注与思考**', ...hl.comments.map((c) => `- ${c.content}`)]
+        ? ['', translate(locale, 'host.vault.flashcardCommentsHeading'), ...hl.comments.map((c) => `- ${c.content}`)]
         : []),
     ].join('\n')
 
@@ -4118,26 +4521,63 @@ export class ReadingSpaceVaultStore {
       chapterIndex: hl.meta?.chapterIndex,
       cardKind: 'highlight',
       linkedHighlightId: hl.id,
+      inVocabBook: true,
       mastery: 'learning',
     })
     return { mark, alreadyExists: false, marks: await this.listLookupMarks() }
   }
 
-  async deleteLookupMark(id: string): Promise<boolean> {
-    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止删除外部库标记')
-    }
-    const list = await this.listLookupMarks()
-    const next = list.filter((m) => m.id !== id)
-    if (next.length === list.length) return false
-    await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(next, null, 2))
-    return true
+  async deleteLookupMark(id: string, locale: LocaleId = 'zh-CN'): Promise<boolean> {
+    const removed = await this.deleteLookupMarks([id], locale)
+    return removed.length > 0
   }
 
-  exportMindMapAsMermaid(doc: MindMapDoc): string {
+  async deleteLookupMarks(ids: string[], locale: LocaleId = 'zh-CN'): Promise<LookupMarkRecord[]> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.vault.obsidianDeleteMarksForbidden'))
+    }
+    const idSet = new Set(ids.map((s) => s.trim()).filter(Boolean))
+    if (idSet.size === 0) return []
+    const list = await this.listLookupMarks()
+    const removed: LookupMarkRecord[] = []
+    const next: LookupMarkRecord[] = []
+    for (const item of list) {
+      if (idSet.has(item.id)) removed.push(item)
+      else next.push(item)
+    }
+    if (removed.length === 0) return []
+    await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(next, null, 2))
+    return removed
+  }
+
+  async restoreLookupMarks(records: LookupMarkRecord[], locale: LocaleId = 'zh-CN'): Promise<number> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.vault.obsidianModifyMarksForbidden'))
+    }
+    if (!Array.isArray(records) || records.length === 0) return 0
+    await this.initialize(locale)
+    const list = await this.listLookupMarks()
+    const byId = new Map(list.map((m) => [m.id, m]))
+    let restored = 0
+    for (const raw of records) {
+      if (!raw || typeof raw.id !== 'string' || !raw.id.trim() || typeof raw.term !== 'string') continue
+      if (!byId.has(raw.id)) {
+        list.unshift({ ...raw, updatedAt: Date.now() })
+        byId.set(raw.id, raw)
+        restored++
+      }
+    }
+    if (restored > 0) {
+      await atomicWriteUtf8(join(this.libraryRoot, LOOKUP_MARKS_REL), JSON.stringify(list, null, 2))
+    }
+    return restored
+  }
+
+  exportMindMapAsMermaid(doc: MindMapDoc, locale: LocaleId = 'zh-CN'): string {
+    const fallbackNode = translate(locale, 'host.vault.mermaidFallbackNode')
     const lines = ['mindmap']
     const walk = (node: MindMapNode, indent: number) => {
-      const safe = node.text.replace(/[()[\]{}"`]/g, ' ').trim() || '节点'
+      const safe = node.text.replace(/[()[\]{}"`]/g, ' ').trim() || fallbackNode
       const pad = '  '.repeat(indent)
       lines.push(indent === 1 ? `${pad}root((${safe}))` : `${pad}${safe}`)
       for (const c of node.children) walk(c, indent + 1)
@@ -4148,16 +4588,16 @@ export class ReadingSpaceVaultStore {
 
   // ── 5. Smart Lookup, Activity Stats & Global Cross-Space Search (「查 & 统」) ──
 
-  async lookupTerm(rawTerm: string): Promise<LookupResult> {
+  async lookupTerm(rawTerm: string, locale: LocaleId = 'zh-CN'): Promise<LookupResult> {
     const term = rawTerm.trim()
     const key = term.toLowerCase()
-    const entry = BUILTIN_LEXICON[key]
+    const entry = getBuiltinLexicon(locale)[key]
     const related = await this.getAllHighlights({ query: term, limit: 5 })
     return {
       term,
       phonetic: entry?.phonetic,
       definitions: entry?.defs ?? [
-        `知识库内共检索到 ${related.length} 处包含「${term}」的上下文语境摘录。可点击「让 AI 深度解析」结合当前段落推导精确释义。`,
+        translate(locale, 'host.vault.lookupRelatedSummary', { count: related.length, term }),
       ],
       relatedHighlights: related.map((h) => ({
         id: h.id,
@@ -4198,9 +4638,10 @@ export class ReadingSpaceVaultStore {
     return pending
   }
 
-  async clearReadingActivity(options?: { includePomodoroHistory?: boolean }): Promise<void> {
+  async clearReadingActivity(options?: { includePomodoroHistory?: boolean; locale?: LocaleId }): Promise<void> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内清空原库阅读统计与打卡记录')
+      throw new Error(translate(locale, 'host.vault.obsidianClearActivityForbidden'))
     }
     const pending = this.readingActivityWrite.then(async () => {
       const p = join(this.libraryRoot, ACTIVITY_LOG_REL)
@@ -4211,7 +4652,7 @@ export class ReadingSpaceVaultStore {
     this.readingActivityWrite = pending.then(() => undefined, () => undefined)
     await pending
     if (options?.includePomodoroHistory) {
-      await this.clearPomodoroHistory()
+      await this.clearPomodoroHistory(locale)
     }
   }
 
@@ -4292,9 +4733,9 @@ export class ReadingSpaceVaultStore {
     return { entry, history: next }
   }
 
-  async deletePomodoroHistoryEntry(id: string): Promise<PomodoroHistoryEntry[]> {
+  async deletePomodoroHistoryEntry(id: string, locale: LocaleId = 'zh-CN'): Promise<PomodoroHistoryEntry[]> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内删除原库专注记录')
+      throw new Error(translate(locale, 'host.vault.obsidianDeletePomodoroForbidden'))
     }
     const list = await this.listPomodoroHistory()
     const next = list.filter((x) => x.id !== id)
@@ -4302,9 +4743,9 @@ export class ReadingSpaceVaultStore {
     return next
   }
 
-  async clearPomodoroHistory(): Promise<void> {
+  async clearPomodoroHistory(locale: LocaleId = 'zh-CN'): Promise<void> {
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：禁止在 DSH 内清空原库专注记录')
+      throw new Error(translate(locale, 'host.vault.obsidianClearPomodoroForbidden'))
     }
     const p = join(this.libraryRoot, POMODORO_HISTORY_REL)
     if (existsSync(p)) {
@@ -4505,6 +4946,9 @@ export class ReadingSpaceVaultStore {
       if (arc.coverImage) {
         await tryIncludeRelPath(arc.coverImage)
       }
+      if (arc.essenceDocPath) {
+        await tryIncludeRelPath(arc.essenceDocPath)
+      }
     }
     const allHighlights = (bundle.highlights as OptimizedHighlight[]) ?? []
     for (const hl of allHighlights) {
@@ -4553,14 +4997,16 @@ export class ReadingSpaceVaultStore {
     options?: {
       mode?: BackupRestoreMode
       extractedFiles?: Map<string, Uint8Array>
+      locale?: LocaleId
     },
   ): Promise<BackupImportResult> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('安全保护拦截：当前处于外部 Obsidian 知识库挂载模式，禁止在此导入全库备份覆盖原库；请先切回 DSH 独立空间')
+      throw new RsApiError('backup_restore_failed', translate(locale, 'host.vault.obsidianBackupImportForbidden'))
     }
     const schema = String(rawBundle?.schema || '')
     if (!schema.startsWith('readingspace.dsh.backup.')) {
-      throw new Error('无效的备份文件格式：缺少 readingspace.dsh.backup 标识')
+      throw new RsApiError('backup_restore_failed', translate(locale, 'host.vault.invalidBackupBundleFormat'))
     }
 
     const mode: BackupRestoreMode = options?.mode === 'replace' ? 'replace' : 'merge'
@@ -4584,6 +5030,7 @@ export class ReadingSpaceVaultStore {
         HIGHLIGHTS_SUBDIR,
         MINDMAPS_SUBDIR,
         VISUAL_CHARTS_SUBDIR,
+        ESSENCE_NOTES_SUBDIR,
         COVERS_SUBDIR,
         WEREAD_ASSETS_SUBDIR,
         MEDIA_ASSETS_SUBDIR,
@@ -4602,6 +5049,7 @@ export class ReadingSpaceVaultStore {
     await mkdir(join(this.libraryRoot, METADATA_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, MINDMAPS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, VISUAL_CHARTS_SUBDIR), { recursive: true })
+    await mkdir(join(this.libraryRoot, ESSENCE_NOTES_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, COVERS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, WEREAD_ASSETS_SUBDIR), { recursive: true })
     await mkdir(join(this.libraryRoot, MEDIA_ASSETS_SUBDIR), { recursive: true })
@@ -4642,7 +5090,7 @@ export class ReadingSpaceVaultStore {
       if (!existsSync(absNote) && /\.md$/i.test(cleanNotePath)) {
         await atomicWriteUtf8(
           absNote,
-          `# ${arc.title || '恢复文献'}\n\n${arc.summary ? `> ${arc.summary}\n` : ''}`,
+          `# ${arc.title || translate(locale, 'host.vault.restoredArchiveTitle')}\n\n${arc.summary ? `> ${arc.summary}\n` : ''}`,
         )
       }
     }
@@ -4677,9 +5125,9 @@ export class ReadingSpaceVaultStore {
       await this.upsertQuickNote(
         {
           ...qn,
-          content: qn.content || qn.title || '恢复笔记',
+          content: qn.content || qn.title || translate(locale, 'host.vault.restoredNoteFallback'),
         },
-        { recordActivity: false },
+        { recordActivity: false, locale },
       )
     }
 
@@ -4784,26 +5232,30 @@ export class ReadingSpaceVaultStore {
    */
   async importFullLibraryArchiveZip(
     zipBytes: Uint8Array,
-    options?: { mode?: BackupRestoreMode },
+    options?: { mode?: BackupRestoreMode; locale?: LocaleId },
   ): Promise<BackupImportResult> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('安全保护拦截：当前处于外部 Obsidian 知识库挂载模式，禁止在此导入全库备份包覆盖原库；请先切回 DSH 独立空间')
+      throw new RsApiError('backup_restore_failed', translate(locale, 'host.vault.obsidianBackupZipImportForbidden'))
     }
     let unzipped: Record<string, Uint8Array>
     try {
       unzipped = unzipSync(zipBytes)
     } catch (err) {
-      throw new Error(`解压全库备份包失败：${err instanceof Error ? err.message : String(err)}`)
+      throw new RsApiError(
+        'backup_restore_failed',
+        translate(locale, 'host.vault.unzipBackupFailed', { detail: err instanceof Error ? err.message : String(err) }),
+      )
     }
     const bundleBytes = unzipped['backup-bundle.json']
     if (!bundleBytes) {
-      throw new Error('无效的全库备份压缩包：未找到 backup-bundle.json 清单文件')
+      throw new RsApiError('backup_restore_failed', translate(locale, 'host.vault.invalidBackupZipNoManifest'))
     }
     let bundle: Record<string, unknown>
     try {
       bundle = JSON.parse(strFromU8(bundleBytes)) as Record<string, unknown>
     } catch {
-      throw new Error('备份包内的 backup-bundle.json 解析失败')
+      throw new RsApiError('backup_restore_failed', translate(locale, 'host.vault.invalidBackupZipParseFailed'))
     }
 
     const extractedFiles = new Map<string, Uint8Array>()
@@ -4817,6 +5269,7 @@ export class ReadingSpaceVaultStore {
     return this.importBackupBundle(bundle, {
       mode: options?.mode,
       extractedFiles,
+      locale,
     })
   }
 
@@ -4861,7 +5314,10 @@ export class ReadingSpaceVaultStore {
     return { importedHighlights, exportedHighlights }
   }
 
-  async upsertWebPage(payload: WebPageUpsertPayload): Promise<{
+  async upsertWebPage(
+    payload: WebPageUpsertPayload,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{
     pageId: string
     notePath: string
     annotationCount: number
@@ -4870,24 +5326,30 @@ export class ReadingSpaceVaultStore {
     const page = payload.page
     const syncedAt = new Date().toISOString()
     const activeAnns = (payload.annotations ?? []).filter((a) => a.status === 'active')
+    const defaultClipTitle = translate(locale, 'host.vault.webClipDefaultTitle')
     const bodyLines = [
-      `# ${page.title || '网页剪藏'}`,
+      `# ${page.title || defaultClipTitle}`,
       '',
-      `> 来源：${page.canonicalUrl || page.url}`,
+      translate(locale, 'host.vault.webClipSourceLine', { url: page.canonicalUrl || page.url }),
       '',
       ...(page.pageNote ? [page.pageNote, ''] : []),
-      ...activeAnns.map((a) => `> ${a.quote}${a.comment ? `\n>\n> — 批注：${a.comment}` : ''}\n`),
-      ...(payload.pageSnapshot?.textContent ? ['## 正文快照', '', payload.pageSnapshot.textContent] : []),
+      ...activeAnns.map(
+        (a) =>
+          `> ${a.quote}${a.comment ? translate(locale, 'host.vault.webClipCommentLine', { comment: a.comment }) : ''}\n`,
+      ),
+      ...(payload.pageSnapshot?.textContent
+        ? [translate(locale, 'host.vault.webClipSnapshotHeading'), '', payload.pageSnapshot.textContent]
+        : []),
     ]
 
     const arc = await this.createOrUpdateArchiveDocument({
       id: `arc-web-${hashFilePath(page.pageId || page.url)}`,
-      title: page.title || '网页剪藏',
+      title: page.title || defaultClipTitle,
       author: page.author,
       itemType: 'article',
       sourceUrl: page.canonicalUrl || page.url,
       content: bodyLines.join('\n'),
-      tags: page.tags ?? ['网页剪藏'],
+      tags: page.tags ?? [defaultClipTitle],
     })
 
     for (const ann of activeAnns) {
@@ -4926,7 +5388,10 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async importMarginNotePackage(pkg: MarginNoteExportPackage): Promise<{
+  async importMarginNotePackage(
+    pkg: MarginNoteExportPackage,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{
     ok: true
     markdownPath: string
     importedHighlights: number
@@ -4936,7 +5401,7 @@ export class ReadingSpaceVaultStore {
     if (pkg?.schema !== MARGINNOTE_EXPORT_SCHEMA) {
       throw new Error(`Unsupported MarginNote schema: "${String(pkg?.schema)}"`)
     }
-    await this.initialize()
+    await this.initialize(locale)
     const doc = pkg.documents?.[0]
     const mnDocMd5 = doc?.mnDocMd5 || pkg.excerpts?.[0]?.mnDocMd5 || 'unknown'
     const docTitle = doc?.title || doc?.fileName?.replace(/\.pdf$/i, '') || `PDF-${mnDocMd5.slice(0, 8)}`
@@ -4948,11 +5413,12 @@ export class ReadingSpaceVaultStore {
     const managedLines = [MN_MANAGED_START, '']
     let count = 0
     const now = Date.now()
+    const mnExcerptFallback = translate(locale, 'host.vault.mnExcerptFallback')
 
     for (const ex of excerpts) {
       const noteId = ex.mnNoteId || sha256Hex(`${mnDocMd5}:${ex.text}`).slice(0, 12)
       const card = cardsById.get(noteId)
-      managedLines.push(`### ${card?.title || (ex.range?.startPage ? `P.${ex.range.startPage}` : '摘录')}`)
+      managedLines.push(`### ${card?.title || (ex.range?.startPage ? `P.${ex.range.startPage}` : mnExcerptFallback)}`)
       managedLines.push('', `> ${(ex.text ?? '').trim()}`, '')
       const comments: OptimizedComment[] = (card?.comments ?? [])
         .filter((c) => (c.content ?? '').trim() !== '')
@@ -5010,33 +5476,42 @@ export class ReadingSpaceVaultStore {
    */
   async importWeReadNotes(
     rawText: string,
-    options?: { overrideTitle?: string; overrideAuthor?: string; tags?: string[] },
+    options?: { overrideTitle?: string; overrideAuthor?: string; tags?: string[]; locale?: LocaleId },
   ): Promise<WeReadImportResult> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间导入微信读书笔记')
+      throw new RsApiError('import_failed', translate(locale, 'host.vault.obsidianWeReadImportForbidden'))
     }
-    const preview = parseWeReadExportText(rawText, options?.overrideTitle, options?.overrideAuthor)
+    const preview = parseWeReadExportText(rawText, options?.overrideTitle, options?.overrideAuthor, locale)
     if (preview.entries.length === 0) {
-      throw new Error('未能从输入文本中识别出有效的微信读书划线或想法，请粘贴微信读书「复制到剪贴板」的笔记全文')
+      throw new RsApiError('import_failed', translate(locale, 'host.vault.wereadParseEmpty'))
     }
 
-    await this.initialize()
-    const bookTitle = preview.bookTitle || '微信读书笔记'
+    await this.initialize(locale)
+    const bookTitle = preview.bookTitle || translate(locale, 'host.vault.wereadNotesDefaultTitle')
     const author = preview.author
     const arcId = `arc-weread-${hashFilePath(bookTitle)}`
 
     const chapterGroups = new Map<string, WeReadParsedEntry[]>()
+    const defaultChapter = translate(locale, 'host.vault.wereadDefaultChapter')
     for (const entry of preview.entries) {
-      const ch = entry.chapter || '精选划线与想法'
+      const ch = entry.chapter || defaultChapter
       const arr = chapterGroups.get(ch) ?? []
       arr.push(entry)
       chapterGroups.set(ch, arr)
     }
 
+    const authorPart = author ? translate(locale, 'host.vault.wereadAuthorPart', { author }) : ''
+    const thoughtsPart =
+      preview.thoughtCount > 0 ? translate(locale, 'host.vault.wereadImportThoughtsPart', { count: preview.thoughtCount }) : ''
     const mdLines: string[] = [
       `# ${bookTitle}`,
       '',
-      `> 来源：微信读书笔记导入${author ? ` · 作者：${author}` : ''} · 共 ${preview.highlightCount} 条划线${preview.thoughtCount > 0 ? `、${preview.thoughtCount} 条想法` : ''}`,
+      translate(locale, 'host.vault.wereadImportHeader', {
+        authorPart,
+        highlights: preview.highlightCount,
+        thoughtsPart,
+      }),
       '',
     ]
 
@@ -5045,20 +5520,29 @@ export class ReadingSpaceVaultStore {
       for (const it of items) {
         mdLines.push(`> ${it.quote.replace(/\n/g, '\n> ')}`, '')
         if (it.thought) {
-          mdLines.push(`**想法批注**${it.timestamp ? ` (${it.timestamp})` : ''}：${it.thought}`, '')
+          const datePart = it.timestamp ? ` (${it.timestamp})` : ''
+          mdLines.push(translate(locale, 'host.vault.wereadThoughtLine', { datePart, content: it.thought }), '')
         }
       }
     }
 
     const existing = (await this.readArchivesIndex())[arcId]
+    const summaryThoughts = preview.thoughtCount
+      ? translate(locale, 'host.vault.wereadImportSummaryThoughts', { count: preview.thoughtCount })
+      : ''
     const archive = await this.createOrUpdateArchiveDocument({
       id: arcId,
       title: bookTitle,
       author,
       itemType: 'book',
       sourceUrl: existing?.sourceUrl ?? `weread://book/${encodeURIComponent(bookTitle)}`,
-      summary: `微信读书导入 · ${preview.chapterCount} 个章节 · ${preview.highlightCount} 条划线${preview.thoughtCount ? ` · ${preview.thoughtCount} 条想法` : ''}`,
+      summary: translate(locale, 'host.vault.wereadImportSummary', {
+        chapters: preview.chapterCount,
+        highlights: preview.highlightCount,
+        thoughtsPart: summaryThoughts,
+      }),
       content: mdLines.join('\n'),
+      // i18n-ignore: canonical weread system tag
       tags: [...(existing?.tags ?? []), '微信读书', ...(author ? [author] : []), ...(options?.tags ?? [])],
     })
 
@@ -5096,6 +5580,7 @@ export class ReadingSpaceVaultStore {
             exact: entry.quote,
             chapterTitle: entry.chapter,
           },
+          // i18n-ignore: canonical weread system tag
           tags: ['微信读书', ...(entry.chapter ? [entry.chapter.slice(0, 20)] : [])],
           comments,
         },
@@ -5112,8 +5597,10 @@ export class ReadingSpaceVaultStore {
     }
   }
 
-  async claimLegacyWeReadArchives(accountVid: string): Promise<void> {
-    if (existsSync(join(this.libraryRoot, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
+  async claimLegacyWeReadArchives(accountVid: string, locale: LocaleId = 'zh-CN'): Promise<void> {
+    if (existsSync(join(this.libraryRoot, '.obsidian'))) {
+      throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.wereadSyncStandaloneOnly'))
+    }
     const file = this.resolveSafe(ARCHIVES_INDEX_REL)
     if (!existsSync(file)) return
     const index = JSON.parse(await readFile(file, 'utf8')) as Record<string, ArchiveItem>
@@ -5132,15 +5619,16 @@ export class ReadingSpaceVaultStore {
     bookId: string,
     metadata: Partial<NonNullable<ArchiveItem['wereadMeta']>>,
     tags: string[] = [],
-    details?: Pick<ArchiveItem, 'title' | 'author'>,
+    details?: Partial<Pick<ArchiveItem, 'title' | 'author'>> & { locale?: LocaleId },
   ): Promise<ArchiveItem> {
+    const locale = details?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('微信读书进度只能写入 DSH 独立空间')
+      throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.wereadProgressStandaloneOnly'))
     }
     const index = await this.readArchivesIndex()
     const previous = index[archiveId]
     if (previous?.sourceUrl !== `weread://book-id/${encodeURIComponent(bookId)}`) {
-      throw new Error('本地藏书文献已变更，请刷新微信读书书架')
+      throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.localArchiveChanged'))
     }
     const wereadMeta: NonNullable<ArchiveItem['wereadMeta']> = {
       kind: bookId.startsWith('MP_WXS_') ? 'article' : 'book',
@@ -5165,12 +5653,20 @@ export class ReadingSpaceVaultStore {
     return archive
   }
 
-  async refreshWeReadAccountAvatar(archive: ArchiveItem, bookId: string, avatar: string | null, signal?: AbortSignal): Promise<ArchiveItem> {
-    if (!avatar) return this.refreshWeReadArchiveProgress(archive.id, bookId, { avatarCheckedAt: Date.now() })
+  async refreshWeReadAccountAvatar(
+    archive: ArchiveItem,
+    bookId: string,
+    avatar: string | null,
+    signal?: AbortSignal,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<ArchiveItem> {
+    if (!avatar) {
+      return this.refreshWeReadArchiveProgress(archive.id, bookId, { avatarCheckedAt: Date.now() }, [], { locale })
+    }
     const image = await this.downloadWeReadCover(avatar, signal)
-    if (!image) throw new Error('微信读书公众号头像下载失败')
+    if (!image) throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.wereadAvatarDownloadFailed'))
     const updated = await this.saveArchiveCoverBase64(archive.id, image, true)
-    if (!updated) throw new Error('公众号头像未写入本地藏书文献')
+    if (!updated) throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.wereadAvatarWriteFailed'))
     return updated
   }
 
@@ -5279,13 +5775,15 @@ export class ReadingSpaceVaultStore {
       restoreDismissed?: boolean
       remoteDeletePolicy?: WeReadRemoteDeletePolicy
       signal?: AbortSignal
+      locale?: LocaleId
     },
   ): Promise<WeReadImportResult> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间同步微信读书笔记')
+      throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.obsidianWeReadSyncForbidden'))
     }
-    await this.initialize()
-    const bookTitle = preview.title.trim() || '微信读书笔记'
+    await this.initialize(locale)
+    const bookTitle = preview.title.trim() || translate(locale, 'host.vault.wereadNotesDefaultTitle')
     const author = preview.author?.trim() || undefined
     const restoreDismissed = Boolean(options?.restoreDismissed)
 
@@ -5430,33 +5928,37 @@ export class ReadingSpaceVaultStore {
     const doodleCount = doodleJobs.length
     const textHighlightCount = activeEntries.filter((x) => !x.entry.pencilImageUrl).length
     const headerStats = [
-      `共 ${textHighlightCount} 条划线`,
-      ...(doodleCount > 0 ? [`${doodleCount} 幅涂鸦笔记`] : []),
-      ...(thoughtCount > 0 ? [`${thoughtCount} 条想法`] : []),
-    ].join('、')
+      translate(locale, 'host.vault.wereadStatHighlights', { count: textHighlightCount }),
+      ...(doodleCount > 0 ? [translate(locale, 'host.vault.wereadStatDoodles', { count: doodleCount })] : []),
+      ...(thoughtCount > 0 ? [translate(locale, 'host.vault.wereadStatThoughts', { count: thoughtCount })] : []),
+    ].join(translate(locale, 'host.vault.wereadStatJoiner'))
+
+    const authorPart = author ? translate(locale, 'host.vault.wereadAuthorPart', { author }) : ''
+    const defaultChapter = translate(locale, 'host.vault.wereadDefaultChapter')
+    const doodleAlt = translate(locale, 'host.vault.wereadDoodleAlt')
 
     const buildManagedMarkdownSection = (targetNotePath: string, cards: OptimizedHighlight[]): string => {
       const noteDir = posix.dirname(normalizeRelPath(targetNotePath))
       const lines: string[] = [
         WEREAD_MANAGED_START,
         '',
-        `> 来源：微信读书在线同步${author ? ` · 作者：${author}` : ''} · ${headerStats}`,
+        translate(locale, 'host.vault.wereadSyncHeader', { authorPart, stats: headerStats }),
         '',
       ]
       if (preview.bookReviews?.length) {
-        lines.push('## 整书书评', '')
+        lines.push(translate(locale, 'host.vault.wereadBookReviewsHeading'), '')
         for (const review of preview.bookReviews) {
-          if (review.stars) lines.push(`**推荐评分** ${review.stars} / 5`, '')
+          if (review.stars) lines.push(translate(locale, 'host.vault.wereadReviewStars', { stars: review.stars }), '')
           if (review.text) lines.push(review.text, '')
         }
       }
       if (!activeEntries.length && !preview.bookReviews?.length) {
-        lines.push('本书尚无同步的划线、涂鸦或想法。', '')
+        lines.push(translate(locale, 'host.vault.wereadNoNotesYet'), '')
       }
 
       let lastChapter: string | undefined
       for (const card of cards) {
-        const chapter = card.meta?.chapterTitle || '精选划线与想法'
+        const chapter = card.meta?.chapterTitle || defaultChapter
         if (chapter !== lastChapter) {
           lines.push(`## ${chapter}`, '')
           lastChapter = chapter
@@ -5464,12 +5966,12 @@ export class ReadingSpaceVaultStore {
         const doodleRel = card.meta?.imageAssetPath
         if (doodleRel) {
           const mdHref = noteDir && noteDir !== '.' ? posix.relative(noteDir, doodleRel) : doodleRel
-          lines.push(`![涂鸦笔记](${mdHref})`, '')
+          lines.push(`![${doodleAlt}](${mdHref})`, '')
         }
         lines.push(`> ${card.content.replace(/\n/g, '\n> ')}`, '')
         for (const comment of (card.comments ?? []).filter(isWeReadComment)) {
-          const date = comment.timestamp?.slice(0, 10)
-          lines.push(`**想法批注**${date ? ` (${date})` : ''}：${comment.content}`, '')
+          const datePart = comment.timestamp?.slice(0, 10) ? ` (${comment.timestamp.slice(0, 10)})` : ''
+          lines.push(translate(locale, 'host.vault.wereadThoughtLine', { datePart, content: comment.content }), '')
         }
       }
       const body = lines.slice(1).join('\n').replace(/<!-- reading-space-weread-sync:(start|end) -->/g, '&lt;!-- reading-space-weread-sync:$1 -->')
@@ -5516,7 +6018,18 @@ export class ReadingSpaceVaultStore {
       ? matchedExisting?.progress
       : weReadMeta.progress
 
-    const summaryText = `微信读书 · ${preview.chapterCount} 章 · ${textHighlightCount} 条划线${doodleCount > 0 ? ` · ${doodleCount} 幅涂鸦` : ''} · ${thoughtCount} 条想法${preview.bookReviews?.length ? ` · ${preview.bookReviews.length} 篇书评` : ''}`
+    const doodlesPart =
+      doodleCount > 0 ? translate(locale, 'host.vault.wereadOnlineSummaryDoodles', { count: doodleCount }) : ''
+    const reviewsPart = preview.bookReviews?.length
+      ? translate(locale, 'host.vault.wereadOnlineSummaryReviews', { count: preview.bookReviews.length })
+      : ''
+    const summaryText = translate(locale, 'host.vault.wereadOnlineSummary', {
+      chapters: preview.chapterCount,
+      highlights: textHighlightCount,
+      doodlesPart,
+      thoughts: thoughtCount,
+      reviewsPart,
+    })
 
     await readExistingMarkdown(predictedNotePath)
     let archive = await this.createOrUpdateArchiveDocument({
@@ -5531,8 +6044,11 @@ export class ReadingSpaceVaultStore {
       wereadMeta: weReadMeta,
       summary: summaryText,
       tags: normalizeArchiveTags([
+        // i18n-ignore: canonical weread system tag
         ...(matchedExisting?.tags ?? []).filter((t) => !(doodleCount === 0 && t === '涂鸦笔记')),
+        // i18n-ignore: canonical weread system tag
         '微信读书',
+        // i18n-ignore: canonical weread system tag
         ...(doodleCount > 0 ? ['涂鸦笔记'] : []),
         ...(author ? [author] : []),
         ...tags,
@@ -5633,7 +6149,9 @@ export class ReadingSpaceVaultStore {
         tags: Array.from(
           new Set([
             ...prevTagsCleaned,
+            // i18n-ignore: canonical weread system tag
             '微信读书',
+            // i18n-ignore: canonical weread system tag
             ...(entry.pencilImageUrl || savedDoodleRel ? ['涂鸦笔记'] : []),
             ...(entry.chapter ? [entry.chapter.slice(0, 20)] : []),
           ]),
@@ -5678,7 +6196,7 @@ export class ReadingSpaceVaultStore {
           protectedRemoteDeletedIds = [...await this.protectedWeReadCardIds(newlyStale)]
         }
       } else {
-        const resolved = await this.resolveWeReadRemoteDeletes(candidateStale.map((card) => card.id), policy)
+        const resolved = await this.resolveWeReadRemoteDeletes(candidateStale.map((card) => card.id), policy, { locale })
         removedRemoteDeletedCount = resolved.removedCount
         taggedRemoteDeletedCount = resolved.taggedCount
       }
@@ -5724,6 +6242,7 @@ export class ReadingSpaceVaultStore {
       const overrides = card.meta?.wereadLocalStyleOverride
       return card.cardTitle || card.parentCardId || card.linkedMindMapIds?.length || linked.has(card.id) ||
         card.comments?.some((comment) => !isWeReadComment(comment) || comment.localEdited) ||
+        // i18n-ignore: canonical weread system tag
         card.tags?.some((tag) => !['微信读书', '涂鸦笔记', WEREAD_REMOTE_DELETED_TAG, chapterTag].includes(tag)) ||
         overrides?.style || overrides?.color || (original && (card.style !== original.style || card.color !== original.color))
     }).map((card) => card.id))
@@ -5736,10 +6255,11 @@ export class ReadingSpaceVaultStore {
   async resolveWeReadRemoteDeletes(
     highlightIds: string[],
     action: 'delete' | 'tag',
-    options?: { forceDeleteProtected?: boolean },
+    options?: { forceDeleteProtected?: boolean; locale?: LocaleId },
   ): Promise<{ removedCount: number; taggedCount: number }> {
+    const locale = options?.locale ?? 'zh-CN'
     if (existsSync(join(this.libraryRoot, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库挂载只读保护：请切回 DSH 独立空间处理同步卡片')
+      throw new RsApiError('weread_sync_failed', translate(locale, 'host.vault.obsidianWeReadResolveForbidden'))
     }
     const idSet = new Set(highlightIds.map((x) => x.trim()).filter(Boolean))
     if (idSet.size === 0) return { removedCount: 0, taggedCount: 0 }
@@ -5800,6 +6320,7 @@ export class ReadingSpaceVaultStore {
     isStandaloneMode = true,
     standaloneImportedObsidianCount?: number,
     weReadSecondsByDay: Record<string, number> = {},
+    locale: LocaleId = 'zh-CN',
   ): Promise<ReadingSpaceOverview> {
     const [archives, highlights, quickNotes, synapse, mindMaps, visualCharts, activityDays, lookupMarks, pomodoroHistory] =
       await Promise.all([
@@ -5807,7 +6328,7 @@ export class ReadingSpaceVaultStore {
         this.getAllHighlights(),
         this.listQuickNotes(),
         this.listSynapsePrompts(),
-        this.listMindMaps(),
+        this.listMindMaps(locale),
         this.listVisualCharts(),
         this.getActivityDays(),
         this.listLookupMarks(),
@@ -5863,8 +6384,10 @@ export class ReadingSpaceVaultStore {
           ? highlights.filter((h) => h.sourceKind === 'obsidian').length
           : 0
 
+    const vocabLookupMarks = lookupMarks.filter((mark) => mark.inVocabBook !== false)
+
     return {
-      libraryName: this.getLibraryName(),
+      libraryName: this.getLibraryName(locale),
       activeLibraryPath: this.libraryRoot,
       isStandaloneMode,
       totalArchives: archives.length,
@@ -5878,8 +6401,8 @@ export class ReadingSpaceVaultStore {
       totalSynapseItems: synapse.length,
       totalMindMaps: mindMaps.length,
       totalVisualCharts: visualCharts.length,
-      totalLookupMarks: lookupMarks.length,
-      dueLookupMarks: lookupMarks.filter((mark) => isLookupMarkDue(mark, Date.now())).length,
+      totalLookupMarks: vocabLookupMarks.length,
+      dueLookupMarks: vocabLookupMarks.filter((mark) => isLookupMarkDue(mark, Date.now())).length,
       pomodoroHistory: pomodoroHistory.slice(0, 60),
       streakDays: activeDaysCount,
       activityDays: combinedActivity,

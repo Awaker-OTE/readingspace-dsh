@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
+import { DEFAULT_NOTE_ORGANIZER_SETTINGS, normalizeNoteOrganizerSettings } from '../core/note-organizer.ts'
 import {
   DEFAULT_READING_SPACE_BRIDGE_PORT,
   normalizeReadingStatusStyles,
@@ -28,8 +29,10 @@ import {
   type HomeWidgetSize,
   type IconStyle,
   type IntegrationsConfig,
+  type LanguagePreference,
   type MindCardStyle,
   type MiniDockChatCorner,
+  type NoteOrganizerSettings,
   type QuickQueryTemplate,
   type ReadingSpacePluginConfig,
   type ReadingStatusStylesConfig,
@@ -45,6 +48,7 @@ import {
 } from '../core/types.ts'
 import { DEFAULT_COLOR_LABELS, normalizeHighlightPalette } from '../core/highlight-palette.ts'
 import { atomicWriteUtf8, ReadingSpaceVaultStore } from '../core/vault-store.ts'
+import { LOCALES, normalizeLocaleId, translate, type LocaleId } from '../i18n/engine.ts'
 
 export { DEFAULT_COLOR_LABELS, normalizeHighlightPalette }
 
@@ -67,6 +71,7 @@ const VALID_HEATMAP_PALETTES = new Set<HeatmapPaletteId>([
   'theme',
 ])
 const VALID_COLOR_MODES = new Set<RsColorMode>(['auto', 'light', 'dark'])
+const VALID_LANGUAGES = new Set<LanguagePreference>(['auto', 'zh-CN', 'en', 'ja'])
 const VALID_BUTTON_MODES = new Set<ButtonDisplayMode>(['both', 'icon', 'text'])
 const VALID_ARCHIVE_VIEW_MODES = new Set<ArchiveViewMode>(['card', 'list'])
 const VALID_ARCHIVE_CARD_STYLES = new Set<ArchiveCardStyle>(['gallery', 'classic'])
@@ -263,135 +268,86 @@ function normalizeSelectionToolbarRows(value: unknown): ReadingSpacePluginConfig
   return value === 1 || value === 2 || value === 3 ? value : 'auto'
 }
 
-export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = [
-  {
-    id: 'quick-explain',
-    label: '快速解释',
-    shortLabel: '快解',
-    icon: 'lightbulb',
-    engine: 'fast-llm',
-    builtin: true,
-    enabled: true,
-    prompt: `你是一名严谨的中文写作与知识讲解助手。请对【选中文字】做“10 秒快速解释”，输出言简意赅、信息密度高，不要空话。
-
-工作规则：
-1) 先判断【选中文字】更像“术语/概念”还是“句子/观点”：若为术语以名词解释为主；若为句子以核心主张与逻辑为主。
-2) 严格遵循以下四行 Markdown 列表（缺项写“无”）：
-- **总结**：<不超过 30 字的一句话点破>
-- **解释**：<2-3 句，给出在当前语境中的直观含义与作用>
-- **要点**：<2-3 条关键递进或隐含前提>
-- **例子**：<1 个贴合上下文的具象类比或示例>
-
-【书名/来源】{bookTitle} ({location})
-【选中文字】
-{selectedText}
-
-【邻近上下文】
-{context}`,
-  },
-  {
-    id: 'quick-translate',
-    label: '快捷翻译',
-    shortLabel: '快译',
-    icon: 'globe',
-    engine: 'fast-llm',
-    builtin: true,
-    enabled: true,
-    prompt: `你是一个专业的学术与出版级双语翻译助手。请按规则翻译【选中文字】：
-1) 英文默认译为地道流畅的中文；中文默认译为自然精准的英文。
-2) 若输入是单个英文单词、复合词或短语：仅输出音标 + 1-3 条最贴合当前上下文的中文释义（按常用度排序）。
-3) 若输入来自 PDF/EPUB 出现断行连字符或疑似粘连词（如 Massmarket），先自动还原（mass market）再给出准确译文。
-4) 直接输出译文结果，不要复述原文，不要输出多余寒暄。
-
-【邻近语境参考】{context}
-【选中文字】
-{selectedText}`,
-  },
-  {
-    id: 'word-detail',
-    label: '单词详解',
-    shortLabel: '词典',
-    icon: 'reader',
-    engine: 'fast-llm',
-    builtin: true,
-    enabled: true,
-    prompt: `请作为深度英汉词典助手，结合上下文解析词汇/短语「{selectedText}」（若为中文概念则给出英文对译术语与学术溯源）：
-- **核心释义**：标注词性，按常用度分组列出义项（高亮本句命中的义项）
-- **词源与构词**：50 字内说明词根词缀或演变脉络
-- **高频搭配**：列出 3-4 个典型短语搭配及简译
-- **近反义辨析**：列出 2-3 个近义词并一句话点出微妙差异
-
-【所在原句/上下文】{context}`,
-  },
-  {
-    id: 'syntax-tree',
-    label: '句法拆解',
-    shortLabel: '句法',
-    icon: 'syntax',
-    engine: 'fast-llm',
-    builtin: true,
-    enabled: true,
-    prompt: `请对下面的长难句进行精炼中文直译与句法成分拆解，并使用纵向对齐的 ASCII 树形图呈现主干与修饰链：
-1) 先给出一句地道流畅的参考译文。
-2) 用代码块输出 ASCII 句法树（使用 ├─、└─、│ 标注【主/谓/宾/定语从句/状语/插入语】及修饰指向）。
-3) 提炼 1-2 个值得积累的句式或固定搭配。
-
-【目标句子】
-{selectedText}`,
-  },
-  {
-    id: 'knowledge-link',
-    label: '全库关联',
-    shortLabel: '关联',
-    icon: 'puzzle',
-    engine: 'dsh-agent',
-    builtin: true,
-    enabled: true,
-    prompt: `请先调用 rs_search_knowledge 工具检索我 ReadingSpace 知识库中与以下选段相关的历史高亮卡片、闪念速记或思维导图节点（必要时也可调用 rs_read_document 查看本书《{bookTitle}》上下文），然后给出：
-1) **跨书/跨卡片呼应**：这段话与我过去积累的哪些观点形成印证、补充或张力冲突？
-2) **延伸追问**：提出 1-2 个值得进一步探究或加入思维导图的核心问题。
-
-【当前来源】《{bookTitle}》({location})
-【选中原句】
-{selectedText}
-【上下文】
-{context}`,
-  },
-  {
-    id: 'card-explain',
-    label: '批注解释',
-    shortLabel: '批注解释',
-    icon: 'messageSquare',
-    engine: 'fast-llm',
-    builtin: true,
-    enabled: true,
-    hiddenInCapsule: true,
-    prompt: `你是一名深度阅读批注导师。请针对下面这张阅读器页边批注卡的原句给出精炼、有洞察力的解读（用于直接保存为卡片 AI 批注）：
-- **核心论点**：用一句话提炼该标注句的关键命题或隐含前提
-- **深度阐释**：结合书籍语境补充机制解释、反例边界或实践启示（2-3 句，直接输出干货）
-
-【所属文献】《{bookTitle}》({location})
-【标注原句】
-{selectedText}`,
-  },
-]
-
-export const DEFAULT_AI_PROMPTS: AiPromptsConfig = {
-  mindMapAutoGenPrompt: `请根据以下《{bookTitle}》{scopeLabel}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。
-
-生成规则：
-1) 顺序与原文章节/段落逻辑一致，包含 5 至 9 个一级分支，每个一级分支包含 2 至 5 个二级子节点（必要时可含第三层）。
-2) 每个节点的 text 凝练有力（不超过 18 字），note 提供一句高信息密度补充说明或核心证据（不超过 48 字）。
-3) 只输出合法 JSON 对象本身，不要输出多余说明文字。
-
-【原文内容】：
-{sourceText}`,
-  reviewQuizPrompt:
-    '请围绕这张旧摘录卡片向我提出 2 个苏格拉底式思考问题，检验我是否真正内化。',
-  mindMapCollabPrompt:
-    '请审阅我的这张知识导图，指出逻辑盲点或可以用 rs_upsert_mindmap 帮我扩充深化分支。',
-  quoteFollowUpPrefix: '追问：',
+export function getLocalizedDefaultQuickTemplates(locale: LocaleId = 'zh-CN'): QuickQueryTemplate[] {
+  const q = LOCALES[locale].host.config.quickTemplates
+  return [
+    {
+      id: 'quick-explain',
+      label: q.quickExplainLabel,
+      shortLabel: q.quickExplainShort,
+      icon: 'lightbulb',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: q.quickExplainPrompt,
+    },
+    {
+      id: 'quick-translate',
+      label: q.quickTranslateLabel,
+      shortLabel: q.quickTranslateShort,
+      icon: 'globe',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: q.quickTranslatePrompt,
+    },
+    {
+      id: 'word-detail',
+      label: q.wordDetailLabel,
+      shortLabel: q.wordDetailShort,
+      icon: 'reader',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: q.wordDetailPrompt,
+    },
+    {
+      id: 'syntax-tree',
+      label: q.syntaxTreeLabel,
+      shortLabel: q.syntaxTreeShort,
+      icon: 'syntax',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: q.syntaxTreePrompt,
+    },
+    {
+      id: 'knowledge-link',
+      label: q.knowledgeLinkLabel,
+      shortLabel: q.knowledgeLinkShort,
+      icon: 'puzzle',
+      engine: 'dsh-agent',
+      builtin: true,
+      enabled: true,
+      prompt: q.knowledgeLinkPrompt,
+    },
+    {
+      id: 'card-explain',
+      label: q.cardExplainLabel,
+      shortLabel: q.cardExplainShort,
+      icon: 'messageSquare',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      hiddenInCapsule: true,
+      prompt: q.cardExplainPrompt,
+    },
+  ]
 }
+
+export function getLocalizedDefaultPrompts(locale: LocaleId = 'zh-CN'): AiPromptsConfig {
+  const p = LOCALES[locale].host.config.aiPrompts
+  return {
+    mindMapAutoGenPrompt: p.mindMapAutoGenPrompt,
+    reviewQuizPrompt: p.reviewQuizPrompt,
+    mindMapCollabPrompt: p.mindMapCollabPrompt,
+    quoteFollowUpPrefix: p.quoteFollowUpPrefix,
+  }
+}
+
+export const DEFAULT_QUICK_QUERY_TEMPLATES: QuickQueryTemplate[] = getLocalizedDefaultQuickTemplates('zh-CN')
+
+export const DEFAULT_AI_PROMPTS: AiPromptsConfig = getLocalizedDefaultPrompts('zh-CN')
 
 export const DEFAULT_TTS_CONFIG: TtsEngineConfig = {
   provider: 'edge',
@@ -425,6 +381,12 @@ export function normalizeButtonDisplayMode(v: unknown): ButtonDisplayMode {
   return typeof v === 'string' && VALID_BUTTON_MODES.has(v as ButtonDisplayMode)
     ? (v as ButtonDisplayMode)
     : 'both'
+}
+
+export function normalizeLanguage(v: unknown): LanguagePreference {
+  return typeof v === 'string' && VALID_LANGUAGES.has(v as LanguagePreference)
+    ? (v as LanguagePreference)
+    : 'auto'
 }
 
 export function normalizeColorLabels(v: unknown, base: ColorLabelsConfig = DEFAULT_COLOR_LABELS): ColorLabelsConfig {
@@ -477,11 +439,15 @@ export class ReadingSpaceConfigManager {
     const explicitLib = overrides?.standaloneLibraryPath?.trim()
       ? resolve(overrides.standaloneLibraryPath.trim())
       : ''
-    this.configFilePath =
-      process.env.NODE_TEST_CONTEXT !== undefined &&
-      !process.env.DSH_HOME?.trim() &&
+    const resolvedTmpRoot = resolve(tmpdir())
+    const isExplicitTempLib =
       explicitLib !== '' &&
-      explicitLib !== resolve(this.defaultSpacePath)
+      (explicitLib === resolvedTmpRoot || explicitLib.startsWith(`${resolvedTmpRoot}/`) || explicitLib.startsWith(`${resolvedTmpRoot}\\`))
+    this.configFilePath =
+      ((process.env.NODE_TEST_CONTEXT !== undefined || isExplicitTempLib) &&
+        !process.env.DSH_HOME?.trim() &&
+        explicitLib !== '' &&
+        explicitLib !== resolve(this.defaultSpacePath))
         ? join(explicitLib, '.reading-space', 'test-config-v2.json')
         : getPluginConfigV2Path()
 
@@ -510,6 +476,7 @@ export class ReadingSpaceConfigManager {
         ? resolve(overrides.standaloneLibraryPath.trim())
         : this.defaultSpacePath,
       defaultPresentation: overrides?.defaultPresentation ?? 'workspace',
+      language: normalizeLanguage(overrides?.language),
       uiSkin: normalizeRsSkin(overrides?.uiSkin),
       theme: normalizeRsTheme(overrides?.theme),
       colorMode: normalizeRsColorMode(overrides?.colorMode),
@@ -577,6 +544,7 @@ export class ReadingSpaceConfigManager {
       quickQueryModelOverride: normalizeModelRoute(overrides?.quickQueryModelOverride),
       mindMapModelOverride: normalizeModelRoute(overrides?.mindMapModelOverride),
       aiPrompts: { ...DEFAULT_AI_PROMPTS, ...(overrides?.aiPrompts ?? {}) },
+      noteOrganizer: normalizeNoteOrganizerSettings(overrides?.noteOrganizer, DEFAULT_NOTE_ORGANIZER_SETTINGS),
       integrations: defaultIntegrations,
     }
     this.activeStore = this.buildActiveStore()
@@ -615,6 +583,7 @@ export class ReadingSpaceConfigManager {
   getConfig(): ReadingSpacePluginConfig {
     return {
       ...this.config,
+      language: normalizeLanguage(this.config.language),
       chatAliases: normalizeChatAliases(this.config.chatAliases),
       chatPrompts: normalizeChatPrompts(this.config.chatPrompts),
       chatIntegration: this.getChatIntegration(),
@@ -685,6 +654,7 @@ export class ReadingSpaceConfigManager {
         ? { ...this.config.mindMapModelOverride }
         : null,
       aiPrompts: { ...this.config.aiPrompts },
+      noteOrganizer: normalizeNoteOrganizerSettings(this.config.noteOrganizer, DEFAULT_NOTE_ORGANIZER_SETTINGS),
       integrations: { ...this.config.integrations },
     }
   }
@@ -705,9 +675,9 @@ export class ReadingSpaceConfigManager {
     return new ReadingSpaceVaultStore(absStandalone, { allowStandaloneSeed: false, requireExistingRoot: this.existingLibraryOnly })
   }
 
-  getStandaloneLibraryError(): string | undefined {
+  getStandaloneLibraryError(locale: LocaleId = 'zh-CN'): string | undefined {
     try {
-      this.getStandaloneStore().getLibraryPath()
+      this.getStandaloneStore().getLibraryPath(locale)
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
@@ -777,7 +747,10 @@ export class ReadingSpaceConfigManager {
     }
 
     this.activeStore = this.buildActiveStore()
-    if (!this.isStandaloneMode() || !this.getStandaloneLibraryError()) await this.activeStore.initialize()
+    const seedLocale = normalizeLocaleId(this.config.language) ?? 'zh-CN'
+    if (!this.isStandaloneMode() || !this.getStandaloneLibraryError(seedLocale)) {
+      await this.activeStore.initialize(seedLocale)
+    }
     return this.getConfig()
   }
 
@@ -787,6 +760,7 @@ export class ReadingSpaceConfigManager {
     chatIntegration?: ReadingSpacePluginConfig['chatIntegration']
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    language?: LanguagePreference
     uiSkin?: RsSkinId
     theme?: RsThemeId
     colorMode?: RsColorMode
@@ -830,6 +804,7 @@ export class ReadingSpaceConfigManager {
     quickQueryModelOverride?: DshModelRoute | null
     mindMapModelOverride?: DshModelRoute | null
     aiPrompts?: Partial<AiPromptsConfig>
+    noteOrganizer?: Partial<NoteOrganizerSettings>
     integrations?: Partial<IntegrationsConfig>
   }): Promise<ReadingSpacePluginConfig> {
     const previousChatIntegration = this.config.chatIntegration
@@ -869,6 +844,9 @@ export class ReadingSpaceConfigManager {
     }
     if (patch.defaultPresentation === 'workspace' || patch.defaultPresentation === 'companion') {
       this.config.defaultPresentation = patch.defaultPresentation
+    }
+    if (patch.language !== undefined && VALID_LANGUAGES.has(patch.language)) {
+      this.config.language = patch.language
     }
     if (patch.uiSkin !== undefined && VALID_SKINS.has(patch.uiSkin)) {
       this.config.uiSkin = patch.uiSkin
@@ -1022,10 +1000,12 @@ export class ReadingSpaceConfigManager {
         .map((t): QuickQueryTemplate => {
           const rawShort = t.shortLabel?.trim() || t.label.trim().slice(0, 4)
           const normalizedShort =
+            // i18n-ignore: legacy config short-label migration
             t.id === 'quick-translate' && rawShort === '翻译'
-              ? '快译'
-              : t.id === 'knowledge-link' && rawShort === '关联(Agent)'
-                ? '关联'
+              ? translate('zh-CN', 'host.config.quickTemplates.quickTranslateShort')
+              : // i18n-ignore: legacy config short-label migration
+                t.id === 'knowledge-link' && rawShort === '关联(Agent)'
+                ? translate('zh-CN', 'host.config.quickTemplates.knowledgeLinkShort')
                 : rawShort
           return {
             id: t.id.trim(),
@@ -1089,8 +1069,14 @@ export class ReadingSpaceConfigManager {
         quoteFollowUpPrefix:
           typeof inc.quoteFollowUpPrefix === 'string'
             ? inc.quoteFollowUpPrefix.slice(0, 80)
-            : cur.quoteFollowUpPrefix ?? '追问：',
+            : cur.quoteFollowUpPrefix ?? LOCALES['zh-CN'].host.config.aiPrompts.quoteFollowUpPrefix,
       }
+    }
+    if (patch.noteOrganizer && typeof patch.noteOrganizer === 'object') {
+      this.config.noteOrganizer = normalizeNoteOrganizerSettings(
+        patch.noteOrganizer,
+        normalizeNoteOrganizerSettings(this.config.noteOrganizer, DEFAULT_NOTE_ORGANIZER_SETTINGS),
+      )
     }
     if (patch.integrations && typeof patch.integrations === 'object') {
       const inc = patch.integrations

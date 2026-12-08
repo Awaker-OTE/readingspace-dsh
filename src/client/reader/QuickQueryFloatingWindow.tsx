@@ -2,11 +2,19 @@ import MarkdownIt from 'markdown-it'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   DshModelRoute,
+  LookupMarkRecord,
   OnlineDictionaryResult,
   OnlineDictionarySourceId,
   QuickQueryEngineMode,
   QuickQueryTemplate,
 } from '../../core/types.ts'
+import {
+  getResolvedLocale,
+  LOCALE_IDS,
+  translate,
+  useI18n,
+  type ResolvedLocaleId,
+} from '../../i18n/index.ts'
 import { CLIENT_DEFAULT_QUICK_TEMPLATES, rsApi, streamReadingSpaceQuery } from '../api.ts'
 import { ICON_REGISTRY, RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
@@ -32,28 +40,85 @@ function readPreferredDictSource(): DictTabMode {
   return 'youdao'
 }
 
-function formatOnlineDictMarkdown(res: OnlineDictionaryResult): string {
+const BUILTIN_TEMPLATE_I18N_MAP = {
+  'quick-explain': {
+    full: 'reader.quickQuery.builtinTemplates.quickExplain',
+    short: 'reader.quickQuery.builtinTemplates.quickExplainShort',
+  },
+  'quick-translate': {
+    full: 'reader.quickQuery.builtinTemplates.quickTranslate',
+    short: 'reader.quickQuery.builtinTemplates.quickTranslateShort',
+  },
+  'word-detail': {
+    full: 'reader.quickQuery.builtinTemplates.wordDetail',
+    short: 'reader.quickQuery.builtinTemplates.wordDetailShort',
+  },
+  'syntax-tree': {
+    full: 'reader.quickQuery.builtinTemplates.syntaxTree',
+    short: 'reader.quickQuery.builtinTemplates.syntaxTreeShort',
+  },
+  'knowledge-link': {
+    full: 'reader.quickQuery.builtinTemplates.knowledgeLink',
+    short: 'reader.quickQuery.builtinTemplates.knowledgeLinkShort',
+  },
+  'card-explain': {
+    full: 'reader.quickQuery.builtinTemplates.cardExplain',
+    short: 'reader.quickQuery.builtinTemplates.cardExplainShort',
+  },
+} as const
+
+type BuiltinTemplateKey = keyof typeof BUILTIN_TEMPLATE_I18N_MAP
+
+function resolveQuickTemplateLabels(
+  tpl: QuickQueryTemplate | undefined,
+  locale: ResolvedLocaleId,
+): { full: string; short: string } {
+  if (!tpl) {
+    const fallback = translate(locale, 'reader.quickQuery.quickQueryFallbackName')
+    return { full: fallback, short: fallback }
+  }
+  const entry = Object.hasOwn(BUILTIN_TEMPLATE_I18N_MAP, tpl.id)
+    ? BUILTIN_TEMPLATE_I18N_MAP[tpl.id as BuiltinTemplateKey]
+    : undefined
+  if (!entry) {
+    const full = tpl.label || translate(locale, 'reader.quickQuery.quickQueryFallbackName')
+    return { full, short: tpl.shortLabel || full }
+  }
+  const defaultFulls = new Set<string>(LOCALE_IDS.map((l) => translate(l, entry.full)))
+  const defaultShorts = new Set<string>(LOCALE_IDS.map((l) => translate(l, entry.short)))
+  const rawFull = (tpl.label || '').trim()
+  const rawShort = (tpl.shortLabel || '').trim()
+  const full = !rawFull || defaultFulls.has(rawFull) ? translate(locale, entry.full) : rawFull
+  const short =
+    !rawShort || defaultShorts.has(rawShort) || defaultFulls.has(rawShort)
+      ? translate(locale, entry.short)
+      : rawShort
+  return { full, short }
+}
+
+function formatOnlineDictMarkdown(res: OnlineDictionaryResult, locale: ResolvedLocaleId = getResolvedLocale()): string {
   if (res.markdown && res.markdown.trim()) return res.markdown
   const lines: string[] = [`### ${res.word}`]
   if (res.ipas.length > 0) lines.push(res.ipas.join('  ·  '))
 
+  const sep = translate(locale, 'reader.quickQuery.dictMdMeaningSep')
   if (res.senses.length > 0) {
-    lines.push('\n**释义**')
+    lines.push(`\n${translate(locale, 'reader.quickQuery.dictMdSenses')}`)
     for (const s of res.senses) {
-      lines.push(`- ${s.pos ? `**${s.pos}** ` : ''}${s.meanings.join('；')}`)
+      lines.push(`- ${s.pos ? `**${s.pos}** ` : ''}${s.meanings.join(sep)}`)
     }
   }
   if (res.inflections && res.inflections.length > 0) {
-    lines.push(`\n**词形变化**：${res.inflections.join(' · ')}`)
+    lines.push(`\n${translate(locale, 'reader.quickQuery.dictMdInflections', { items: res.inflections.join(' · ') })}`)
   }
   if (res.phrases && res.phrases.length > 0) {
-    lines.push('\n**常用短语**')
+    lines.push(`\n${translate(locale, 'reader.quickQuery.dictMdPhrases')}`)
     for (const p of res.phrases.slice(0, 6)) {
       lines.push(`- ${p}`)
     }
   }
   if (res.examples && res.examples.length > 0) {
-    lines.push('\n**双语例句**')
+    lines.push(`\n${translate(locale, 'reader.quickQuery.dictMdExamples')}`)
     for (const ex of res.examples.slice(0, 4)) {
       lines.push(`- ${ex}`)
     }
@@ -87,6 +152,7 @@ export function QuickQueryPanelBody({
   onInsertToComposer,
   onSavedArtifact,
 }: QuickQueryPanelBodyProps) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const queryCtx = ui.quickQuery
 
@@ -114,8 +180,63 @@ export function QuickQueryPanelBody({
   const [errorText, setErrorText] = useState<string | null>(null)
   const [toolSteps, setToolSteps] = useState<Array<{ tool: string; status: string; summary: string }>>([])
   const [followUp, setFollowUp] = useState('')
+  const [syncedComments, setSyncedComments] = useState<Array<{ highlightId: string; commentId: string }>>([])
+  const [activeLookupMark, setActiveLookupMark] = useState<LookupMarkRecord | null>(null)
+  const activeLookupMarkRef = useRef<LookupMarkRecord | null>(null)
+  activeLookupMarkRef.current = activeLookupMark
   const abortRef = useRef<AbortController | null>(null)
   const lastLaunchSeqRef = useRef<number>(-1)
+
+  const syncActiveLookupMark = useCallback(
+    (mark: LookupMarkRecord | null) => {
+      setActiveLookupMark(mark)
+      uiStore.setActiveQueryLookupMark(mark)
+    },
+    [uiStore],
+  )
+
+  useEffect(() => {
+    return () => {
+      uiStore.setActiveQueryLookupMark(null)
+    }
+  }, [uiStore])
+
+  // Keep `activeLookupMark` synced with backend lookup list (handles deletes/undos/toggles from reader toolbar or sidebar)
+  useEffect(() => {
+    if (!queryCtx?.selectedText) {
+      syncActiveLookupMark(null)
+      return
+    }
+    let cancelled = false
+    const normTerm = queryCtx.selectedText.trim().replace(/\s+/g, ' ').toLowerCase()
+    const targetFilePath = queryCtx.filePath || 'QuickQuery'
+    void rsApi
+      .listLookupMarks(queryCtx.filePath)
+      .then((res) => {
+        if (cancelled) return
+        const found =
+          (queryCtx.existingLookupMarkId
+            ? res.marks.find((m) => m.id === queryCtx.existingLookupMarkId)
+            : undefined) ??
+          res.marks.find(
+            (m) =>
+              m.filePath === targetFilePath &&
+              m.term.trim().replace(/\s+/g, ' ').toLowerCase() === normTerm,
+          ) ??
+          null
+        syncActiveLookupMark(found)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [
+    queryCtx?.existingLookupMarkId,
+    queryCtx?.filePath,
+    queryCtx?.selectedText,
+    ui.refreshTick,
+    syncActiveLookupMark,
+  ])
 
   const selectedTpl = useMemo(
     () => allTemplates.find((t) => t.id === selectedTplId) ?? capsuleTemplates[0] ?? allTemplates[0],
@@ -144,13 +265,26 @@ export function QuickQueryPanelBody({
   const activeModelOverride = resolveEffectiveOverrideForTpl(selectedTplId)
 
   const sedimentLookupIfEligible = useCallback(
-    (fullText: string, tplId: string) => {
+    (
+      fullText: string,
+      tplId: string,
+      options?: { forceAttach?: boolean; forceInVocabBook?: boolean },
+    ) => {
       if (!queryCtx?.selectedText || !queryCtx.filePath) return
       const full = fullText.trim()
       const sel = queryCtx.selectedText.trim()
+      const shouldAttach = options?.forceAttach ?? (ui.readerPrefs?.fusionCardEnabled !== false)
+      const autoUnderline = ui.readerPrefs?.autoUnderlineOnLookup !== false
+      const autoAddVocab = ui.readerPrefs?.autoAddLookupToVocabBook === true
+      const existing = activeLookupMarkRef.current
+      const shouldPersist =
+        Boolean(options?.forceInVocabBook) ||
+        autoAddVocab ||
+        shouldAttach ||
+        autoUnderline
       if (
         full &&
-        (ui.readerPrefs?.fusionCardEnabled !== false || tplId === 'word-detail') &&
+        shouldPersist &&
         sel.length >= 1 &&
         sel.length <= 120
       ) {
@@ -159,8 +293,18 @@ export function QuickQueryPanelBody({
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 150)
+        // Only enroll into Vocab Book when user opted in or explicitly promoted; keep existing enrolled entries enrolled.
+        const nextInVocabBook =
+          options?.forceInVocabBook !== undefined
+            ? options.forceInVocabBook
+            : autoAddVocab
+              ? true
+              : existing
+                ? existing.inVocabBook !== false
+                : false
         void rsApi
           .upsertLookupMark({
+            id: existing?.id,
             filePath: queryCtx.filePath,
             archiveId: queryCtx.archiveId,
             sourceTitle: queryCtx.bookTitle,
@@ -171,16 +315,31 @@ export function QuickQueryPanelBody({
             sentence: queryCtx.context?.slice(0, 220),
             chapterIndex: queryCtx.meta?.chapterIndex,
             pageNumber: queryCtx.meta?.pageStart,
-            attachFusionToHighlight: ui.readerPrefs?.fusionCardEnabled !== false,
+            inVocabBook: nextInVocabBook,
+            attachFusionToHighlight: shouldAttach,
           })
-          .then(() => {
+          .then((res) => {
+            if (res?.mark) {
+              syncActiveLookupMark(res.mark)
+            }
+            if (Array.isArray(res?.syncedComments) && res.syncedComments.length > 0) {
+              setSyncedComments((prev) => [...prev, ...res.syncedComments!])
+            }
             uiStore.bumpRefresh()
             onSavedArtifact?.()
           })
           .catch(() => {})
       }
     },
-    [queryCtx, ui.readerPrefs?.fusionCardEnabled, uiStore, onSavedArtifact],
+    [
+      queryCtx,
+      ui.readerPrefs?.fusionCardEnabled,
+      ui.readerPrefs?.autoUnderlineOnLookup,
+      ui.readerPrefs?.autoAddLookupToVocabBook,
+      syncActiveLookupMark,
+      uiStore,
+      onSavedArtifact,
+    ],
   )
 
   const runOnlineDictQuery = useCallback(
@@ -204,12 +363,21 @@ export function QuickQueryPanelBody({
         if (ctrl.signal.aborted) return
         setDictResult(result)
         if (result.found) {
-          const md = formatOnlineDictMarkdown(result)
+          const curLocale = getResolvedLocale()
+          const md = formatOnlineDictMarkdown(result, curLocale)
           setAnswerMd(md)
-          setModelLabel(result.sourceName || (source === 'youdao' ? '有道词典' : 'Bing 词典'))
+          setModelLabel(
+            result.sourceName ||
+              translate(curLocale, source === 'youdao' ? 'reader.quickQuery.dictYoudao' : 'reader.quickQuery.dictBing'),
+          )
           sedimentLookupIfEligible(md, 'word-detail')
         } else {
-          setDictError(result.markdown || `未在${source === 'youdao' ? '有道词典' : 'Bing 词典'}中查到该词条`)
+          const curLocale = getResolvedLocale()
+          const srcName = translate(
+            curLocale,
+            source === 'youdao' ? 'reader.quickQuery.dictYoudao' : 'reader.quickQuery.dictBing',
+          )
+          setDictError(result.markdown || translate(curLocale, 'reader.quickQuery.dictNotFoundInSource', { source: srcName }))
         }
       } catch (err) {
         if (!ctrl.signal.aborted) {
@@ -246,7 +414,10 @@ export function QuickQueryPanelBody({
       if (!opts.followUpQuestion) {
         setAnswerMd('')
       } else {
-        setAnswerMd((prev) => `${prev}\n\n---\n**追问：${opts.followUpQuestion}**\n\n`)
+        const divider = translate(getResolvedLocale(), 'reader.quickQuery.followUpDivider', {
+          question: opts.followUpQuestion,
+        })
+        setAnswerMd((prev) => `${prev}\n\n${divider}\n\n`)
       }
 
       const routeToUse = ui.quickQueryUnifiedModel
@@ -319,6 +490,7 @@ export function QuickQueryPanelBody({
   useEffect(() => {
     if (!queryCtx || queryCtx.requestSeq === lastLaunchSeqRef.current) return
     lastLaunchSeqRef.current = queryCtx.requestSeq
+    setSyncedComments([])
 
     const defaultTpl =
       queryCtx.templateId ||
@@ -333,12 +505,55 @@ export function QuickQueryPanelBody({
     setSelectedTplId(nextTplId)
     setEngineMode(nextMode)
 
+    // When clicking an existing dashed lookup mark in the reader, immediately display saved definition first
+    if (queryCtx.existingLookupMarkId) {
+      let cancelled = false
+      void rsApi
+        .listLookupMarks(queryCtx.filePath)
+        .then((res) => {
+          if (cancelled) return
+          const existing = res.marks.find((m) => m.id === queryCtx.existingLookupMarkId) ?? null
+          if (existing) {
+            syncActiveLookupMark(existing)
+            const savedBody = (existing.detailMd || existing.brief || '').trim()
+            if (savedBody) {
+              abortRef.current?.abort()
+              setStreaming(false)
+              setDictLoading(false)
+              setDictResult(null)
+              setDictError(null)
+              setErrorText(null)
+              setToolSteps([])
+              setAnswerMd(savedBody)
+              setModelLabel(translate(getResolvedLocale(), 'reader.quickQuery.savedDefinitionLabel'))
+              return
+            }
+          }
+          if (nextTplId === 'word-detail' && dictSource !== 'ai') {
+            void runOnlineDictQuery(dictSource)
+          } else {
+            void runStreamQuery({ tplId: nextTplId, mode: nextMode })
+          }
+        })
+        .catch(() => {
+          if (cancelled) return
+          if (nextTplId === 'word-detail' && dictSource !== 'ai') {
+            void runOnlineDictQuery(dictSource)
+          } else {
+            void runStreamQuery({ tplId: nextTplId, mode: nextMode })
+          }
+        })
+      return () => {
+        cancelled = true
+      }
+    }
+
     if (nextTplId === 'word-detail' && dictSource !== 'ai') {
       void runOnlineDictQuery(dictSource)
     } else {
       void runStreamQuery({ tplId: nextTplId, mode: nextMode })
     }
-  }, [queryCtx, allTemplates, capsuleTemplates, dictSource, runOnlineDictQuery, runStreamQuery])
+  }, [queryCtx, allTemplates, capsuleTemplates, dictSource, runOnlineDictQuery, runStreamQuery, syncActiveLookupMark])
 
   useEffect(() => {
     return () => {
@@ -349,7 +564,7 @@ export function QuickQueryPanelBody({
   if (!queryCtx) {
     return (
       <div style={{ padding: 16, fontSize: 12.5, color: 'var(--rs-ink-3)' }}>
-        在阅读器（Markdown / EPUB / PDF）或 DeepSeek 对话气泡中划选任意词汇或句子，点击「快解」「快译」或「词典」即可在此开启即时查词与流式伴读。
+        {t('reader.quickQuery.emptyHint')}
       </div>
     )
   }
@@ -434,7 +649,7 @@ export function QuickQueryPanelBody({
     await rsApi.upsertHighlight({
       archiveId: queryCtx.archiveId,
       filePath: queryCtx.filePath || 'QuickQuery',
-      sourceTitle: queryCtx.bookTitle || 'AI 速查摘录',
+      sourceTitle: queryCtx.bookTitle || t('reader.quickQuery.aiExcerptFallbackTitle'),
       sourceUrl: queryCtx.sourceUrl,
       sourceKind: queryCtx.sourceKind || 'native',
       cardTitle: queryCtx.selectedText.slice(0, 28),
@@ -443,24 +658,49 @@ export function QuickQueryPanelBody({
       style: 'highlight',
       meta: queryCtx.meta,
       comment: answerMd.trim().slice(0, 1200),
-      tags: [isOnlineDictActive ? '词典释义' : 'AI速查'],
+      tags: [isOnlineDictActive ? t('reader.quickQuery.dictTag') : t('reader.quickQuery.aiQueryTag')],
     })
     uiStore.bumpRefresh()
     onSavedArtifact?.()
-    uiStore.showToast('已高亮原文并保存释义批注卡')
+    uiStore.showToast(t('reader.quickQuery.savedHighlightCardToast'))
   }
 
-  const handleSaveAsLookupMark = async () => {
+  const isInVocabBook = Boolean(activeLookupMark && activeLookupMark.inVocabBook !== false)
+
+  const handleToggleVocabBook = async () => {
+    if (isInVocabBook && activeLookupMark) {
+      const res = await rsApi.upsertLookupMark({
+        id: activeLookupMark.id,
+        filePath: activeLookupMark.filePath,
+        archiveId: activeLookupMark.archiveId,
+        sourceTitle: activeLookupMark.sourceTitle,
+        term: activeLookupMark.term,
+        brief: activeLookupMark.brief,
+        detailMd: activeLookupMark.detailMd,
+        templateId: activeLookupMark.templateId,
+        sentence: activeLookupMark.sentence,
+        chapterIndex: activeLookupMark.chapterIndex,
+        pageNumber: activeLookupMark.pageNumber,
+        inVocabBook: false,
+      })
+      if (res?.mark) syncActiveLookupMark(res.mark)
+      uiStore.bumpRefresh()
+      onSavedArtifact?.()
+      uiStore.showToast(t('reader.quickQuery.removedVocabToast'))
+      return
+    }
+
     if (!answerMd.trim()) return
     const cleanBrief = answerMd
       .replace(/[#>*_`~-]/g, '')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 150)
-    await rsApi.upsertLookupMark({
+    const res = await rsApi.upsertLookupMark({
+      id: activeLookupMark?.id,
       filePath: queryCtx.filePath || 'QuickQuery',
       archiveId: queryCtx.archiveId,
-      sourceTitle: queryCtx.bookTitle || 'AI 速查',
+      sourceTitle: queryCtx.bookTitle || t('reader.quickQuery.aiQueryFallbackTitle'),
       term: queryCtx.selectedText.slice(0, 64),
       brief: cleanBrief,
       detailMd: answerMd.trim().slice(0, 2400),
@@ -468,51 +708,71 @@ export function QuickQueryPanelBody({
       sentence: queryCtx.context?.slice(0, 220),
       chapterIndex: queryCtx.meta?.chapterIndex,
       pageNumber: queryCtx.meta?.pageStart,
+      inVocabBook: true,
       attachFusionToHighlight: ui.readerPrefs?.fusionCardEnabled !== false,
     })
+    if (res?.mark) syncActiveLookupMark(res.mark)
+    if (Array.isArray(res?.syncedComments) && res.syncedComments.length > 0) {
+      setSyncedComments((prev) => [...prev, ...res.syncedComments!])
+    }
     uiStore.bumpRefresh()
     onSavedArtifact?.()
-    uiStore.showToast(`已存入生词与术语本：「${queryCtx.selectedText.slice(0, 18)}」`)
+    const termSnippet = queryCtx.selectedText.slice(0, 18)
+    uiStore.showToast(
+      res?.syncedComments?.length
+        ? t('reader.quickQuery.addedVocabSyncedToast', { term: termSnippet })
+        : t('reader.quickQuery.addedVocabToast', { term: termSnippet }),
+    )
   }
 
   const handleClipToArchive = async () => {
-    const bodyParts = [`## 原文片段\n\n> ${queryCtx.selectedText.replace(/\n/g, '\n> ')}`]
+    const bodyParts = [
+      t('reader.quickQuery.clipOriginalSection', { quote: queryCtx.selectedText.replace(/\n/g, '\n> ') }),
+    ]
     if (queryCtx.context && queryCtx.context !== queryCtx.selectedText) {
-      bodyParts.push(`### 所在语境\n\n${queryCtx.context}`)
+      bodyParts.push(t('reader.quickQuery.clipContextSection', { context: queryCtx.context }))
     }
     if (answerMd.trim()) {
-      bodyParts.push(`### ${isOnlineDictActive ? '词典释义' : 'AI 速查解析'}\n\n${answerMd.trim()}`)
+      const heading = isOnlineDictActive
+        ? t('reader.quickQuery.dictResultHeading')
+        : t('reader.quickQuery.aiResultHeading')
+      bodyParts.push(`### ${heading}\n\n${answerMd.trim()}`)
     }
     const { archive } = await rsApi.createArchive({
-      title: `速查剪藏 · ${queryCtx.selectedText.replace(/\s+/g, ' ').trim().slice(0, 26)}`,
+      title: t('reader.quickQuery.clipTitle', {
+        snippet: queryCtx.selectedText.replace(/\s+/g, ' ').trim().slice(0, 26),
+      }),
       author: queryCtx.bookTitle || 'ReadingSpace QuickQuery',
       itemType: 'article',
       sourceUrl: queryCtx.sourceUrl,
       content: bodyParts.join('\n\n---\n\n'),
-      tags: ['速查剪藏'],
+      tags: [t('reader.quickQuery.clipTag')],
     })
     uiStore.bumpRefresh()
     onSavedArtifact?.()
-    uiStore.showToast(`已剪藏入库：《${archive.title}》`)
+    uiStore.showToast(t('reader.engine.clippedToast', { title: archive.title }))
   }
 
   const handleSaveToSynapse = async () => {
     await rsApi.upsertSynapse({
-      title: `速查 · ${queryCtx.selectedText.slice(0, 20)}`,
-      content: `原文：“${queryCtx.selectedText}”\n解析：${answerMd.trim().slice(0, 600)}`,
+      title: t('reader.quickQuery.synapseTitle', { snippet: queryCtx.selectedText.slice(0, 20) }),
+      content: t('reader.quickQuery.synapseContent', {
+        text: queryCtx.selectedText,
+        analysis: answerMd.trim().slice(0, 600),
+      }),
       sourceTitle: queryCtx.bookTitle,
       selected: true,
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast('已加入速记')
+    uiStore.showToast(t('reader.engine.addedToSynapseToast'))
   }
 
   const handleAttachMindMap = async () => {
     const { highlight } = await rsApi.upsertHighlight({
       archiveId: queryCtx.archiveId,
       filePath: queryCtx.filePath || 'QuickQuery',
-      sourceTitle: queryCtx.bookTitle || 'AI 速查',
+      sourceTitle: queryCtx.bookTitle || t('reader.quickQuery.aiQueryFallbackTitle'),
       sourceKind: queryCtx.sourceKind || 'native',
       cardTitle: queryCtx.selectedText.slice(0, 28),
       content: queryCtx.selectedText,
@@ -532,19 +792,74 @@ export function QuickQueryPanelBody({
     uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
     uiStore.showToast(
       attached.alreadyAttached
-        ? `导图已存在该节点，已为你定位闪烁`
-        : `已加入导图《${attached.mindMap.title}》`,
+        ? t('reader.quickQuery.mindAlreadyExistsToast')
+        : t('reader.engine.mindAddedToast', { title: attached.mindMap.title }),
     )
+  }
+
+  const autoSyncEnabled = ui.readerPrefs?.fusionCardEnabled !== false
+  const autoAddVocabEnabled = ui.readerPrefs?.autoAddLookupToVocabBook === true
+  const hasDocContext = Boolean(queryCtx.filePath)
+
+  const handleToggleAutoSync = () => {
+    const next = !autoSyncEnabled
+    uiStore.setReaderPrefs({ fusionCardEnabled: next })
+    if (next && hasDocContext && answerMd.trim()) {
+      sedimentLookupIfEligible(answerMd, selectedTplId, { forceAttach: true })
+    }
+    uiStore.showToast(
+      next
+        ? t('reader.quickQuery.autoSyncOnToast')
+        : t('reader.quickQuery.autoSyncOffToast'),
+    )
+  }
+
+  const handleToggleAutoAddVocab = () => {
+    const next = !autoAddVocabEnabled
+    uiStore.setReaderPrefs({ autoAddLookupToVocabBook: next })
+    if (next && answerMd.trim() && !isInVocabBook) {
+      if (hasDocContext) {
+        sedimentLookupIfEligible(answerMd, selectedTplId, { forceInVocabBook: true })
+      } else {
+        void handleToggleVocabBook()
+      }
+      uiStore.showToast(t('reader.quickQuery.autoVocabOnWithCurrentToast'))
+      return
+    }
+    uiStore.showToast(
+      next
+        ? t('reader.quickQuery.autoVocabOnToast')
+        : t('reader.quickQuery.autoVocabOffToast'),
+    )
+  }
+
+  const handleUndoAutoSync = async () => {
+    if (syncedComments.length === 0) return
+    const items = [...syncedComments]
+    setSyncedComments([])
+    for (const item of items) {
+      try {
+        await rsApi.deleteComment(item.highlightId, item.commentId)
+      } catch {
+        // Ignore already-deleted comments
+      }
+    }
+    uiStore.bumpRefresh()
+    onSavedArtifact?.()
+    uiStore.showToast(t('reader.quickQuery.undoAutoSyncToast'))
   }
 
   const renderedHtml = useMemo(() => mdRenderer.render(answerMd || ''), [answerMd])
 
   const masterRoute = ui.quickQueryModelOverride ?? ui.dshDefaultRoute
   const defaultModelDisplay = masterRoute
-    ? `跟随速查总默认 (${masterRoute.model})`
-    : '跟随速查总默认'
+    ? t('reader.quickQuery.modelDefaultWithName', { model: masterRoute.model })
+    : t('reader.quickQuery.modelDefault')
 
-  const modelSelectorHint = `为当前子功能「${selectedTpl?.label || '速查'}」单独指定模型（留空则跟随 AI 速查总默认模型）`
+  const selectedTplDisplay = resolveQuickTemplateLabels(selectedTpl, locale)
+  const modelSelectorHint = t('reader.quickQuery.modelSelectorHint', {
+    label: selectedTplDisplay.full,
+  })
 
   return (
     <div className="rs-scroll" style={{
@@ -579,7 +894,7 @@ export function QuickQueryPanelBody({
             minWidth: 0,
           }}
         >
-          “{queryCtx.selectedText}”
+          {t('reader.engine.synapseQuoteBody', { text: queryCtx.selectedText })}
         </div>
 
         {!isOnlineDictActive && (
@@ -590,14 +905,14 @@ export function QuickQueryPanelBody({
               data-active={engineMode === 'fast-llm' ? 'true' : 'false'}
               onClick={() => handleSwitchEngine('fast-llm')}
               style={{ padding: '2px 7px', fontSize: 11 }}
-              aria-label="极速直查"
-              title="极速直查：直连所选 AI 模型流式秒回"
+              aria-label={t('reader.quickQuery.engineFastLabel')}
+              title={t('reader.quickQuery.engineFastTitle')}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="synapse"
-                label="极速直查"
+                label={t('reader.quickQuery.engineFastLabel')}
                 size={11.5}
               />
             </button>
@@ -607,14 +922,14 @@ export function QuickQueryPanelBody({
               data-active={engineMode === 'dsh-agent' ? 'true' : 'false'}
               onClick={() => handleSwitchEngine('dsh-agent')}
               style={{ padding: '2px 7px', fontSize: 11 }}
-              aria-label="全库关联"
-              title="全库关联：自动检索全库相关卡片、笔记与导图交叉印证"
+              aria-label={t('reader.quickQuery.engineAgentLabel')}
+              title={t('reader.quickQuery.engineAgentTitle')}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="puzzle"
-                label="全库关联"
+                label={t('reader.quickQuery.engineAgentLabel')}
                 size={11.5}
               />
             </button>
@@ -626,7 +941,7 @@ export function QuickQueryPanelBody({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', minWidth: 0, flex: '1 1 175px' }}>
           {capsuleTemplates.map((tpl) => {
-            const labelText = tpl.shortLabel || tpl.label
+            const tplLabels = resolveQuickTemplateLabels(tpl, locale)
             const iconKey: RsIconName =
               tpl.icon && tpl.icon in ICON_REGISTRY ? (tpl.icon as RsIconName) : 'sparkles'
             return (
@@ -636,15 +951,15 @@ export function QuickQueryPanelBody({
                 className="rs-btn rs-btn-pill"
                 data-active={selectedTplId === tpl.id ? 'true' : 'false'}
                 onClick={() => handleSelectTemplate(tpl)}
-                aria-label={tpl.label}
-                title={tpl.label}
+                aria-label={tplLabels.full}
+                title={tplLabels.full}
                 style={{ padding: '4px 9px', fontSize: 11.5 }}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon={iconKey}
-                  label={labelText}
+                  label={tplLabels.short}
                   size={11.5}
                 />
               </button>
@@ -693,13 +1008,15 @@ export function QuickQueryPanelBody({
             border: '1px solid var(--rs-border)',
           }}
         >
-          <span style={{ fontSize: 11, color: 'var(--rs-ink-3)', fontWeight: 600 }}>词典来源</span>
+          <span style={{ fontSize: 11, color: 'var(--rs-ink-3)', fontWeight: 600 }}>
+            {t('reader.quickQuery.dictSourceLabel')}
+          </span>
           <div className="rs-segmented" style={{ padding: 2, flexWrap: 'wrap', maxWidth: '100%' }}>
             {(
               [
-                ['youdao', 'youdao', '有道词典', '有道权威词典：音标、真人发音、词性与双语例句'],
-                ['bing', 'bing', 'Bing 词典', '微软必应词典：英美音标、词形变化与网络释义'],
-                ['ai', 'sparkles', 'AI 词典', 'DSH 大模型语境词典：词源拆解、近义辨析与上下文义项定位'],
+                ['youdao', 'youdao', t('reader.quickQuery.dictYoudao'), t('reader.quickQuery.dictYoudaoTip')],
+                ['bing', 'bing', t('reader.quickQuery.dictBing'), t('reader.quickQuery.dictBingTip')],
+                ['ai', 'sparkles', t('reader.quickQuery.dictAi'), t('reader.quickQuery.dictAiTip')],
               ] as const
             ).map(([src, ic, lbl, tip]) => (
               <button
@@ -724,6 +1041,104 @@ export function QuickQueryPanelBody({
           </div>
         </div>
       )}
+
+      {/* Auto-Sync-to-Highlight-Card Toggle & Undo Strip (in-context for Dictionary & AI modes) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          flexWrap: 'wrap',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
+            data-active={autoSyncEnabled ? 'true' : 'false'}
+            aria-label={t('reader.quickQuery.autoSyncAria')}
+            onClick={handleToggleAutoSync}
+            title={
+              hasDocContext
+                ? autoSyncEnabled
+                  ? t('reader.quickQuery.autoSyncOnTitle')
+                  : t('reader.quickQuery.autoSyncOffTitle')
+                : t('reader.quickQuery.autoSyncNoDocTitle')
+            }
+            style={{ padding: '2px 8px', fontSize: 11 }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="refresh"
+              label={t('reader.quickQuery.autoSyncLabel')}
+              size={11}
+            />
+          </button>
+          <button
+            type="button"
+            className="rs-btn rs-btn-pill"
+            data-active={autoAddVocabEnabled ? 'true' : 'false'}
+            aria-label={t('reader.quickQuery.autoVocabAria')}
+            onClick={handleToggleAutoAddVocab}
+            title={
+              autoAddVocabEnabled
+                ? t('reader.quickQuery.autoVocabOnTitle')
+                : t('reader.quickQuery.autoVocabOffTitle')
+            }
+            style={{ padding: '2px 8px', fontSize: 11 }}
+          >
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="vocab"
+              label={t('reader.quickQuery.autoVocabLabel')}
+              size={11}
+            />
+          </button>
+          {!hasDocContext && (
+            <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>
+              {t('reader.quickQuery.autoSyncDocOnlyHint')}
+            </span>
+          )}
+        </div>
+
+        {syncedComments.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                fontSize: 10.5,
+                fontWeight: 500,
+                color: 'var(--rs-success, var(--rs-accent))',
+              }}
+            >
+              <RsIcon name="check" mode={ui.iconStyle} size={10.5} />
+              <span>{t('reader.quickQuery.syncedBadge')}</span>
+            </span>
+            <button
+              type="button"
+              className="rs-btn rs-btn-pill"
+              aria-label={t('reader.quickQuery.undoAutoSyncAria')}
+              title={t('reader.quickQuery.undoAutoSyncTitle')}
+              onClick={() => void handleUndoAutoSync()}
+              style={{ padding: '1px 7px', fontSize: 10.5 }}
+            >
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="undo"
+                label={t('reader.quickQuery.undoLabel')}
+                size={10.5}
+              />
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Agent Knowledge Retrieval Step Chips */}
       {toolSteps.length > 0 && (
@@ -769,7 +1184,9 @@ export function QuickQueryPanelBody({
         {isOnlineDictActive ? (
           dictLoading ? (
             <div style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>
-              正在查询{dictSource === 'youdao' ? '有道词典' : 'Bing 词典'}…
+              {t('reader.quickQuery.dictQuerying', {
+                source: dictSource === 'youdao' ? t('reader.quickQuery.dictYoudao') : t('reader.quickQuery.dictBing'),
+              })}
             </div>
           ) : dictResult?.found ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
@@ -783,15 +1200,15 @@ export function QuickQueryPanelBody({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   {(dictResult.audio.length > 0
                     ? dictResult.audio
-                    : [{ label: '发音', url: '' }]
+                    : [{ label: t('reader.quickQuery.pronunciationDefault'), url: '' }]
                   ).map((aud, aIdx) => (
                     <button
                       key={`${aud.label}-${aIdx}`}
                       type="button"
                       className="rs-btn rs-btn-pill"
                       onClick={() => handlePlayWordPronunciation(aud.label, aud.url || undefined)}
-                      aria-label={`播放${aud.label}`}
-                      title={`试听${aud.label}（单次播放，不自动续播队列）`}
+                      aria-label={t('reader.quickQuery.playPronunciationAria', { label: aud.label })}
+                      title={t('reader.quickQuery.playPronunciationTitle', { label: aud.label })}
                       style={{ padding: '2px 8px', fontSize: 11 }}
                     >
                       <RsBtnLabel
@@ -825,7 +1242,9 @@ export function QuickQueryPanelBody({
                           {s.pos}
                         </span>
                       )}
-                      <span style={{ color: 'var(--rs-ink-1)' }}>{s.meanings.join('；')}</span>
+                      <span style={{ color: 'var(--rs-ink-1)' }}>
+                        {s.meanings.join(t('reader.quickQuery.dictMdMeaningSep'))}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -833,14 +1252,16 @@ export function QuickQueryPanelBody({
 
               {dictResult.inflections && dictResult.inflections.length > 0 && (
                 <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', padding: '5px 8px', borderRadius: 6, background: 'var(--rs-surface-subtle)' }}>
-                  <strong>词形：</strong>
+                  <strong>{t('reader.quickQuery.inflectionsLabel')}</strong>
                   {dictResult.inflections.join('  ·  ')}
                 </div>
               )}
 
               {dictResult.phrases && dictResult.phrases.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)' }}>常用短语</div>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)' }}>
+                    {t('reader.quickQuery.phrasesHeading')}
+                  </div>
                   {dictResult.phrases.slice(0, 5).map((p, i) => (
                     <div key={i} style={{ fontSize: 12, color: 'var(--rs-ink-1)' }}>
                       {p}
@@ -851,7 +1272,9 @@ export function QuickQueryPanelBody({
 
               {dictResult.examples && dictResult.examples.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)' }}>双语例句</div>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)' }}>
+                    {t('reader.quickQuery.examplesHeading')}
+                  </div>
                   {dictResult.examples.slice(0, 4).map((ex, i) => (
                     <div
                       key={i}
@@ -870,13 +1293,19 @@ export function QuickQueryPanelBody({
               )}
 
               <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', textAlign: 'right' }}>
-                来源 · {dictResult.sourceName || (dictSource === 'youdao' ? '有道词典' : '微软必应词典')}
+                {t('reader.quickQuery.sourceAttribution', {
+                  source:
+                    dictResult.sourceName ||
+                    (dictSource === 'youdao'
+                      ? t('reader.quickQuery.dictYoudao')
+                      : t('reader.quickQuery.dictBingFull')),
+                })}
               </div>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ color: 'var(--rs-ink-2)', fontSize: 12 }}>
-                {dictError || '未在当前在线词典查到精确词条（可能为复合短语、专有名词或长句）。'}
+                {dictError || t('reader.quickQuery.dictNoExactMatch')}
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {dictSource === 'youdao' ? (
@@ -884,28 +1313,46 @@ export function QuickQueryPanelBody({
                     type="button"
                     className="rs-btn rs-btn-pill"
                     onClick={() => handleSelectDictSource('bing')}
-                    title="改用微软必应词典查询"
+                    title={t('reader.quickQuery.tryBingTitle')}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="bing" label="试一下 Bing 词典" size={11.5} />
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="bing"
+                      label={t('reader.quickQuery.tryBingLabel')}
+                      size={11.5}
+                    />
                   </button>
                 ) : (
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
                     onClick={() => handleSelectDictSource('youdao')}
-                    title="改用有道词典查询"
+                    title={t('reader.quickQuery.tryYoudaoTitle')}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="youdao" label="试一下有道词典" size={11.5} />
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="youdao"
+                      label={t('reader.quickQuery.tryYoudaoLabel')}
+                      size={11.5}
+                    />
                   </button>
                 )}
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
                   onClick={() => handleSelectDictSource('ai')}
-                  title="切换至 AI 语境词典结合上下文深度解析"
+                  title={t('reader.quickQuery.switchAiDictTitle')}
                   style={{ padding: '4px 10px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sparkles" label="切换 AI 词典解析" size={11.5} />
+                  <RsBtnLabel
+                    mode={ui.buttonDisplayMode}
+                    iconStyle={ui.iconStyle}
+                    icon="sparkles"
+                    label={t('reader.quickQuery.switchAiDictLabel')}
+                    size={11.5}
+                  />
                 </button>
               </div>
             </div>
@@ -915,11 +1362,13 @@ export function QuickQueryPanelBody({
         ) : answerMd ? (
           <div className="rs-md-prose" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
         ) : streaming ? (
-          <div style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>AI 正在流式解析语境...</div>
+          <div style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>
+            {t('reader.quickQuery.streamingPlaceholder')}
+          </div>
         ) : null}
         {!isOnlineDictActive && modelLabel && !streaming && (
           <div style={{ marginTop: 8, fontSize: 10.5, color: 'var(--rs-ink-3)', textAlign: 'right' }}>
-            DSH 模型 · {modelLabel}
+            {t('reader.quickQuery.dshModelAttribution', { model: modelLabel })}
           </div>
         )}
       </div>
@@ -934,34 +1383,34 @@ export function QuickQueryPanelBody({
           onKeyDown={(e) => {
             if (e.key === 'Enter') handleSendFollowUp()
           }}
-          placeholder="基于当前词句继续追问 AI（回车发送）..."
+          placeholder={t('reader.quickQuery.followUpPlaceholder')}
           style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '5px 9px' }}
         />
         {streaming ? (
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="停止生成"
-            title="停止当前流式生成"
+            aria-label={t('reader.quickQuery.stopAria')}
+            title={t('reader.quickQuery.stopTitle')}
             onClick={() => {
               abortRef.current?.abort()
               setStreaming(false)
             }}
             style={{ padding: '5px 9px', fontSize: 11.5 }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="stop" label="停止" size={11.5} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="stop" label={t('reader.quickQuery.stopLabel')} size={11.5} />
           </button>
         ) : (
           <button
             type="button"
             className="rs-btn rs-btn-primary"
             disabled={!followUp.trim()}
-            aria-label="发送追问"
-            title="基于当前语境继续追问"
+            aria-label={t('reader.quickQuery.sendFollowUpAria')}
+            title={t('reader.quickQuery.sendFollowUpTitle')}
             onClick={handleSendFollowUp}
             style={{ padding: '5px 10px', fontSize: 11.5 }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="追问" size={11.5} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label={t('reader.quickQuery.sendFollowUpLabel')} size={11.5} />
           </button>
         )}
       </div>
@@ -981,14 +1430,14 @@ export function QuickQueryPanelBody({
           className="rs-btn rs-btn-pill"
           disabled={!answerMd.trim()}
           onClick={() => void handleSaveAsAiHighlightCard()}
-          aria-label="存为批注卡"
-          title="将原句高亮并将当前词典/AI 解析存为卡片批注"
+          aria-label={t('reader.quickQuery.saveCardLabel')}
+          title={t('reader.quickQuery.saveCardTitle')}
         >
           <RsBtnLabel
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
             icon="highlighter"
-            label="存为批注卡"
+            label={t('reader.quickQuery.saveCardLabel')}
             size={11.5}
           />
         </button>
@@ -996,16 +1445,21 @@ export function QuickQueryPanelBody({
         <button
           type="button"
           className="rs-btn rs-btn-pill"
-          disabled={!answerMd.trim()}
-          onClick={() => void handleSaveAsLookupMark()}
-          aria-label="存入生词与术语本"
-          title="存入生词与术语闪卡本（阅读器内同步生成虚线释义浮标与融合批注）"
+          data-active={isInVocabBook ? 'true' : 'false'}
+          disabled={!answerMd.trim() && !isInVocabBook}
+          onClick={() => void handleToggleVocabBook()}
+          aria-label={isInVocabBook ? t('reader.quickQuery.removeVocabAria') : t('reader.quickQuery.addVocabLabel')}
+          title={
+            isInVocabBook
+              ? t('reader.quickQuery.removeVocabTitle')
+              : t('reader.quickQuery.addVocabTitle')
+          }
         >
           <RsBtnLabel
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
-            icon="vocab"
-            label="存生词本"
+            icon={isInVocabBook ? 'check' : 'vocab'}
+            label={isInVocabBook ? t('reader.quickQuery.inVocabLabel') : t('reader.quickQuery.addVocabLabel')}
             size={11.5}
           />
         </button>
@@ -1014,14 +1468,14 @@ export function QuickQueryPanelBody({
           type="button"
           className="rs-btn rs-btn-pill"
           onClick={() => void handleClipToArchive()}
-          aria-label="剪藏入库"
-          title="将原文片段与当前解析存为独立剪藏文献"
+          aria-label={t('reader.quickQuery.clipToLibraryLabel')}
+          title={t('reader.quickQuery.clipToLibraryTitle')}
         >
           <RsBtnLabel
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
             icon="clip"
-            label="剪藏入库"
+            label={t('reader.quickQuery.clipToLibraryLabel')}
             size={11.5}
           />
         </button>
@@ -1031,10 +1485,10 @@ export function QuickQueryPanelBody({
           className="rs-btn rs-btn-pill"
           disabled={!answerMd.trim()}
           onClick={() => void handleAttachMindMap()}
-          aria-label="加入思维导图"
-          title="加入思维导图"
+          aria-label={t('reader.quickQuery.addToMindAria')}
+          title={t('reader.quickQuery.addToMindAria')}
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label={t('reader.quickQuery.addToMindShort')} size={11.5} />
         </button>
 
         <button
@@ -1047,16 +1501,16 @@ export function QuickQueryPanelBody({
                 title: queryCtx.selectedText.slice(0, 36),
                 content: queryCtx.selectedText,
                 note: answerMd.trim().slice(0, 800),
-                sourceTitle: queryCtx.bookTitle || 'AI 速查',
+                sourceTitle: queryCtx.bookTitle || t('reader.quickQuery.aiQueryFallbackTitle'),
                 archiveId: queryCtx.archiveId,
               },
               'mind',
             )
           }
-          aria-label="定点流转至导图或空间"
-          title="将原句与当前词典/AI 解析定点挂入指定思维导图节点、文献批注或闪念待办"
+          aria-label={t('reader.quickQuery.transferAria')}
+          title={t('reader.quickQuery.transferTitle')}
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('reader.quickQuery.transferShort')} size={11.5} />
         </button>
 
         <button
@@ -1064,23 +1518,27 @@ export function QuickQueryPanelBody({
           className="rs-btn rs-btn-pill"
           disabled={!answerMd.trim()}
           onClick={() => void handleSaveToSynapse()}
-          aria-label="加入速记"
-          title="加入速记"
+          aria-label={t('nav.staging.addToBoard')}
+          title={t('nav.staging.addToBoard')}
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="加入速记" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label={t('nav.staging.addToBoard')} size={11.5} />
         </button>
 
         {onInsertToComposer && (
           <button
             type="button"
             className="rs-btn rs-btn-pill"
-            aria-label="在主对话中展开讨论"
-            title="作为上下文填入主对话深入展开"
+            aria-label={t('reader.quickQuery.expandInChatAria')}
+            title={t('reader.quickQuery.expandInChatTitle')}
             onClick={() =>
               onInsertToComposer({
                 id: `qq:${Date.now()}`,
-                label: `速查延伸 · ${queryCtx.selectedText.slice(0, 12)}`,
-                serializedBlock: `<readingspace-lookup book="${queryCtx.bookTitle || ''}">\n原句：“${queryCtx.selectedText}”\n速查摘要：${answerMd.trim().slice(0, 500)}\n</readingspace-lookup>\n请在此基础上进一步深入展开讨论：`,
+                label: t('reader.quickQuery.expandInChatChipLabel', { snippet: queryCtx.selectedText.slice(0, 12) }),
+                serializedBlock: t('reader.quickQuery.expandInChatBlock', {
+                  book: queryCtx.bookTitle || '',
+                  selected: queryCtx.selectedText,
+                  summary: answerMd.trim().slice(0, 500),
+                }),
               })
             }
             style={{ marginLeft: 'auto' }}
@@ -1089,7 +1547,7 @@ export function QuickQueryPanelBody({
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="arrowUpRight"
-              label="主对话展开"
+              label={t('reader.quickQuery.expandInChatLabel')}
               size={11.5}
               iconPosition="right"
             />

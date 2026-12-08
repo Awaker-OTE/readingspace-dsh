@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
 import type {
   AnnotationStyle,
   ArchiveItem,
   HighlightAnchorMeta,
   HighlightColor,
+  LookupMarkRecord,
   OptimizedHighlight,
   PdfNormalizedRect,
 } from '../../core/types.ts'
+import { getResolvedLocale, translate, useI18n } from '../../i18n/index.ts'
 import { resolveBundledAssetUrl, resolveRawFileUrl, rsApi } from '../api.ts'
-import { RsBtnLabel, RsIcon } from '../icons.tsx'
-import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
+import { RsBtnLabel } from '../icons.tsx'
+import { resolveColorToken } from '../spaces/shared-styles.ts'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { SelectionToolbar, type RectLike } from './SelectionToolbar.tsx'
 
@@ -51,7 +54,12 @@ export function loadPdfJsRuntime(): Promise<PdfJsModule> {
       } catch {
         const res = await fetch(targetUrl)
         if (!res.ok) {
-          throw new Error(`无法读取引擎资源 ${targetUrl.split('/').pop()} (HTTP ${res.status})`)
+          throw new Error(
+            translate(getResolvedLocale(), 'reader.pdf.engineAssetFailed', {
+              asset: targetUrl.split('/').pop() || 'pdf.js',
+              status: res.status,
+            }),
+          )
         }
         const code = await res.text()
         const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
@@ -98,8 +106,10 @@ interface PdfPageSurfaceProps {
   pageNumber: number
   scale: number
   pageHighlights: OptimizedHighlight[]
+  pageLookupMarks: LookupMarkRecord[]
   cropMode: boolean
-  onSelectHighlight: (hl: OptimizedHighlight, rect: DOMRect) => void
+  onSelectHighlight: (hl: OptimizedHighlight, rect: DOMRect, overlappingLookup?: LookupMarkRecord | null) => void
+  onSelectLookupMark: (mark: LookupMarkRecord, rect: DOMRect, overlappingHighlight?: OptimizedHighlight | null) => void
   onTextSelectedOnPage: (
     pageNumber: number,
     selectedText: string,
@@ -121,12 +131,15 @@ function PdfPageSurface({
   pageNumber,
   scale,
   pageHighlights,
+  pageLookupMarks,
   cropMode,
   onSelectHighlight,
+  onSelectLookupMark,
   onTextSelectedOnPage,
   onAreaCropped,
   onPageTextExtracted,
 }: PdfPageSurfaceProps) {
+  const { t } = useI18n()
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: Math.round(612 * scale), h: Math.round(792 * scale) })
@@ -335,6 +348,63 @@ function PdfPageSurface({
     return items
   }, [pageHighlights, pageNumber, textRuns, dims.w, dims.h])
 
+  const lookupOverlayRects = useMemo(() => {
+    const items: Array<{ key: string; mark: LookupMarkRecord; rect: PdfNormalizedRect }> = []
+    if (!pageLookupMarks.length || !textRuns.length || dims.w <= 0 || dims.h <= 0) return items
+    for (const mark of pageLookupMarks) {
+      const cleanTerm = mark.term.trim()
+      if (!cleanTerm) continue
+      const lower = cleanTerm.toLowerCase()
+      const hitRun = textRuns.find((r) => {
+        const runText = r.str.trim().toLowerCase()
+        return runText.length > 0 && (runText.includes(lower) || (runText.length >= 2 && lower.includes(runText)))
+      })
+      if (!hitRun) continue
+      const matchIdx = hitRun.str.toLowerCase().indexOf(lower)
+      const ratioStart =
+        matchIdx >= 0 && hitRun.str.length > 0 ? matchIdx / hitRun.str.length : 0
+      const ratioLen =
+        matchIdx >= 0 && hitRun.str.length > 0
+          ? Math.min(1 - ratioStart, Math.max(0.18, cleanTerm.length / hitRun.str.length))
+          : 1
+      const baseWidth = Math.max(24, hitRun.width || hitRun.fontSize * hitRun.str.length * 0.55)
+      items.push({
+        key: `lm-${mark.id}`,
+        mark,
+        rect: {
+          page: pageNumber,
+          x: Math.max(0, (hitRun.left + baseWidth * ratioStart) / dims.w),
+          y: Math.max(0, hitRun.top / dims.h),
+          w: Math.min(1, Math.max(20, baseWidth * ratioLen) / dims.w),
+          h: Math.min(1, (hitRun.fontSize * 1.2) / dims.h),
+        },
+      })
+    }
+    return items
+  }, [pageLookupMarks, pageNumber, textRuns, dims.w, dims.h])
+
+  const findOverlappingLookup = (hl: OptimizedHighlight): LookupMarkRecord | null => {
+    const hlLower = hl.content.trim().toLowerCase()
+    if (!hlLower) return null
+    return (
+      pageLookupMarks.find((m) => {
+        const t = m.term.trim().toLowerCase()
+        return t.length > 0 && (hlLower === t || hlLower.includes(t) || t.includes(hlLower))
+      }) ?? null
+    )
+  }
+
+  const findOverlappingHighlight = (mark: LookupMarkRecord): OptimizedHighlight | null => {
+    const t = mark.term.trim().toLowerCase()
+    if (!t) return null
+    return (
+      pageHighlights.find((hl) => {
+        const hlLower = hl.content.trim().toLowerCase()
+        return hlLower.length > 0 && (hlLower === t || hlLower.includes(t) || t.includes(hlLower))
+      }) ?? null
+    )
+  }
+
   return (
     <div
       ref={wrapperRef}
@@ -363,10 +433,15 @@ function PdfPageSurface({
         return (
           <div
             key={key}
+            data-rs-hl-id={hl.id}
             title={hl.content}
             onClick={(e) => {
               e.stopPropagation()
-              onSelectHighlight(hl, (e.currentTarget as HTMLDivElement).getBoundingClientRect())
+              onSelectHighlight(
+                hl,
+                (e.currentTarget as HTMLDivElement).getBoundingClientRect(),
+                findOverlappingLookup(hl),
+              )
             }}
             style={{
               position: 'absolute',
@@ -387,6 +462,33 @@ function PdfPageSurface({
           />
         )
       })}
+
+      {/* LookupMark Dashed Underline Overlays */}
+      {lookupOverlayRects.map(({ key, mark, rect }) => (
+        <div
+          key={key}
+          data-rs-lookup-id={mark.id}
+          title={t('reader.anchor.lookupTooltipLine', { term: mark.term, brief: mark.brief })}
+          onClick={(e) => {
+            e.stopPropagation()
+            onSelectLookupMark(
+              mark,
+              (e.currentTarget as HTMLDivElement).getBoundingClientRect(),
+              findOverlappingHighlight(mark),
+            )
+          }}
+          style={{
+            position: 'absolute',
+            left: `${rect.x * 100}%`,
+            top: `${rect.y * 100}%`,
+            width: `${rect.w * 100}%`,
+            height: `${rect.h * 100}%`,
+            borderBottom: '1.5px dashed var(--rs-accent, #2D6A4F)',
+            cursor: 'pointer',
+            zIndex: 5,
+          }}
+        />
+      ))}
 
       {/* Selectable Transparent Text Spans */}
       {!cropMode && (
@@ -466,6 +568,7 @@ export interface PdfReaderEngineProps {
   notePath: string
   title: string
   highlights: OptimizedHighlight[]
+  lookupMarks?: LookupMarkRecord[]
   showToc: boolean
   focusQuote?: string | null
   onReloadDoc: () => Promise<void>
@@ -487,6 +590,7 @@ export function PdfReaderEngine({
   notePath,
   title,
   highlights,
+  lookupMarks = [],
   showToc,
   onReloadDoc,
   onReloadOverview,
@@ -495,6 +599,7 @@ export function PdfReaderEngine({
   onSelectExistingHighlight,
   onAutoCaptureSelection,
 }: PdfReaderEngineProps) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [pdfDoc, setPdfDoc] = useState<PdfJsDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
@@ -520,7 +625,132 @@ export function PdfReaderEngine({
     pageNumber?: number
     meta?: HighlightAnchorMeta
     existingHighlight?: OptimizedHighlight | null
+    existingLookupMark?: LookupMarkRecord | null
   } | null>(null)
+  const toolbarStateRef = useRef(toolbarState)
+  toolbarStateRef.current = toolbarState
+  const programmaticRelocateUntilRef = useRef(0)
+
+  const lookupMarksByPage = useMemo(() => {
+    const map = new Map<number, LookupMarkRecord[]>()
+    for (const m of lookupMarks) {
+      const p = m.pageNumber ?? 1
+      const arr = map.get(p) ?? []
+      arr.push(m)
+      map.set(p, arr)
+    }
+    return map
+  }, [lookupMarks])
+
+  const relocatePdfToolbarAnchor = useCallback((allowAutoFollow: boolean) => {
+    const tb = toolbarStateRef.current
+    const sc = scrollRef.current
+    if (!tb || !sc) return
+    const esc = (raw: string) =>
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(raw)
+        : raw.replace(/(["\\])/g, '\\$1')
+
+    let targetEl: HTMLElement | null = null
+    if (tb.existingHighlight?.id) {
+      targetEl = sc.querySelector<HTMLElement>(`[data-rs-hl-id="${esc(tb.existingHighlight.id)}"]`)
+    }
+    if (!targetEl && tb.existingLookupMark?.id) {
+      targetEl = sc.querySelector<HTMLElement>(`[data-rs-lookup-id="${esc(tb.existingLookupMark.id)}"]`)
+    }
+
+    let rect: DOMRect | null = null
+    if (targetEl) {
+      rect = targetEl.getBoundingClientRect()
+    } else if (typeof window !== 'undefined') {
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0)
+        if (sc.contains(range.commonAncestorContainer)) {
+          rect = range.getBoundingClientRect()
+        }
+      }
+    }
+    if (!rect || (rect.width <= 0.5 && rect.height <= 0.5)) return
+
+    const scRect = sc.getBoundingClientRect()
+    const outOfView = rect.bottom <= scRect.top + 8 || rect.top >= scRect.bottom - 8
+    if (outOfView) {
+      if (allowAutoFollow && targetEl) {
+        programmaticRelocateUntilRef.current = Date.now() + 450
+        targetEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+        requestAnimationFrame(() => {
+          const after = targetEl?.getBoundingClientRect()
+          if (after && (after.width > 0.5 || after.height > 0.5)) {
+            setToolbarState((prev) => (prev ? { ...prev, rect: after } : null))
+          }
+        })
+        return
+      }
+      setToolbarState(null)
+      return
+    }
+
+    setToolbarState((prev) => {
+      if (!prev) return null
+      if (
+        Math.abs(prev.rect.left - rect!.left) < 0.5 &&
+        Math.abs(prev.rect.top - rect!.top) < 0.5 &&
+        Math.abs(prev.rect.width - rect!.width) < 0.5 &&
+        Math.abs(prev.rect.height - rect!.height) < 0.5
+      ) {
+        return prev
+      }
+      return { ...prev, rect: rect! }
+    })
+  }, [])
+
+  useEffect(() => {
+    setToolbarState((prev) => {
+      if (!prev || prev.mode !== 'edit') return prev
+      const nextHl = prev.existingHighlight
+        ? highlights.find((h) => h.id === prev.existingHighlight!.id) ?? null
+        : null
+      const nextLm = prev.existingLookupMark
+        ? lookupMarks.find((m) => m.id === prev.existingLookupMark!.id) ?? null
+        : null
+      if (!nextHl && !nextLm) return null
+      if (nextHl === prev.existingHighlight && nextLm === prev.existingLookupMark) return prev
+      return { ...prev, existingHighlight: nextHl, existingLookupMark: nextLm }
+    })
+  }, [highlights, lookupMarks])
+
+  useEffect(() => {
+    const sc = scrollRef.current
+    if (!sc) return
+    let rafId = 0
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    const onResize = () => {
+      if (!toolbarStateRef.current) return
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => relocatePdfToolbarAnchor(true))
+      if (settleTimer) clearTimeout(settleTimer)
+      settleTimer = setTimeout(() => relocatePdfToolbarAnchor(true), 240)
+    }
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(onResize)
+    ro.observe(sc)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(rafId)
+      if (settleTimer) clearTimeout(settleTimer)
+    }
+  }, [relocatePdfToolbarAnchor])
+
+  useEffect(() => {
+    if (!toolbarStateRef.current) return
+    const rafId = requestAnimationFrame(() => relocatePdfToolbarAnchor(true))
+    const timer = setTimeout(() => relocatePdfToolbarAnchor(true), 220)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+    }
+  }, [scale, showToc, relocatePdfToolbarAnchor])
 
   useEffect(() => {
     let cancelled = false
@@ -537,7 +767,9 @@ export function PdfReaderEngine({
         const isCustomProtocol = typeof location !== 'undefined' && location.protocol !== 'http:' && location.protocol !== 'https:'
         if (isCustomProtocol) {
           const fileRes = await fetch(url)
-          if (!fileRes.ok) throw new Error(`读取 PDF 文件失败 (HTTP ${fileRes.status})`)
+          if (!fileRes.ok) {
+            throw new Error(translate(getResolvedLocale(), 'reader.pdf.fileLoadHttpError', { status: fileRes.status }))
+          }
           const buf = await fileRes.arrayBuffer()
           doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise
         } else {
@@ -545,7 +777,9 @@ export function PdfReaderEngine({
             doc = await pdfjs.getDocument({ url, rangeChunkSize: 65536 }).promise
           } catch {
             const fileRes = await fetch(url)
-            if (!fileRes.ok) throw new Error(`读取 PDF 文件失败 (HTTP ${fileRes.status})`)
+            if (!fileRes.ok) {
+              throw new Error(translate(getResolvedLocale(), 'reader.pdf.fileLoadHttpError', { status: fileRes.status }))
+            }
             const buf = await fileRes.arrayBuffer()
             doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise
           }
@@ -673,14 +907,14 @@ export function PdfReaderEngine({
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-3)', padding: '0 6px 6px' }}>
-            PDF 书签大纲
+            {t('reader.pdf.outlineHeading')}
           </div>
           {outline.map((o, i) => (
             <button
               key={i}
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={`${o.title} 第 ${o.page} 页`}
+              aria-label={t('reader.pdf.outlineItemAria', { title: o.title, page: o.page })}
               title={`${o.title} (P.${o.page})`}
               onClick={() => jumpToPage(o.page)}
               style={{
@@ -735,8 +969,8 @@ export function PdfReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={currentPage <= 1}
-              aria-label="上一页"
-              title="上一页"
+              aria-label={t('reader.engine.prevPage')}
+              title={t('reader.engine.prevPage')}
               onClick={() => jumpToPage(currentPage - 1)}
               style={{ padding: '3px 7px' }}
             >
@@ -744,7 +978,7 @@ export function PdfReaderEngine({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="chevronLeft"
-                label="上页"
+                label={t('reader.engine.prevPageShort')}
                 size={11.5}
               />
             </button>
@@ -759,14 +993,14 @@ export function PdfReaderEngine({
               style={{ width: 46, textAlign: 'center', padding: '3px 6px', fontSize: 12 }}
             />
             <span className="rs-num" style={{ color: 'var(--rs-ink-3)' }}>
-              / {numPages || '…'} 页
+              {t('reader.pdf.totalPages', { total: numPages || '…' })}
             </span>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={currentPage >= numPages}
-              aria-label="下一页"
-              title="下一页"
+              aria-label={t('reader.engine.nextPage')}
+              title={t('reader.engine.nextPage')}
               onClick={() => jumpToPage(currentPage + 1)}
               style={{ padding: '3px 7px' }}
             >
@@ -774,7 +1008,7 @@ export function PdfReaderEngine({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="chevronRight"
-                label="下页"
+                label={t('reader.engine.nextPageShort')}
                 size={11.5}
                 iconPosition="right"
               />
@@ -786,15 +1020,15 @@ export function PdfReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               data-active={cropMode ? 'true' : 'false'}
-              aria-label={cropMode ? '退出框选' : '框选图表或公式'}
+              aria-label={cropMode ? t('reader.pdf.cropExit') : t('reader.pdf.cropAreaAria')}
               onClick={() => setCropMode((v) => !v)}
-              title="开启后在 PDF 页面拖拽拉框即可截取公式、图表或扫描页区域存为摘录卡片"
+              title={t('reader.pdf.cropAreaTitle')}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="crop"
-                label={cropMode ? '退出框选' : '框选图表/公式'}
+                label={cropMode ? t('reader.pdf.cropExit') : t('reader.pdf.cropAreaLabel')}
                 size={12}
               />
             </button>
@@ -802,12 +1036,13 @@ export function PdfReaderEngine({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="缩小页面"
-              title="缩小页面"
+              data-rs-keep-selection-toolbar="true"
+              aria-label={t('reader.pdf.zoomOutAria')}
+              title={t('reader.pdf.zoomOutAria')}
               onClick={() => setScale((s) => Math.max(0.75, Number((s - 0.15).toFixed(2))))}
               style={{ padding: '4px 6px', fontSize: 11 }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label="缩小" size={13} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label={t('reader.pdf.zoomOutShort')} size={13} />
             </button>
             <span className="rs-num" style={{ fontSize: 11.5, minWidth: 40, textAlign: 'center' }}>
               {Math.round(scale * 100)}%
@@ -815,12 +1050,13 @@ export function PdfReaderEngine({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="放大页面"
-              title="放大页面"
+              data-rs-keep-selection-toolbar="true"
+              aria-label={t('reader.pdf.zoomInAria')}
+              title={t('reader.pdf.zoomInAria')}
               onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
               style={{ padding: '4px 6px', fontSize: 11 }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={13} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label={t('reader.pdf.zoomInShort')} size={13} />
             </button>
           </div>
         </div>
@@ -829,6 +1065,11 @@ export function PdfReaderEngine({
         <div
           ref={scrollRef}
           className="rs-scroll"
+          onScroll={() => {
+            if (!toolbarStateRef.current) return
+            const isProgrammatic = Date.now() < programmaticRelocateUntilRef.current
+            relocatePdfToolbarAnchor(isProgrammatic)
+          }}
           style={{
             flex: 1,
             overflowY: 'auto',
@@ -838,11 +1079,11 @@ export function PdfReaderEngine({
         >
           {loadError ? (
             <div style={{ padding: 24, color: 'var(--rs-danger)', fontSize: 13 }}>
-              PDF 引擎加载失败：{loadError}
+              {t('reader.pdf.loadFailed', { error: loadError })}
             </div>
           ) : !pdfDoc ? (
             <div style={{ padding: 24, color: 'var(--rs-ink-3)', fontSize: 13 }}>
-              正在通过 HTTP Range 分片流加载 PDF 文档...
+              {t('reader.pdf.loadingStream')}
             </div>
           ) : (
             Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => (
@@ -852,17 +1093,42 @@ export function PdfReaderEngine({
                 pageNumber={pageNum}
                 scale={scale}
                 pageHighlights={highlightsByPage.get(pageNum) ?? []}
+                pageLookupMarks={lookupMarksByPage.get(pageNum) ?? []}
                 cropMode={cropMode}
                 onPageTextExtracted={handlePageTextExtracted}
-                onSelectHighlight={(hl, rect) => {
+                onSelectHighlight={(hl, rect, overlapLookup) => {
                   setToolbarState({
                     mode: 'edit',
                     rect,
                     selectedText: hl.content,
                     pageNumber: pageNum,
                     existingHighlight: hl,
+                    existingLookupMark: overlapLookup ?? null,
                   })
                   onSelectExistingHighlight?.(hl, false)
+                }}
+                onSelectLookupMark={(mark, rect, overlapHl) => {
+                  setToolbarState({
+                    mode: 'edit',
+                    rect,
+                    selectedText: overlapHl?.content || mark.term,
+                    pageContext: mark.sentence,
+                    pageNumber: pageNum,
+                    existingHighlight: overlapHl ?? null,
+                    existingLookupMark: mark,
+                  })
+                  if (overlapHl) {
+                    onSelectExistingHighlight?.(overlapHl, false)
+                  }
+                  uiStore.openQuickQuery({
+                    selectedText: mark.term,
+                    context: mark.sentence,
+                    bookTitle: title,
+                    location: t('reader.pdf.pdfPageLocation', { page: pageNum }),
+                    archiveId: archive.id,
+                    filePath: notePath,
+                    existingLookupMarkId: mark.id,
+                  })
                 }}
                 onTextSelectedOnPage={(pNum, selected, fullPageText, normRects, clientRect) => {
                   const meta: HighlightAnchorMeta = {
@@ -875,7 +1141,7 @@ export function PdfReaderEngine({
                   const activeOutline = [...outline].reverse().find((o) => o.page <= pNum)
                   const sectionPath = activeOutline?.path?.length
                     ? activeOutline.path
-                    : [`第 ${pNum} 页`]
+                    : [t('reader.pdf.pageNumber', { page: pNum })]
                   setToolbarState({
                     mode: 'create',
                     rect: clientRect,
@@ -888,7 +1154,7 @@ export function PdfReaderEngine({
                     selectedText: selected,
                     context: fullPageText.slice(0, 500),
                     bookTitle: title,
-                    location: `第 ${pNum} 页`,
+                    location: t('reader.pdf.pageNumber', { page: pNum }),
                     archiveId: archive.id,
                     filePath: notePath,
                     meta,
@@ -911,11 +1177,11 @@ export function PdfReaderEngine({
                 }}
                 onAreaCropped={(pNum, normRect, cropDataUrl, clientRect) => {
                   setCropMode(false)
-                  const cropLabel = `[PDF 区域截图摘录 · 第 ${pNum} 页]`
+                  const cropLabel = t('reader.pdf.cropExcerptLabel', { page: pNum })
                   const activeOutline = [...outline].reverse().find((o) => o.page <= pNum)
                   const sectionPath = activeOutline?.path?.length
                     ? activeOutline.path
-                    : [`第 ${pNum} 页`]
+                    : [t('reader.pdf.pageNumber', { page: pNum })]
                   const meta: HighlightAnchorMeta = {
                     type: 'pdf',
                     pageStart: pNum,
@@ -959,11 +1225,19 @@ export function PdfReaderEngine({
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        existingLookupMark={toolbarState?.existingLookupMark}
         onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
-          const token = resolveColorToken(color)
+          const token = resolveColorToken(color, ui.colorLabels)
+          const colorLabel = resolveHighlightColorLabel(color, token.label, locale)
+          const styleText =
+            style === 'underline'
+              ? t('reader.style.underline')
+              : style === 'wavy'
+                ? t('reader.style.wavy')
+                : t('reader.style.highlight')
           await rsApi.upsertHighlight({
             archiveId: archive.id,
             filePath: notePath,
@@ -974,11 +1248,16 @@ export function PdfReaderEngine({
             color,
             pageNumber: toolbarState.pageNumber,
             meta: toolbarState.meta,
-            tags: [token.label],
+            tags: [colorLabel],
           })
           window.getSelection()?.removeAllRanges()
           setToolbarState(null)
-          uiStore.showToast(`已创建 PDF 第 ${toolbarState.pageNumber ?? 1} 页${resolveStyleLabel(style)}`)
+          uiStore.showToast(
+            t('reader.pdf.createdHighlightToast', {
+              page: toolbarState.pageNumber ?? 1,
+              style: styleText,
+            }),
+          )
           await onReloadDoc()
           await onReloadOverview()
         }}
@@ -1005,8 +1284,28 @@ export function PdfReaderEngine({
         onDeleteHighlight={async (hl) => {
           await rsApi.deleteHighlight(hl.id)
           setToolbarState(null)
+          uiStore.showToast(t('reader.engine.deletedHighlightToast'))
           await onReloadDoc()
           await onReloadOverview()
+        }}
+        onDeleteLookupMark={async (mark) => {
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedLookupBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
+        }}
+        onDeleteBoth={async (hl, mark) => {
+          await rsApi.deleteHighlight(hl.id)
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedBothBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
         }}
         onQuickQuery={(preset) => {
           if (!toolbarState) return
@@ -1014,7 +1313,7 @@ export function PdfReaderEngine({
             selectedText: toolbarState.selectedText,
             context: toolbarState.pageContext,
             bookTitle: title,
-            location: `PDF 第 ${toolbarState.pageNumber ?? 1} 页`,
+            location: t('reader.pdf.pdfPageLocation', { page: toolbarState.pageNumber ?? 1 }),
             archiveId: archive.id,
             filePath: notePath,
             meta: toolbarState.meta,
@@ -1053,42 +1352,42 @@ export function PdfReaderEngine({
           uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
-              ? `该摘录已在导图中，已为你闪烁定位`
-              : `已加入导图《${attached.mindMap.title}》`,
+              ? t('reader.engine.mindAlreadyAttachedToast')
+              : t('reader.engine.mindAddedToast', { title: attached.mindMap.title }),
           )
         }}
         onClipSelection={async (text) => {
           const pageNo = toolbarState?.pageNumber ?? currentPage
           const imgMd = toolbarState?.meta?.cropImageDataUrl
-            ? `\n\n![PDF 截图](${toolbarState.meta.cropImageDataUrl})`
+            ? `\n\n![${t('reader.pdf.cropImageAlt')}](${toolbarState.meta.cropImageDataUrl})`
             : ''
           const { archive: clipped } = await rsApi.createArchive({
-            title: `PDF 剪藏 · 《${title.slice(0, 16)}》P.${pageNo}`,
+            title: t('reader.pdf.clipTitle', { title: title.slice(0, 16), page: pageNo }),
             author: archive.author || title,
             itemType: 'article',
-            content: `> 摘自《${title}》· 第 ${pageNo} 页\n\n${text}${imgMd}`,
-            tags: ['PDF剪藏'],
+            content: t('reader.pdf.clipQuote', { title, page: pageNo, text, imageMd: imgMd }),
+            tags: [t('reader.pdf.clipTag')],
           })
           setToolbarState(null)
           await onReloadOverview()
-          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
+          uiStore.showToast(t('reader.engine.clippedToast', { title: clipped.title }))
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({
-            title: `PDF《${title}》P.${toolbarState?.pageNumber ?? 1}`,
-            content: `“${text}”`,
+            title: t('reader.pdf.synapseTitle', { title, page: toolbarState?.pageNumber ?? 1 }),
+            content: t('reader.engine.synapseQuoteBody', { text }),
             sourceTitle: title,
             selected: true,
           })
           setToolbarState(null)
           await onReloadOverview()
           uiStore.revealSynapseSmart()
-          uiStore.showToast('已加入速记')
+          uiStore.showToast(t('reader.engine.addedToSynapseToast'))
         }}
         onSpeakText={(text) => {
           uiStore.playTrackNow({
             id: `pdf-sel:${Date.now()}`,
-            title: `PDF 选段 · ${text.slice(0, 16)}`,
+            title: t('reader.pdf.speakExcerptTitle', { snippet: text.slice(0, 16) }),
             sourceTitle: title,
             archiveId: archive.id,
             text,

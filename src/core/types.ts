@@ -8,9 +8,13 @@
  * are strictly opt-in, generic, and disabled by default.
  */
 
+import type { LanguagePreference } from '../i18n/types.ts'
+
 export const READING_SPACE_WEB_PROTOCOL_VERSION = 2
 export const DEFAULT_READING_SPACE_BRIDGE_PORT = 27124
 export const MARGINNOTE_EXPORT_SCHEMA = 'reading-space.mn-export.v1'
+
+export type { LanguagePreference }
 
 export type SpaceId =
   | 'home'
@@ -59,7 +63,7 @@ export interface HighlightPaletteItem {
 export interface EdgeCompanionVoiceInfo {
   id: string
   name: string
-  lang: 'zh' | 'en'
+  lang: 'zh' | 'en' | 'ja'
   gender: 'female' | 'male'
   natural?: boolean
 }
@@ -102,6 +106,12 @@ export interface ArchiveItem {
   /** True when user manually changed readingStatus locally so WeRead sync preserves it while recording remote status */
   localStatusOverride?: boolean
   wereadMeta?: WeReadArchiveMetadata
+  /** Attached Markdown essence note path under `.reading-space/essence-notes/{archiveId}.md` (never clutters main shelf) */
+  essenceDocPath?: string
+  /** Last update epoch ms of the attached Markdown essence note */
+  essenceUpdatedAt?: number
+  /** Linked visual essence board `VisualChartDoc.id` (`kind: 'essence'`) for 1-click cross-space jump */
+  essenceVisualChartId?: string
 }
 
 export interface WeReadArchiveMetadata {
@@ -284,6 +294,8 @@ export interface LookupMarkRecord {
   suffix?: string
   cardKind?: FlashcardKind
   linkedHighlightId?: string
+  /** 是否收入「生词与术语本 / 闪卡」；历史老记录缺省视为 true，false 表示仅保留查词虚线留痕 */
+  inVocabBook?: boolean
   mastery?: VocabMasteryLevel
   reviewCount?: number
   lastReviewedAt?: number
@@ -413,6 +425,10 @@ export interface ReaderTypographyPrefs {
   paperTone: ReaderPaperTone
   pagingMode: ReaderPagingMode
   fusionCardEnabled: boolean
+  /** 划词快解/快译/词典后是否在正文自动画蓝色查词虚线（默认开启） */
+  autoUnderlineOnLookup: boolean
+  /** 划词查词时是否同步自动收入生词与术语本（默认关闭） */
+  autoAddLookupToVocabBook: boolean
 }
 
 export interface ReadingGoalsConfig {
@@ -697,7 +713,14 @@ export interface MindMapDoc {
   updatedAt: number
 }
 
-export type VisualChartKind = 'diagram' | 'comparison' | 'process' | 'chart' | 'summary' | 'interactive'
+export type VisualChartKind =
+  | 'diagram'
+  | 'comparison'
+  | 'process'
+  | 'chart'
+  | 'summary'
+  | 'interactive'
+  | 'essence'
 export type VisualChartSourceKind = 'chat_reply' | 'manual_import'
 export type VisualChartSubTab = 'session' | 'history' | 'saved'
 
@@ -968,6 +991,8 @@ export interface ReadingSpacePluginConfig {
   standaloneLibraryPath: string
   /** Default UI presentation mode when clicking top bar button. */
   defaultPresentation: 'workspace' | 'companion'
+  /** Interface language (`'auto'` follows DSH host / system, or explicit `'zh-CN'` / `'en'` / `'ja'`). */
+  language?: LanguagePreference
   /** Structural UI skin paradigm (`'classic'` | `'nebula'` | `'feather'`, `'classic'` by default). */
   uiSkin?: RsSkinId
   /** Visual color palette preset across all spaces (`'editorial-ink'` by default). */
@@ -1052,6 +1077,8 @@ export interface ReadingSpacePluginConfig {
   mindMapModelOverride?: DshModelRoute | null
   /** Customizable global AI prompts (MindMap generation, Daily Review quiz, MindMap collaboration). */
   aiPrompts: AiPromptsConfig
+  /** Annotation symbol library (14 defaults), multi-mode organizer skill presets, and save preferences. */
+  noteOrganizer?: import('./note-organizer.ts').NoteOrganizerSettings
   integrations: IntegrationsConfig
 }
 
@@ -1159,3 +1186,27 @@ export interface MarginNoteExportPackage {
   }>
   destination?: { markdownFolder?: string }
 }
+
+export type {
+  AnnotationSymbolPresetId,
+  AnnotationSymbolRule,
+  EssenceVisualLayoutId,
+  NoteOrganizeApplyRequest,
+  NoteOrganizeApplyResult,
+  NoteOrganizeBundle,
+  NoteOrganizeDoodleCandidate,
+  NoteOrganizeEnrichPatch,
+  NoteOrganizeHighlightItem,
+  NoteOrganizeModePreset,
+  NoteOrganizeNoiseCandidate,
+  NoteOrganizeNoiseReason,
+  NoteOrganizeOutputTarget,
+  NoteOrganizeProposal,
+  NoteOrganizeSaveBehavior,
+  NoteOrganizeTodoItem,
+  NoteOrganizerConfigPatch,
+  NoteOrganizerConfigProposal,
+  NoteOrganizerEnvStatus,
+  NoteOrganizerSettings,
+  SymbolMarkCategory,
+} from './note-organizer.ts'

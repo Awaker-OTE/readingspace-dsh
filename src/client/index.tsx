@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { CHAT_OPERATION_MENU_PROMPT, isPanelPrompt, normalizeChatIntegration } from '../core/chat-shortcuts.ts'
+import { getChatOperationMenuPrompt, isPanelPrompt, normalizeChatIntegration } from '../core/chat-shortcuts.ts'
 import type { ArchiveItem } from '../core/types.ts'
 import { rsApi } from './api.ts'
 import { ReadingSpaceTurnActions, readingSpaceTurnActionDefinition } from './chat-integration/ReadingSpaceTurnActions.tsx'
@@ -15,6 +15,8 @@ import { SynapsePromptBoard } from './spaces/HighlightAndSynapseViews.tsx'
 import { VisualChartSpaceView } from './spaces/VisualChartsView.tsx'
 import { ReadingSpaceWorkbench } from './ReadingSpaceWorkbench.tsx'
 import { ReadingSpaceUiStore } from './state.ts'
+import { translate } from '../i18n/engine.ts'
+import { getResolvedLocale, i18nStore, useI18n } from '../i18n/store.ts'
 import { ReadingSpaceToolCard } from './ToolCards.tsx'
 import { ensureRsThemeStyles, useResolvedColorScheme } from './theme.tsx'
 
@@ -101,6 +103,16 @@ function VisualChartsGuideIcon({ size = 18 }: { size?: number }) {
   )
 }
 
+function VisualChartsTabTitle() {
+  const { t } = useI18n()
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <VisualChartsGuideIcon size={14} />
+      <span>{t('nav.spaces.charts')}</span>
+    </span>
+  )
+}
+
 function saveRefPayload(refId: string, label: string, serialized: string): void {
   try {
     const raw = localStorage.getItem(RS_REF_CACHE_KEY)
@@ -151,21 +163,27 @@ function fillChatPrompt(ctx: ClientCordisContext, sessionId: string, text: strin
     const input = conversation?.input
     if (binding && input?.requestDraftInitialization?.(binding, { prompt: text, whenDraftExists: 'append' }) === 'applied') {
       input.for(binding.ctx).focus?.()
-      uiStore.showToast('提示词已填入输入框')
+      uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastPromptFilled'))
       return true
     }
   } catch {
     // The session can close while a menu is open.
   }
-  uiStore.showToast('当前对话无法填入提示词，请重试')
+  uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastPromptFillFailed'))
   return false
 }
 
 function archiveReference(archive: ArchiveItem) {
+  const loc = getResolvedLocale()
   return {
     id: `arc:${archive.id}`,
-    label: `藏书 · ${archive.title.slice(0, 16)}`,
-    serializedBlock: `<readingspace-book id="${archive.id}" title="${archive.title}" path="${archive.notePath}">\n摘要：${archive.summary || ''}\n</readingspace-book>`,
+    label: translate(loc, 'chat.client.refBookLabel', { title: archive.title.slice(0, 16) }),
+    serializedBlock: translate(loc, 'chat.client.refBookBlock', {
+      id: archive.id,
+      title: archive.title,
+      path: archive.notePath,
+      summary: archive.summary || '',
+    }),
   }
 }
 
@@ -232,7 +250,7 @@ function insertIntoConversationDraft(
             { draftRev: snap.draftRev, start: 0, end: 0 },
           )
           if (ok) {
-            uiStore.showToast(`已插入引用芯片「${item.label}」（请确认后手动发送）`)
+            uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastRefChipInserted', { label: item.label }))
             return
           }
         }
@@ -240,7 +258,7 @@ function insertIntoConversationDraft(
         if (typeof input.setDraft === 'function' && (snap.occurrences ?? []).length === 0) {
           const sep = snap.draft.trim() === '' ? '' : '\n\n'
           input.setDraft(`${snap.draft}${sep}${item.serializedBlock}`)
-          uiStore.showToast(`已填入当前对话输入框（未自动发送）`)
+          uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastDraftInserted'))
           return
         }
       }
@@ -251,7 +269,7 @@ function insertIntoConversationDraft(
 
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     void navigator.clipboard.writeText(item.serializedBlock)
-    uiStore.showToast(`已复制「${item.label}」，可直接粘贴至输入框`)
+    uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastRefCopied', { label: item.label }))
   }
 }
 
@@ -302,6 +320,7 @@ function HeaderToggleCapsule({
     plainDraftMode?: boolean,
   ) => void
 }) {
+  const { t } = useI18n()
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   ensureRsThemeStyles()
   const scheme = useResolvedColorScheme(state.colorMode)
@@ -349,13 +368,13 @@ function HeaderToggleCapsule({
 
   return (
     <div data-rs-session-header="true" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      {/* Unified `RS 快捷台` Hub (#13 Item 2 + #14) */}
+      {/* Unified `RS Quick Hub` (#13 Item 2 + #14) */}
       <div ref={hubWrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
         <button
           type="button"
           onClick={() => uiStore.setQuickHubOpen(!hubOpen)}
-          aria-label="RS 快捷台"
-          title="RS 快捷台：一键控制番茄时钟、可视画布、速记板、闪念待办与朗读"
+          aria-label={t('nav.quickHub.label')}
+          title={t('chat.client.quickHubTitle')}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -379,7 +398,7 @@ function HeaderToggleCapsule({
             mode={state.buttonDisplayMode}
             iconStyle={state.iconStyle}
             icon={pom.running ? 'timer' : 'synapse'}
-            label="RS 快捷台"
+            label={t('nav.quickHub.label')}
             size={13}
           />
           {pom.running && state.buttonDisplayMode !== 'icon' && (
@@ -413,7 +432,7 @@ function HeaderToggleCapsule({
           )}
           {state.isPlaying && (
             <span
-              title="音频正在朗读"
+              title={t('chat.client.audioPlayingTitle')}
               style={{
                 width: 6,
                 height: 6,
@@ -432,7 +451,7 @@ function HeaderToggleCapsule({
             data-rs-theme={state.theme}
             data-rs-scheme={scheme}
             role="region"
-            aria-label="RS 快捷台面板"
+            aria-label={t('chat.client.quickHubPanelAria')}
             style={{
               position: 'absolute',
               top: 'calc(100% + 8px)',
@@ -459,13 +478,13 @@ function HeaderToggleCapsule({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-              <div className="rs-segmented" role="tablist" aria-label="快捷台视图切换">
+              <div className="rs-segmented" role="tablist" aria-label={t('chat.client.quickHubTabsAria')}>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'tools'}
-                  aria-label="快捷工具"
-                  title="快捷工具：番茄时钟与闪念待办速记"
+                  aria-label={t('chat.client.quickToolsLabel')}
+                  title={t('chat.client.quickToolsTitle')}
                   className="rs-segmented-item"
                   data-active={hubTab === 'tools'}
                   onClick={() => uiStore.setQuickHubTab('tools')}
@@ -474,7 +493,7 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="timer"
-                    label="快捷工具"
+                    label={t('chat.client.quickToolsLabel')}
                     size={11.5}
                   />
                 </button>
@@ -482,8 +501,8 @@ function HeaderToggleCapsule({
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'synapse'}
-                  aria-label="速记板"
-                  title="速记板：查看、组装并一键填入对话输入框"
+                  aria-label={t('nav.staging.board')}
+                  title={t('chat.client.stagingTabTitle')}
                   className="rs-segmented-item"
                   data-active={hubTab === 'synapse'}
                   onClick={() => uiStore.setQuickHubTab('synapse')}
@@ -492,7 +511,7 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="synapse"
-                    label={`速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+                    label={`${t('nav.staging.board')}${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
                     size={11.5}
                   />
                 </button>
@@ -500,8 +519,8 @@ function HeaderToggleCapsule({
                   type="button"
                   role="tab"
                   aria-selected={hubTab === 'charts'}
-                  aria-label="可视画布"
-                  title="可视画布：预览当前会话图表"
+                  aria-label={t('nav.spaces.charts')}
+                  title={t('chat.client.chartsTabTitle')}
                   className="rs-segmented-item"
                   data-active={hubTab === 'charts'}
                   onClick={() => uiStore.setQuickHubTab('charts')}
@@ -510,7 +529,7 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="charts"
-                    label={`可视画布${sessionCharts.length > 0 ? ` (${sessionCharts.length})` : ''}`}
+                    label={`${t('nav.spaces.charts')}${sessionCharts.length > 0 ? ` (${sessionCharts.length})` : ''}`}
                     size={11.5}
                   />
                 </button>
@@ -520,8 +539,8 @@ function HeaderToggleCapsule({
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="停靠至角落"
-                  title="将当前页签移入屏幕停靠角独立浮窗展示"
+                  aria-label={t('chat.client.dockToCornerAria')}
+                  title={t('chat.client.dockToCornerTitle')}
                   onClick={() => uiStore.dockQuickHubTabToCorner(hubTab)}
                   style={{ padding: '3px 6px', fontSize: 11 }}
                 >
@@ -529,7 +548,7 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="arrowDownLeft"
-                    label="停靠"
+                    label={t('chat.client.dockLabel')}
                     size={11}
                   />
                 </button>
@@ -537,8 +556,8 @@ function HeaderToggleCapsule({
                   type="button"
                   className="rs-btn rs-btn-ghost"
                   aria-pressed={hubPinned}
-                  aria-label={hubPinned ? '取消钉住快捷台' : '钉住快捷台'}
-                  title={hubPinned ? '已钉住：点击对话区不自动收起（再次点击可取消钉住）' : '钉住快捷台：边看图表或速记板边打字时不自动收起'}
+                  aria-label={hubPinned ? t('chat.client.unpinHubAria') : t('chat.client.pinHubAria')}
+                  title={hubPinned ? t('chat.client.unpinHubTitle') : t('chat.client.pinHubTitle')}
                   onClick={() => uiStore.setQuickHubPinned(!hubPinned)}
                   style={{ padding: '3px 6px', fontSize: 11 }}
                 >
@@ -546,15 +565,15 @@ function HeaderToggleCapsule({
                     mode={state.buttonDisplayMode}
                     iconStyle={state.iconStyle}
                     icon="pin"
-                    label={hubPinned ? '已钉住' : '钉住'}
+                    label={hubPinned ? t('chat.client.pinnedLabel') : t('chat.client.pinLabel')}
                     size={11}
                   />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="收起快捷台"
-                  title="收起快捷台"
+                  aria-label={t('chat.client.closeHubAria')}
+                  title={t('chat.client.closeHubAria')}
                   onClick={() => uiStore.setQuickHubOpen(false)}
                   style={{ padding: 4 }}
                 >
@@ -613,8 +632,8 @@ function HeaderToggleCapsule({
       <button
         type="button"
         onClick={onOpenPreferred}
-        aria-label="打开 ReadingSpace 阅读空间"
-        title="打开 ReadingSpace 阅读空间"
+        aria-label={t('chat.integration.actionOpenSpaceTitle')}
+        title={t('chat.integration.actionOpenSpaceTitle')}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -656,6 +675,95 @@ export function apply(ctx: ClientCordisContext): void {
   let activeSessionId: string | undefined
   let defaultModePref: 'workspace' | 'companion' = 'workspace'
 
+  // Sync DSH host locale defensively (`@deepseek-ai/dsh-client-locale` + `<html lang>` fallback)
+  try {
+    const htmlLang = typeof document !== 'undefined' ? document.documentElement?.lang : ''
+    if (htmlLang) i18nStore.setHostLocale(htmlLang)
+  } catch {
+    /* ignore */
+  }
+  ctx.inject(['locale'], (lctx) => {
+    const svc = lctx.get('locale') as
+      | {
+          locale?: string | { getSnapshot?(): string; subscribe?(fn: () => void): () => void }
+          current?: string | { getSnapshot?(): string; subscribe?(fn: () => void): () => void }
+          getSnapshot?(): unknown
+          state?: { getSnapshot?(): unknown; subscribe?(fn: () => void): () => void }
+          subscribe?(fn: () => void): () => void
+          on?(event: string, fn: (...args: unknown[]) => void): () => void
+        }
+      | undefined
+    const extractLocale = (raw: unknown): string | undefined => {
+      if (typeof raw === 'string' && raw.trim()) return raw.trim()
+      if (raw && typeof raw === 'object') {
+        const obj = raw as Record<string, unknown>
+        if (typeof obj.getSnapshot === 'function') return extractLocale((obj.getSnapshot as () => unknown)())
+        for (const k of ['locale', 'language', 'lang', 'current', 'code']) {
+          if (typeof obj[k] === 'string' && (obj[k] as string).trim()) return (obj[k] as string).trim()
+        }
+      }
+      return undefined
+    }
+    const readHostLocale = (): string | undefined => {
+      try {
+        return (
+          extractLocale(svc?.getSnapshot?.()) ??
+          extractLocale(svc?.state?.getSnapshot?.()) ??
+          extractLocale(svc?.locale) ??
+          extractLocale(svc?.current) ??
+          (typeof document !== 'undefined' ? document.documentElement?.lang || undefined : undefined)
+        )
+      } catch {
+        return undefined
+      }
+    }
+    const pushHostLocale = () => {
+      const next = readHostLocale()
+      if (next) i18nStore.setHostLocale(next)
+    }
+    pushHostLocale()
+    lctx.effect(() => {
+      const unsubs: Array<() => void> = []
+      const addSub = (fn: unknown) => {
+        if (typeof fn === 'function') unsubs.push(fn as () => void)
+      }
+      try {
+        if (typeof svc?.subscribe === 'function') addSub(svc.subscribe(pushHostLocale))
+        if (typeof svc?.state?.subscribe === 'function') addSub(svc.state.subscribe(pushHostLocale))
+        if (svc?.locale && typeof svc.locale === 'object' && typeof svc.locale.subscribe === 'function') {
+          addSub(svc.locale.subscribe(pushHostLocale))
+        }
+        if (svc?.current && typeof svc.current === 'object' && typeof svc.current.subscribe === 'function') {
+          addSub(svc.current.subscribe(pushHostLocale))
+        }
+        if (typeof svc?.on === 'function') {
+          addSub(svc.on('change', pushHostLocale))
+          addSub(svc.on('locale', pushHostLocale))
+        }
+      } catch {
+        /* ignore host shape mismatch */
+      }
+      let mo: MutationObserver | undefined
+      if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+        mo = new MutationObserver(() => {
+          const lang = document.documentElement.lang
+          if (lang) i18nStore.setHostLocale(lang)
+        })
+        mo.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] })
+      }
+      return () => {
+        mo?.disconnect()
+        for (const u of unsubs) {
+          try {
+            u()
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }, 'dsh-readingspace: host locale sync')
+  })
+
   void rsApi.chatShortcuts().then(({ chatIntegration, dismissedVisualWidgetIds }) => {
     if (!uiStore.getSnapshot().chatIntegration) uiStore.setChatIntegration(chatIntegration)
     if (dismissedVisualWidgetIds.length > 0) uiStore.setDismissedVisualWidgetIds(dismissedVisualWidgetIds)
@@ -689,6 +797,7 @@ export function apply(ctx: ClientCordisContext): void {
         quickQueryModelOverride: config.quickQueryModelOverride ?? null,
         mindMapModelOverride: config.mindMapModelOverride ?? null,
         aiPrompts: config.aiPrompts,
+        noteOrganizer: config.noteOrganizer,
         audioQueueAutoContinue: Boolean(config.audioQueueAutoContinue),
         didaEnabled: Boolean(config.integrations?.didaEnabled),
         didaAutoSync: Boolean(config.integrations?.didaAutoSync),
@@ -707,6 +816,7 @@ export function apply(ctx: ClientCordisContext): void {
         readerAutoMindGroupMode: config.readerAutoMindGroupMode,
         readerAutoMindWriteAction: config.readerAutoMindWriteAction,
         pomodoroSoundEnabled: config.pomodoroSoundEnabled,
+        language: config.language,
       })
       defaultModePref = config.defaultPresentation
     })
@@ -742,7 +852,10 @@ export function apply(ctx: ClientCordisContext): void {
             if (cancelled || !reminder) return
             uiStore.setDueReminderTodo(reminder)
             if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              new Notification('阅读待办提醒 · ' + reminder.title, { body: reminder.content.slice(0, 100) })
+              new Notification(
+                translate(getResolvedLocale(), 'chat.client.dueReminderNotifTitle', { title: reminder.title }),
+                { body: reminder.content.slice(0, 100) },
+              )
             }
           }),
         ])
@@ -769,19 +882,27 @@ export function apply(ctx: ClientCordisContext): void {
     commandCtx.effect(() => commandUi.register({
       name: 'rs',
       label: () => 'ReadingSpace',
-      description: () => '打开操作清单或选用提示词',
+      description: () => translate(getResolvedLocale(), 'chat.client.slashDescription'),
       icon: CommandIcon,
       available: ({ sessionId }: { sessionId: string }) =>
         uiStore.getSnapshot().chatIntegration?.slashCommandEnabled === true && !sessions.subagentAddress?.(sessionId),
       ui: {
         kind: 'popupSelect',
-        searchLabels: () => ({
-          placeholder: '搜索 ReadingSpace 操作或提示词',
-          empty: '暂无可用选项',
-          noResults: '没有匹配的操作或提示词',
-        }),
+        searchLabels: () => {
+          const loc = getResolvedLocale()
+          return {
+            placeholder: translate(loc, 'chat.client.slashPlaceholder'),
+            empty: translate(loc, 'chat.client.slashEmpty'),
+            noResults: translate(loc, 'chat.client.slashNoResults'),
+          }
+        },
         options: async (_session: { sessionId: string }, signal: AbortSignal) => {
-          const openMenu = { id: 'operation-menu', label: '打开操作清单', detail: CHAT_OPERATION_MENU_PROMPT }
+          const loc = getResolvedLocale()
+          const openMenu = {
+            id: 'operation-menu',
+            label: translate(loc, 'chat.client.openOperationMenu'),
+            detail: getChatOperationMenuPrompt(loc),
+          }
           const { chatPrompts, chatIntegration } = await rsApi.chatShortcuts(signal)
           if (!chatIntegration.slashCommandEnabled) return []
           const prompts = chatPrompts.filter((prompt) => prompt.enabled && (chatIntegration.panelsEnabled || !isPanelPrompt(prompt)))
@@ -913,7 +1034,7 @@ export function apply(ctx: ClientCordisContext): void {
         if (sessions.select) sessions.select(targetSessionId)
         else sessions.open?.(targetSessionId)
       } else {
-        throw new Error('当前 DSH 未提供对话定位入口')
+        throw new Error(translate(getResolvedLocale(), 'chat.client.errNoSessionJump'))
       }
       if (turn === undefined || !Number.isSafeInteger(turn) || typeof document === 'undefined') return
 
@@ -934,7 +1055,7 @@ export function apply(ctx: ClientCordisContext): void {
       const observer = new MutationObserver(() => { if (land()) cancelTurnJump?.() })
       const timeout = window.setTimeout(() => {
         cancelTurnJump?.()
-        uiStore.showToast(`已请求打开对话，当前未能定位第 ${turn} 轮`)
+        uiStore.showToast(translate(getResolvedLocale(), 'chat.client.toastTurnJumpTimeout', { turn }))
       }, 8000)
       cancelTurnJump = () => {
         observer.disconnect()
@@ -943,7 +1064,7 @@ export function apply(ctx: ClientCordisContext): void {
       }
       observer.observe(document.body, { childList: true, subtree: true })
     } catch (error) {
-      uiStore.showToast(error instanceof Error ? error.message : '无法定位原对话')
+      uiStore.showToast(error instanceof Error ? error.message : translate(getResolvedLocale(), 'chat.client.toastJumpFailed'))
     }
   })
 
@@ -1031,8 +1152,8 @@ export function apply(ctx: ClientCordisContext): void {
               {
                 id: RS_PANEL_ID,
                 order: 24,
-                title: () => 'ReadingSpace 阅读空间',
-                description: () => '「藏·读·思·查·记·写·图·听」多格式阅读、思维导图与 AI 速查',
+                title: () => translate(getResolvedLocale(), 'chat.client.guideTitle'),
+                description: () => translate(getResolvedLocale(), 'chat.client.guideDesc'),
                 icon: ReadingSpaceGuideIcon,
               },
             ],
@@ -1079,19 +1200,19 @@ export function apply(ctx: ClientCordisContext): void {
           ),
         )
 
-        // Independent Right-Sidebar Tab: `可视画布` (Covers Visual Replies & Saved Chart Library)
+        // Independent Right-Sidebar Tab: Visual Canvas (Covers Visual Replies & Saved Chart Library)
         push(
           tabs.register({
             id: RS_VISUAL_TAB_ID,
             kind: RS_VISUAL_TAB_KIND,
-            title: () => '可视画布',
+            title: () => translate(getResolvedLocale(), 'nav.spaces.charts'),
             keepMounted: true,
             guide: [
               {
                 id: RS_VISUAL_TAB_ID,
                 order: 25,
-                title: () => '可视画布',
-                description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
+                title: () => translate(getResolvedLocale(), 'nav.spaces.charts'),
+                description: () => translate(getResolvedLocale(), 'chat.client.visualGuideDesc'),
                 icon: VisualChartsGuideIcon,
               },
             ],
@@ -1129,12 +1250,7 @@ export function apply(ctx: ClientCordisContext): void {
                 name: 'sidebar.right.pane.tab.title',
                 key: RS_VISUAL_TAB_ID,
               },
-              () => (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <VisualChartsGuideIcon size={14} />
-                  <span>可视画布</span>
-                </span>
-              ),
+              () => <VisualChartsTabTitle />,
             ),
           ),
         )
@@ -1336,7 +1452,7 @@ export function apply(ctx: ClientCordisContext): void {
         betterSidebar.registerTab({
           id: RS_TAB_KIND,
           title: () => 'ReadingSpace',
-          description: () => '「藏·读·思·查·记·写·图·听」多格式阅读与快查伴读侧栏',
+          description: () => translate(getResolvedLocale(), 'chat.client.betterSidebarDesc'),
           icon: (size = 16) => <ReadingSpaceNavIcon size={size} />,
           order: 45,
           single: true,
@@ -1369,8 +1485,8 @@ export function apply(ctx: ClientCordisContext): void {
       () =>
         betterSidebar.registerTab({
           id: RS_VISUAL_TAB_KIND,
-          title: () => '可视画布',
-          description: () => '涵盖对话「可视化回复」实时图解与跨会话收藏图表库',
+          title: () => translate(getResolvedLocale(), 'nav.spaces.charts'),
+          description: () => translate(getResolvedLocale(), 'chat.client.visualGuideDesc'),
           icon: (size = 16) => <VisualChartsGuideIcon size={size} />,
           order: 46,
           single: true,
@@ -1416,66 +1532,89 @@ export function apply(ctx: ClientCordisContext): void {
         try {
           const data = await rsApi.globalSearch(cleanQuery, req.signal)
           if (req.signal.aborted) return []
+          const loc = getResolvedLocale()
+          const sectionTitle = translate(loc, 'chat.client.refSection')
           const rows: Array<Record<string, unknown>> = []
 
           for (const arc of data.archives.slice(0, 3)) {
             const ref = archiveReference(arc)
             saveRefPayload(ref.id, ref.label, ref.serializedBlock)
             rows.push({
-              name: `《${arc.title}》`,
-              description: `藏书 (${arc.progress}%) · ${arc.author || '本地空间'}`,
+              name: translate(loc, 'chat.toolCards.bookWrap', { title: arc.title }),
+              description: translate(loc, 'chat.client.refBookDesc', {
+                progress: arc.progress,
+                author: arc.author || translate(loc, 'chat.client.refLocalSpace'),
+              }),
               icon: 'folder',
-              section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId: ref.id, label: `藏书 · ${arc.title.slice(0, 14)}` }),
+              section: sectionTitle,
+              value: JSON.stringify({
+                refId: ref.id,
+                label: translate(loc, 'chat.client.refBookLabel', { title: arc.title.slice(0, 14) }),
+              }),
             })
           }
 
           for (const h of data.highlights.slice(0, 5)) {
             const refId = `hl:${h.id}`
-            const title = h.cardTitle || (h.sourceTitle || h.filePath).split('/').pop() || '摘录卡'
+            const title =
+              h.cardTitle ||
+              (h.sourceTitle || h.filePath).split('/').pop() ||
+              translate(loc, 'chat.client.refCardFallbackTitle')
             saveRefPayload(
               refId,
-              `卡片 · ${title.slice(0, 16)}`,
-              `<readingspace-card id="${h.id}" title="${h.cardTitle || ''}" source="${h.sourceTitle || h.filePath}">\n原文：“${h.content}”\n</readingspace-card>`,
+              translate(loc, 'chat.client.refCardLabel', { title: title.slice(0, 16) }),
+              translate(loc, 'chat.client.refCardBlock', {
+                id: h.id,
+                title: h.cardTitle || '',
+                source: h.sourceTitle || h.filePath,
+                content: h.content,
+              }),
             )
             rows.push({
               name: h.cardTitle ? `${h.cardTitle} — ${h.content.slice(0, 28)}…` : h.content.slice(0, 44),
-              description: `摘录卡片 · ${h.sourceTitle || h.filePath}`,
+              description: translate(loc, 'chat.client.refCardDesc', { source: h.sourceTitle || h.filePath }),
               icon: 'file',
-              section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId, label: `卡片 · ${title.slice(0, 14)}` }),
+              section: sectionTitle,
+              value: JSON.stringify({
+                refId,
+                label: translate(loc, 'chat.client.refCardLabel', { title: title.slice(0, 14) }),
+              }),
             })
           }
 
           for (const m of data.mindMaps.slice(0, 2)) {
             const refId = `mind:${m.docId}:${m.nodeId}`
+            const mindLabel = translate(loc, 'chat.client.refMindLabel', { title: m.nodeText.slice(0, 14) })
             saveRefPayload(
               refId,
-              `导图 · ${m.nodeText.slice(0, 14)}`,
+              mindLabel,
               `<readingspace-mindnode mindmap="${m.docTitle}">${m.nodeText}</readingspace-mindnode>`,
             )
             rows.push({
               name: m.nodeText,
-              description: `思维导图《${m.docTitle}》节点`,
+              description: translate(loc, 'chat.client.refMindDesc', { title: m.docTitle }),
               icon: 'session',
-              section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId, label: `导图 · ${m.nodeText.slice(0, 14)}` }),
+              section: sectionTitle,
+              value: JSON.stringify({ refId, label: mindLabel }),
             })
           }
 
           for (const ch of (data.visualCharts ?? []).slice(0, 2)) {
             const refId = `chart:${ch.id}`
+            const chartLabel = translate(loc, 'chat.client.refChartLabel', { title: ch.title.slice(0, 14) })
             saveRefPayload(
               refId,
-              `图表 · ${ch.title.slice(0, 14)}`,
+              chartLabel,
               `<readingspace-chart id="${ch.id}" title="${ch.title}">${ch.summary || ch.title}</readingspace-chart>`,
             )
             rows.push({
               name: ch.title,
-              description: `可视画布${ch.summary ? ` · ${ch.summary.slice(0, 28)}` : ''}`,
+              description: ch.summary
+                ? translate(loc, 'chat.client.refChartDescWithSummary', { summary: ch.summary.slice(0, 28) })
+                : translate(loc, 'chat.client.refChartDesc'),
               icon: 'file',
-              section: 'ReadingSpace 知识空间',
-              value: JSON.stringify({ refId, label: `图表 · ${ch.title.slice(0, 14)}` }),
+              section: sectionTitle,
+              value: JSON.stringify({ refId, label: chartLabel }),
             })
           }
 
@@ -1533,6 +1672,12 @@ export function apply(ctx: ClientCordisContext): void {
     'rs_save_card_or_note',
     'rs_upsert_mindmap',
     'rs_show_widget',
+    'rs_propose_mindmap',
+    'rs_get_note_organize_bundle',
+    'rs_propose_note_organization',
+    'rs_apply_note_organization',
+    'rs_propose_note_organizer_config',
+    'rs_update_note_organizer_config',
   ]
   for (const toolName of toolNames) {
     ctx.effect(

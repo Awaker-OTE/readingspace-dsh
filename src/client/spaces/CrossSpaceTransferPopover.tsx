@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
 import type {
   ArchiveItem,
   HighlightColor,
@@ -9,6 +10,7 @@ import type {
   VisualChartKind,
 } from '../../core/types.ts'
 import { extractStandaloneSvgFromWidget } from '../../core/visual-widget.ts'
+import { getResolvedLocale, translate, useI18n } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
@@ -45,7 +47,10 @@ export interface CrossSpaceTransferPayload {
   branches?: MindMapNode[]
 }
 
-export function widgetCodeToSvgDataUrl(widgetCode?: string, title = '可视画布'): string | undefined {
+export function widgetCodeToSvgDataUrl(
+  widgetCode?: string,
+  title = translate(getResolvedLocale(), 'nav.spaces.charts'),
+): string | undefined {
   if (!widgetCode?.trim()) return undefined
   const extracted = extractStandaloneSvgFromWidget(widgetCode, title).trim()
   if (!extracted.toLowerCase().startsWith('<svg')) return undefined
@@ -62,9 +67,12 @@ export interface FlatMindNodeOption {
 
 export function flattenMindMapNodes(doc: MindMapDoc | null | undefined): FlatMindNodeOption[] {
   if (!doc?.root) return []
+  const locale = getResolvedLocale()
+  const unnamed = translate(locale, 'archive.transfer.unnamedNode')
+  const floatingLabel = translate(locale, 'archive.transfer.floatingTopic')
   const out: FlatMindNodeOption[] = []
   const walk = (node: MindMapNode, depth: number, trail: string[], isFloating = false) => {
-    const clean = (node.text || '未命名节点').replace(/\*\*([^*]+)\*\*/g, '$1').trim() || '未命名节点'
+    const clean = (node.text || unnamed).replace(/\*\*([^*]+)\*\*/g, '$1').trim() || unnamed
     const nextTrail = [...trail, clean]
     out.push({
       id: node.id,
@@ -79,7 +87,7 @@ export function flattenMindMapNodes(doc: MindMapDoc | null | undefined): FlatMin
   }
   walk(doc.root, 0, [], false)
   for (const ft of doc.floatingTopics ?? []) {
-    walk(ft, 0, ['自由主题'], true)
+    walk(ft, 0, [floatingLabel], true)
   }
   return out
 }
@@ -107,6 +115,7 @@ export function MindMapNodeTreePicker({
   allowCreateNew?: boolean
   maxTreeHeight?: number
 }) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [nodeQuery, setNodeQuery] = useState('')
   const isCreatingNew = selectedMapId === '__new__'
@@ -114,7 +123,7 @@ export function MindMapNodeTreePicker({
     () => maps.find((m) => m.id === selectedMapId) ?? null,
     [maps, selectedMapId],
   )
-  const allNodes = useMemo(() => flattenMindMapNodes(activeDoc), [activeDoc])
+  const allNodes = useMemo(() => flattenMindMapNodes(activeDoc), [activeDoc, locale])
   const filteredNodes = useMemo(() => {
     const q = nodeQuery.trim().toLowerCase()
     if (!q) return allNodes
@@ -128,7 +137,7 @@ export function MindMapNodeTreePicker({
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
         <select
           className="rs-input"
-          aria-label="选择目标思维导图"
+          aria-label={t('archive.transfer.selectMapAria')}
           value={selectedMapId}
           onChange={(e) => {
             const nextId = e.target.value
@@ -140,10 +149,10 @@ export function MindMapNodeTreePicker({
         >
           {maps.map((m) => (
             <option key={m.id} value={m.id}>
-              《{m.title}》
+              {t('archive.common.bookQuote', { title: m.title })}
             </option>
           ))}
-          {allowCreateNew && <option value="__new__">+ 新建思维导图…</option>}
+          {allowCreateNew && <option value="__new__">{t('archive.transfer.createNewMapOption')}</option>}
         </select>
       </div>
 
@@ -153,7 +162,7 @@ export function MindMapNodeTreePicker({
           className="rs-input"
           value={newMapTitle}
           onChange={(e) => onChangeNewMapTitle(e.target.value)}
-          placeholder="输入新思维导图标题…"
+          placeholder={t('archive.transfer.newMapTitlePlaceholder')}
           style={{ fontSize: 12.5 }}
         />
       ) : activeDoc ? (
@@ -180,14 +189,14 @@ export function MindMapNodeTreePicker({
               className="rs-input"
               value={nodeQuery}
               onChange={(e) => setNodeQuery(e.target.value)}
-              placeholder="搜索导图内具体节点名称或路径…"
+              placeholder={t('archive.transfer.searchNodePlaceholder')}
               style={{ width: '100%', paddingLeft: 28, fontSize: 12, height: 28 }}
             />
           </div>
 
           <div
             role="listbox"
-            aria-label="思维导图节点树"
+            aria-label={t('archive.transfer.nodeTreeAria')}
             style={{
               maxHeight: maxTreeHeight,
               overflowY: 'auto',
@@ -245,17 +254,21 @@ export function MindMapNodeTreePicker({
                     </span>
                   </span>
                   {n.depth === 0 && !n.isFloating && (
-                    <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', flexShrink: 0 }}>根节点</span>
+                    <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', flexShrink: 0 }}>
+                      {t('archive.transfer.rootNodeBadge')}
+                    </span>
                   )}
                   {n.isFloating && (
-                    <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', flexShrink: 0 }}>自由主题</span>
+                    <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3)', flexShrink: 0 }}>
+                      {t('archive.transfer.floatingTopic')}
+                    </span>
                   )}
                 </button>
               )
             })}
             {filteredNodes.length === 0 && (
               <div style={{ padding: '10px 8px', fontSize: 12, color: 'var(--rs-ink-3)', textAlign: 'center' }}>
-                未找到匹配的导图节点
+                {t('archive.transfer.noMatchingNode')}
               </div>
             )}
           </div>
@@ -265,13 +278,23 @@ export function MindMapNodeTreePicker({
   )
 }
 
-const DEST_TABS: ReadonlyArray<{ id: TransferDestKind; label: string; icon: RsIconName }> = [
-  { id: 'mind', label: '导图节点', icon: 'mind' },
-  { id: 'archiveComment', label: '文献批注', icon: 'reader' },
-  { id: 'quicknote', label: '闪念待办', icon: 'lightbulb' },
-  { id: 'synapse', label: '速记板', icon: 'synapse' },
-  { id: 'highlight', label: '独立卡片', icon: 'highlights' },
-  { id: 'chart', label: '可视画布', icon: 'charts' },
+const DEST_TAB_META: ReadonlyArray<{
+  id: TransferDestKind
+  labelKey:
+    | 'archive.transfer.destMind'
+    | 'archive.transfer.destArchiveComment'
+    | 'archive.transfer.destQuickNote'
+    | 'nav.staging.board'
+    | 'archive.transfer.destHighlight'
+    | 'nav.spaces.charts'
+  icon: RsIconName
+}> = [
+  { id: 'mind', labelKey: 'archive.transfer.destMind', icon: 'mind' },
+  { id: 'archiveComment', labelKey: 'archive.transfer.destArchiveComment', icon: 'reader' },
+  { id: 'quicknote', labelKey: 'archive.transfer.destQuickNote', icon: 'lightbulb' },
+  { id: 'synapse', labelKey: 'nav.staging.board', icon: 'synapse' },
+  { id: 'highlight', labelKey: 'archive.transfer.destHighlight', icon: 'highlights' },
+  { id: 'chart', labelKey: 'nav.spaces.charts', icon: 'charts' },
 ]
 
 export function CrossSpaceTransferModal({
@@ -280,6 +303,7 @@ export function CrossSpaceTransferModal({
   uiStore: ReadingSpaceUiStore
 }) {
   ensureRsThemeStyles()
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scheme = useResolvedColorScheme(ui.colorMode)
   const req = ui.transferModal
@@ -307,7 +331,7 @@ export function CrossSpaceTransferModal({
     if (!req) return
     const { payload, initialDest } = req
     setDest(initialDest ?? 'mind')
-    setTitleDraft(payload.title || payload.content.slice(0, 32) || '跨空间流转条目')
+    setTitleDraft(payload.title || payload.content.slice(0, 32) || t('archive.transfer.defaultTitle'))
     setNoteDraft(payload.note || '')
     const autoChartImg =
       (!payload.images || payload.images.length === 0) && payload.widgetCode
@@ -320,7 +344,11 @@ export function CrossSpaceTransferModal({
           ? [autoChartImg]
           : [],
     )
-    setNewMapTitle(payload.sourceTitle ? `${payload.sourceTitle} 导图` : payload.title.slice(0, 28) || '新建思维导图')
+    setNewMapTitle(
+      payload.sourceTitle
+        ? t('archive.transfer.newMapFromSource', { source: payload.sourceTitle })
+        : payload.title.slice(0, 28) || t('archive.transfer.defaultNewMapTitle'),
+    )
     setTagInput((payload.tags ?? []).join(', '))
 
     void Promise.all([rsApi.listMindMaps(), rsApi.listArchives()]).then(([mRes, aRes]) => {
@@ -351,7 +379,7 @@ export function CrossSpaceTransferModal({
         ''
       setTargetArchiveId(defaultArc)
     })
-  }, [req, ui.selectedMindMapId, ui.focusedMindNodeId, ui.readerTarget])
+  }, [req, ui.selectedMindMapId, ui.focusedMindNodeId, ui.readerTarget, t])
 
   useEffect(() => {
     if (!req) return undefined
@@ -371,7 +399,7 @@ export function CrossSpaceTransferModal({
       (ui.focusedMindNodeId ? flat.find((n) => n.id === ui.focusedMindNodeId) : undefined) ?? flat[0]
     if (!nodeHit) return null
     return { mapDoc, nodeHit }
-  }, [maps, ui.selectedMindMapId, ui.focusedMindNodeId])
+  }, [maps, ui.selectedMindMapId, ui.focusedMindNodeId, locale])
 
   const executeMindTransfer = useCallback(
     async (overrideMapId?: string, overrideNodeId?: string) => {
@@ -391,7 +419,10 @@ export function CrossSpaceTransferModal({
         const effectiveMapId = overrideMapId ?? selectedMapId
         const res = await rsApi.attachItemToMindMapNode({
           mindMapId: effectiveMapId === '__new__' ? undefined : effectiveMapId,
-          newMapTitle: effectiveMapId === '__new__' ? newMapTitle.trim() || titleDraft.trim() || '新建思维导图' : undefined,
+          newMapTitle:
+            effectiveMapId === '__new__'
+              ? newMapTitle.trim() || titleDraft.trim() || t('archive.transfer.defaultNewMapTitle')
+              : undefined,
           targetNodeId: overrideNodeId ?? selectedNodeId,
           mountAs: mindMountAs,
           text: titleDraft.trim() || payload.content.slice(0, 38),
@@ -404,14 +435,14 @@ export function CrossSpaceTransferModal({
         uiStore.closeTransferModal()
         uiStore.bumpRefresh()
         uiStore.revealMindMapSmart(res.mindMap.id, res.nodeId)
-        uiStore.showToast(`已定点挂入思维导图《${res.mindMap.title}》`)
+        uiStore.showToast(t('archive.transfer.mindAttachedToast', { title: res.mindMap.title }))
       } catch (err) {
-        uiStore.showToast(err instanceof Error ? err.message : '挂入导图失败')
+        uiStore.showToast(err instanceof Error ? err.message : t('archive.transfer.mindAttachFailed'))
       } finally {
         setSubmitting(false)
       }
     },
-    [req, submitting, attachedImages, selectedMapId, newMapTitle, titleDraft, selectedNodeId, mindMountAs, noteDraft, uiStore],
+    [req, submitting, attachedImages, selectedMapId, newMapTitle, titleDraft, selectedNodeId, mindMountAs, noteDraft, uiStore, t],
   )
 
   const handleConfirm = async () => {
@@ -445,7 +476,7 @@ export function CrossSpaceTransferModal({
       if (dest === 'archiveComment') {
         const arc = archives.find((a) => a.id === targetArchiveId)
         if (!arc) {
-          uiStore.showToast('请先选择要挂接批注的目标文献')
+          uiStore.showToast(t('archive.transfer.selectArchiveRequired'))
           setSubmitting(false)
           return
         }
@@ -462,7 +493,7 @@ export function CrossSpaceTransferModal({
         })
         uiStore.closeTransferModal()
         uiStore.bumpRefresh()
-        uiStore.showToast(`已挂接为《${arc.title}》的文献批注卡`)
+        uiStore.showToast(t('archive.transfer.archiveCommentSavedToast', { title: arc.title }))
         return
       }
 
@@ -474,12 +505,15 @@ export function CrossSpaceTransferModal({
           linkedHighlightId: payload.highlightId,
           title: titleDraft.trim() || payload.content.slice(0, 28),
           content: [payload.content, noteDraft.trim()].filter(Boolean).join('\n\n'),
-          tags: parsedTags.length > 0 ? parsedTags : [qnKind === 'todo' ? '待办' : '闪念'],
+          tags:
+            parsedTags.length > 0
+              ? parsedTags
+              : [qnKind === 'todo' ? t('archive.transfer.defaultTodoTag') : t('archive.transfer.defaultSparkTag')],
           images: persistedImages.length > 0 ? persistedImages : undefined,
         })
         uiStore.closeTransferModal()
         uiStore.bumpRefresh()
-        uiStore.showToast(qnKind === 'todo' ? '已流转为阅读待办' : '已流转为灵感闪念')
+        uiStore.showToast(qnKind === 'todo' ? t('archive.transfer.savedTodoToast') : t('archive.transfer.savedSparkToast'))
         return
       }
 
@@ -498,14 +532,15 @@ export function CrossSpaceTransferModal({
         uiStore.setBadges(ui.totalHighlightsBadge, res.synapsePrompts.length)
         uiStore.bumpRefresh()
         uiStore.revealSynapseSmart()
-        uiStore.showToast('已加入速记')
+        uiStore.showToast(t('reader.engine.addedToSynapseToast'))
         return
       }
 
       if (dest === 'highlight') {
         await rsApi.upsertHighlight({
+          // i18n-ignore: Canonical standalone inbox markdown file path
           filePath: 'Library/Inbox/独立摘录卡片盒.md',
-          sourceTitle: payload.sourceTitle || '跨空间沉淀',
+          sourceTitle: payload.sourceTitle || t('archive.transfer.defaultSourceTitle'),
           sourceUrl: payload.sourceUrl,
           cardTitle: titleDraft.trim() || undefined,
           content: payload.content || titleDraft.trim(),
@@ -516,7 +551,7 @@ export function CrossSpaceTransferModal({
         })
         uiStore.closeTransferModal()
         uiStore.bumpRefresh()
-        uiStore.showToast('已创建独立摘录卡片')
+        uiStore.showToast(t('archive.transfer.highlightCreatedToast'))
         return
       }
 
@@ -528,28 +563,28 @@ export function CrossSpaceTransferModal({
             const idx = imgSrc.indexOf(',')
             code = idx >= 0 ? decodeURIComponent(imgSrc.slice(idx + 1)) : ''
           } else if (imgSrc.startsWith('data:image/')) {
-            code = `<div style="padding:12px;text-align:center"><img src="${imgSrc}" alt="${(titleDraft || '图解').replace(/"/g, '&quot;')}" style="max-width:100%;height:auto;border-radius:8px" /></div>`
+            code = `<div style="padding:12px;text-align:center"><img src="${imgSrc}" alt="${(titleDraft || t('archive.transfer.defaultChartAlt')).replace(/"/g, '&quot;')}" style="max-width:100%;height:auto;border-radius:8px" /></div>`
           }
         }
         if (!code) {
-          code = `<div style="padding:16px;border-radius:10px;background:var(--color-background-secondary);border:1px solid var(--color-border-tertiary)"><h3 style="margin:0 0 8px;font-size:15px">${(titleDraft || '要点卡片').replace(/</g, '&lt;')}</h3><p style="margin:0;white-space:pre-wrap;font-size:13px">${(payload.content || '').slice(0, 600).replace(/</g, '&lt;')}</p></div>`
+          code = `<div style="padding:16px;border-radius:10px;background:var(--color-background-secondary);border:1px solid var(--color-border-tertiary)"><h3 style="margin:0 0 8px;font-size:15px">${(titleDraft || t('archive.transfer.defaultChartCardTitle')).replace(/</g, '&lt;')}</h3><p style="margin:0;white-space:pre-wrap;font-size:13px">${(payload.content || '').slice(0, 600).replace(/</g, '&lt;')}</p></div>`
         }
         const saved = await rsApi.saveVisualChart({
-          title: titleDraft.trim() || '跨空间收藏图解',
+          title: titleDraft.trim() || t('archive.transfer.defaultChartTitle'),
           summary: noteDraft.trim() || payload.content.slice(0, 120),
           kind: payload.widgetKind ?? 'summary',
           widgetCode: code,
           starred: true,
           sourceKind: 'manual_import',
-          tags: parsedTags.length > 0 ? parsedTags : ['跨空间流转'],
+          tags: parsedTags.length > 0 ? parsedTags : [t('archive.transfer.defaultChartTag')],
         })
         uiStore.syncVisualChartCatalogMeta(saved.visualCharts, saved.dismissedVisualWidgetIds)
         uiStore.closeTransferModal()
         uiStore.bumpRefresh()
-        uiStore.showToast('已存入可视画布收藏图表库')
+        uiStore.showToast(t('archive.transfer.chartSavedToast'))
       }
     } catch (err) {
-      uiStore.showToast(err instanceof Error ? err.message : '流转保存失败')
+      uiStore.showToast(err instanceof Error ? err.message : t('archive.transfer.saveFailed'))
     } finally {
       setSubmitting(false)
     }
@@ -566,7 +601,7 @@ export function CrossSpaceTransferModal({
       data-rs-ignore-anchor="true"
       role="dialog"
       aria-modal="true"
-      aria-label="跨板块定点流转与加入导图节点"
+      aria-label={t('archive.transfer.dialogAria')}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={() => uiStore.closeTransferModal()}
       style={{
@@ -603,13 +638,13 @@ export function CrossSpaceTransferModal({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 650, fontSize: 14 }}>
             <RsIcon name="gitMerge" mode={ui.iconStyle} size={15} />
-            <span>定点流转 / 加入到目标板块</span>
+            <span>{t('archive.transfer.dialogTitle')}</span>
           </div>
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
-            aria-label="关闭流转窗口"
-            title="关闭 (Esc)"
+            aria-label={t('archive.transfer.closeAria')}
+            title={t('archive.transfer.closeTitle')}
             onClick={() => uiStore.closeTransferModal()}
             style={{ padding: 4 }}
           >
@@ -618,22 +653,25 @@ export function CrossSpaceTransferModal({
         </div>
 
         {/* 6 Destination Tabs */}
-        <div className="rs-segmented" role="tablist" aria-label="目标板块选择" style={{ flexWrap: 'wrap' }}>
-          {DEST_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={dest === t.id}
-              aria-label={t.label}
-              title={`投递至：${t.label}`}
-              className="rs-segmented-item"
-              data-active={dest === t.id ? 'true' : 'false'}
-              onClick={() => setDest(t.id)}
-            >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={t.icon} label={t.label} size={11.5} />
-            </button>
-          ))}
+        <div className="rs-segmented" role="tablist" aria-label={t('archive.transfer.destTabsAria')} style={{ flexWrap: 'wrap' }}>
+          {DEST_TAB_META.map((tab) => {
+            const tabLabel = t(tab.labelKey)
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={dest === tab.id}
+                aria-label={tabLabel}
+                title={t('archive.transfer.destTabTitle', { label: tabLabel })}
+                className="rs-segmented-item"
+                data-active={dest === tab.id ? 'true' : 'false'}
+                onClick={() => setDest(tab.id)}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={tab.icon} label={tabLabel} size={11.5} />
+              </button>
+            )
+          })}
         </div>
 
         {/* Smart Memory 1-Click Bar for MindMap Node */}
@@ -652,17 +690,20 @@ export function CrossSpaceTransferModal({
             }}
           >
             <div style={{ fontSize: 11.5, minWidth: 0, flex: '1 1 200px' }}>
-              <span style={{ color: 'var(--rs-ink-2)' }}>智能记忆节点：</span>
+              <span style={{ color: 'var(--rs-ink-2)' }}>{t('archive.transfer.rememberedNodeLabel')}</span>
               <strong style={{ color: 'var(--rs-accent)' }}>
-                《{rememberedQuickTarget.mapDoc.title}》 → {rememberedQuickTarget.nodeHit.text}
+                {t('archive.transfer.rememberedNodeValue', {
+                  mapTitle: rememberedQuickTarget.mapDoc.title,
+                  nodeText: rememberedQuickTarget.nodeHit.text,
+                })}
               </strong>
             </div>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={submitting}
-              aria-label="一键直投记忆节点"
-              title="无需展开选择，直接挂入最近操作的导图与节点"
+              aria-label={t('archive.transfer.rememberedQuickAria')}
+              title={t('archive.transfer.rememberedQuickTitle')}
               onClick={() =>
                 void executeMindTransfer(
                   rememberedQuickTarget.mapDoc.id,
@@ -671,7 +712,13 @@ export function CrossSpaceTransferModal({
               }
               style={{ padding: '4px 10px', fontSize: 11.5 }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="一键直投此节点" size={11.5} />
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="check"
+                label={t('archive.transfer.rememberedQuickLabel')}
+                size={11.5}
+              />
             </button>
           </div>
         )}
@@ -680,12 +727,14 @@ export function CrossSpaceTransferModal({
         {dest === 'mind' && (
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>选择目标导图与具体节点</span>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
+                {t('archive.transfer.selectMindTargetHeading')}
+              </span>
               <div className="rs-segmented">
                 {(
                   [
-                    ['child', 'plus', '作为子节点挂入'],
-                    ['note', 'pencil', '并入节点备注/附图'],
+                    ['child', 'plus', t('archive.transfer.mountAsChild')],
+                    ['note', 'pencil', t('archive.transfer.mountAsNote')],
                   ] as const
                 ).map(([mKey, ic, lb]) => (
                   <button
@@ -717,14 +766,16 @@ export function CrossSpaceTransferModal({
 
         {dest === 'archiveComment' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>选择要挂接批注的目标文献</span>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
+              {t('archive.transfer.selectArchiveHeading')}
+            </span>
             <ArchivePickerPopover
               ui={ui}
               archives={archives}
               value={targetArchiveId}
               onChange={setTargetArchiveId}
-              placeholder="搜索并选择目标文献…"
-              ariaLabel="选择挂接批注的目标文献"
+              placeholder={t('archive.transfer.selectArchivePlaceholder')}
+              ariaLabel={t('archive.transfer.selectArchiveAria')}
               fullWidth
             />
           </div>
@@ -735,8 +786,8 @@ export function CrossSpaceTransferModal({
             <div className="rs-segmented">
               {(
                 [
-                  ['note', 'lightbulb', '灵感闪念'],
-                  ['todo', 'checkSquare', '阅读待办'],
+                  ['note', 'lightbulb', t('archive.transfer.kindSpark')],
+                  ['todo', 'checkSquare', t('archive.transfer.kindTodo')],
                 ] as const
               ).map(([k, ic, lb]) => (
                 <button
@@ -756,10 +807,10 @@ export function CrossSpaceTransferModal({
               <div className="rs-segmented">
                 {(
                   [
-                    ['none', '无优'],
-                    ['low', '低优'],
-                    ['medium', '中优'],
-                    ['high', '高优'],
+                    ['none', t('archive.transfer.priorityNone')],
+                    ['low', t('archive.transfer.priorityLow')],
+                    ['medium', t('archive.transfer.priorityMedium')],
+                    ['high', t('archive.transfer.priorityHigh')],
                   ] as Array<[TodoPriorityLevel, string]>
                 ).map(([pKey, pLb]) => (
                   <button
@@ -768,7 +819,7 @@ export function CrossSpaceTransferModal({
                     className="rs-segmented-item"
                     data-active={todoPriority === pKey ? 'true' : 'false'}
                     aria-label={pLb}
-                    title={`待办优先级：${pLb}`}
+                    title={t('archive.transfer.priorityTitle', { label: pLb })}
                     onClick={() => setTodoPriority(pKey)}
                   >
                     <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="flame" label={pLb} size={11} />
@@ -781,12 +832,12 @@ export function CrossSpaceTransferModal({
 
         {dest === 'synapse' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>写入位置：</span>
+            <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>{t('archive.transfer.stagingPositionLabel')}</span>
             <div className="rs-segmented">
               {(
                 [
-                  [false, 'synapse', '默认排入速记板'],
-                  [true, 'pin', '置顶到速记板最前'],
+                  [false, 'synapse', t('archive.transfer.stagingDefault')],
+                  [true, 'pin', t('archive.transfer.stagingPinned')],
                 ] as const
               ).map(([pinVal, ic, lb]) => (
                 <button
@@ -807,18 +858,19 @@ export function CrossSpaceTransferModal({
 
         {(dest === 'highlight' || dest === 'archiveComment') && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>标注颜色：</span>
+            <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}>{t('archive.transfer.colorLabel')}</span>
             {(ui.highlightPalette?.length ? ui.highlightPalette : DEFAULT_HIGHLIGHT_PALETTE).map((p) => {
               const selected = hlColor === p.id
               const tok = resolveColorToken(p.id, ui.colorLabels)
+              const swatchLabel = resolveHighlightColorLabel(p.id, p.label || tok.label, locale)
               return (
                 <button
                   key={p.id}
                   type="button"
                   className="rs-btn rs-btn-pill"
                   data-active={selected ? 'true' : 'false'}
-                  aria-label={p.label || tok.label}
-                  title={p.label || tok.label}
+                  aria-label={swatchLabel}
+                  title={swatchLabel}
                   onClick={() => setHlColor(p.id)}
                   style={{ padding: '2px 7px', fontSize: 11 }}
                 >
@@ -831,7 +883,9 @@ export function CrossSpaceTransferModal({
                       display: 'inline-block',
                     }}
                   />
-                  {ui.buttonDisplayMode !== 'icon' && <span>{(p.label || tok.label).slice(0, 4)}</span>}
+                  {ui.buttonDisplayMode !== 'icon' && (
+                    <span>{locale === 'zh-CN' ? swatchLabel.slice(0, 4) : swatchLabel}</span>
+                  )}
                 </button>
               )
             })}
@@ -845,7 +899,7 @@ export function CrossSpaceTransferModal({
             className="rs-input"
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
-            placeholder="标题或节点文本…"
+            placeholder={t('archive.transfer.titlePlaceholder')}
             style={{ fontSize: 12.5, fontWeight: 600 }}
           />
           <textarea
@@ -853,7 +907,7 @@ export function CrossSpaceTransferModal({
             className="rs-input"
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value)}
-            placeholder="补充个人批注、思考备注（可选，支持直接粘贴截图）…"
+            placeholder={t('archive.transfer.notePlaceholder')}
             style={{ fontSize: 12, resize: 'vertical' }}
           />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -863,14 +917,14 @@ export function CrossSpaceTransferModal({
                 className="rs-input"
                 value={tagInput}
                 onChange={(e) => setTagInput(e.target.value)}
-                placeholder="#标签（逗号或空格分隔，可选）"
+                placeholder={t('archive.transfer.tagsPlaceholder')}
                 style={{ flex: '1 1 180px', fontSize: 11.5 }}
               />
             )}
             <MediaUploadButton
               buttonDisplayMode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
-              label="添加附图"
+              label={t('archive.transfer.addImageLabel')}
               onUploaded={(paths) => setAttachedImages((prev) => [...prev, ...paths])}
               onError={(msg) => uiStore.showToast(msg)}
             />
@@ -878,7 +932,7 @@ export function CrossSpaceTransferModal({
           {attachedImages.length > 0 && (
             <MediaAttachmentStrip
               images={attachedImages}
-              title={titleDraft || '流转附图'}
+              title={titleDraft || t('archive.transfer.attachedImageFallbackTitle')}
               editable
               thumbHeight={62}
               buttonDisplayMode={ui.buttonDisplayMode}
@@ -893,25 +947,25 @@ export function CrossSpaceTransferModal({
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="取消"
-            title="取消"
+            aria-label={t('common.action.cancel')}
+            title={t('common.action.cancel')}
             onClick={() => uiStore.closeTransferModal()}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-primary"
             disabled={submitting}
-            aria-label="确认定点投递"
-            title="确认投递至所选目标点位"
+            aria-label={t('archive.transfer.confirmAria')}
+            title={t('archive.transfer.confirmTitle')}
             onClick={() => void handleConfirm()}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="check"
-              label={submitting ? '保存中…' : '确认投递'}
+              label={submitting ? t('common.status.saving') : t('archive.transfer.confirmLabel')}
               size={12}
             />
           </button>

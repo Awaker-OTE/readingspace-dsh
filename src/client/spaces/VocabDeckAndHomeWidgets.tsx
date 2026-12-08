@@ -9,6 +9,7 @@ import type {
   ReadingSpaceOverview,
   VocabMasteryLevel,
 } from '../../core/types.ts'
+import { translate, useI18n, type ResolvedLocaleId } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon, SpaceIcon, type RsIconName } from '../icons.tsx'
 import type { PomodoroPhase, ReadingSpaceUiStore } from '../state.ts'
@@ -32,13 +33,15 @@ function formatClock(totalSeconds: number): string {
   return `${mm}:${ss}`
 }
 
-function formatDurationMinutes(seconds: number): string {
+function formatDurationMinutes(seconds: number, locale: ResolvedLocaleId): string {
   const mins = Math.round(seconds / 60)
-  if (mins < 1) return `${Math.max(1, Math.round(seconds))} 秒`
-  if (mins < 60) return `${mins} 分钟`
+  if (mins < 1) return translate(locale, 'home.duration.seconds', { n: Math.max(1, Math.round(seconds)) })
+  if (mins < 60) return translate(locale, 'home.duration.minutes', { n: mins })
   const h = Math.floor(mins / 60)
   const rem = mins % 60
-  return rem > 0 ? `${h} 小时 ${rem} 分` : `${h} 小时`
+  return rem > 0
+    ? translate(locale, 'home.duration.hoursMinutes', { h, m: rem })
+    : translate(locale, 'home.duration.hours', { h })
 }
 
 function useLookupReviewTime(marks: LookupMarkRecord[]): number {
@@ -54,26 +57,40 @@ function useLookupReviewTime(marks: LookupMarkRecord[]): number {
   return now
 }
 
-function formatSrsNextReviewBadge(mark: LookupMarkRecord, now: number): { label: string; due: boolean } {
+function formatSrsNextReviewBadge(
+  mark: LookupMarkRecord,
+  now: number,
+  locale: ResolvedLocaleId,
+): { label: string; due: boolean } {
   const mastery = mark.mastery ?? 'learning'
   if (isLookupMarkDue(mark, now)) {
-    return { label: mastery === 'mastered' ? '到期复习' : '今日待复习', due: true }
+    return {
+      label: mastery === 'mastered'
+        ? translate(locale, 'home.vocabDeck.srsDueReview')
+        : translate(locale, 'home.vocabDeck.srsDueToday'),
+      due: true,
+    }
   }
   if (typeof mark.nextReviewAt === 'number' && mark.nextReviewAt > now && Number.isFinite(mark.nextReviewAt)) {
     const diffMs = mark.nextReviewAt - now
-    if (diffMs < 3_600_000) return { label: `${Math.ceil(diffMs / 60_000)} 分钟后复习`, due: false }
+    if (diffMs < 3_600_000) {
+      return {
+        label: translate(locale, 'home.vocabDeck.srsMinutesLater', { n: Math.ceil(diffMs / 60_000) }),
+        due: false,
+      }
+    }
     const days = Math.ceil(diffMs / 86_400_000)
-    return { label: `${days} 天后复习`, due: false }
+    return { label: translate(locale, 'home.vocabDeck.srsDaysLater', { n: days }), due: false }
   }
-  return { label: '已掌握', due: false }
+  return { label: translate(locale, 'home.vocabDeck.srsMastered'), due: false }
 }
 
-function maskClozeSentence(sentence: string, term: string): string {
+function maskClozeSentence(sentence: string, term: string, locale: ResolvedLocaleId): string {
   const cleanTerm = term.trim()
   if (!sentence || !cleanTerm || cleanTerm.length > 36) return sentence
   const escaped = cleanTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const replaced = sentence.replace(new RegExp(escaped, 'gi'), ' ______ ')
-  return replaced === sentence ? `${sentence}（请回忆对应核心概念）` : replaced
+  return replaced === sentence ? `${sentence}${translate(locale, 'home.vocabDeck.clozeFallbackSuffix')}` : replaced
 }
 
 /**
@@ -86,6 +103,7 @@ export function PomodoroClockWidget({
   overview: ReadingSpaceOverview | null
   uiStore: ReadingSpaceUiStore
 }) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [editingPomodoro, setEditingPomodoro] = useState(false)
 
@@ -119,16 +137,16 @@ export function PomodoroClockWidget({
         uiStore={uiStore}
         icon="timer"
         watermark="timer"
-        title="番茄时钟"
-        badge={todayPomodoros > 0 ? `今日 ${todayPomodoros} 轮` : undefined}
+        title={t('home.pomodoro.title')}
+        badge={todayPomodoros > 0 ? t('home.pomodoro.todayRoundsBadge', { count: todayPomodoros }) : undefined}
         actions={
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
             <div className="rs-segmented" style={{ padding: 2 }}>
               {(
                 [
-                  ['focus', 'flame', '专注'],
-                  ['shortBreak', 'clock', '小憩'],
-                  ['longBreak', 'moon', '长休'],
+                  ['focus', 'flame', t('home.pomodoro.phaseFocus')],
+                  ['shortBreak', 'clock', t('home.pomodoro.phaseShortBreak')],
+                  ['longBreak', 'moon', t('home.pomodoro.phaseLongBreak')],
                 ] as Array<[PomodoroPhase, RsIconName, string]>
               ).map(([ph, ic, label]) => (
                 <button
@@ -137,7 +155,7 @@ export function PomodoroClockWidget({
                   className="rs-segmented-item"
                   data-active={pom.phase === ph ? 'true' : 'false'}
                   aria-label={label}
-                  title={`切换至${label}模式`}
+                  title={t('home.pomodoro.switchPhaseTitle', { phase: label })}
                   onClick={() => uiStore.switchPomodoroPhase(ph)}
                   style={{ padding: '2px 7px', fontSize: 11 }}
                 >
@@ -149,8 +167,8 @@ export function PomodoroClockWidget({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={ui.pomodoroSoundEnabled ? '已开启到点提示音' : '已静音到点提示音'}
-              title={ui.pomodoroSoundEnabled ? '到点提示音：开启（点击静音）' : '到点提示音：静音（点击开启）'}
+              aria-label={ui.pomodoroSoundEnabled ? t('home.pomodoro.soundOnAria') : t('home.pomodoro.soundOffAria')}
+              title={ui.pomodoroSoundEnabled ? t('home.pomodoro.soundOnTitle') : t('home.pomodoro.soundOffTitle')}
               onClick={() => uiStore.setPomodoroSoundEnabled(!ui.pomodoroSoundEnabled)}
               style={{
                 padding: '3px 6px',
@@ -162,7 +180,7 @@ export function PomodoroClockWidget({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="bell"
-                label={ui.pomodoroSoundEnabled ? '铃声' : '静音'}
+                label={ui.pomodoroSoundEnabled ? t('home.pomodoro.soundOnLabel') : t('home.pomodoro.soundOffLabel')}
                 size={12}
               />
             </button>
@@ -170,8 +188,8 @@ export function PomodoroClockWidget({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={ui.floatingPomodoroOpen ? '收起悬浮小钟' : '弹出悬浮小钟'}
-              title={ui.floatingPomodoroOpen ? '收起屏幕悬浮番茄小钟' : '将番茄时钟钉为屏幕悬浮小窗（对话页同步可见）'}
+              aria-label={ui.floatingPomodoroOpen ? t('home.pomodoro.miniCloseAria') : t('home.pomodoro.miniOpenAria')}
+              title={ui.floatingPomodoroOpen ? t('home.pomodoro.miniCloseTitle') : t('home.pomodoro.miniOpenTitle')}
               onClick={() => uiStore.setFloatingPomodoroOpen(!ui.floatingPomodoroOpen)}
               style={{
                 padding: '3px 6px',
@@ -179,22 +197,22 @@ export function PomodoroClockWidget({
                 color: ui.floatingPomodoroOpen ? 'var(--rs-accent)' : 'var(--rs-ink-2)',
               }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pin" label="小钟" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pin" label={t('home.pomodoro.miniLabel')} size={12} />
             </button>
 
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="时长设置"
+              aria-label={t('home.pomodoro.durationAria')}
               onClick={() => setEditingPomodoro((v) => !v)}
-              title="自定义专注与休息分钟数"
+              title={t('home.pomodoro.durationTitle')}
               style={{ padding: '3px 6px', fontSize: 11 }}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="sliders"
-                label={editingPomodoro ? '完成' : '时长'}
+                label={editingPomodoro ? t('common.action.done') : t('home.pomodoro.durationLabel')}
                 size={12}
               />
             </button>
@@ -218,7 +236,7 @@ export function PomodoroClockWidget({
           }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ color: 'var(--rs-ink-3)' }}>专注 (分钟)</span>
+            <span style={{ color: 'var(--rs-ink-3)' }}>{t('home.pomodoro.focusMinutesLabel')}</span>
             <input
               type="number"
               min={5}
@@ -230,7 +248,7 @@ export function PomodoroClockWidget({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ color: 'var(--rs-ink-3)' }}>小憩 (分钟)</span>
+            <span style={{ color: 'var(--rs-ink-3)' }}>{t('home.pomodoro.shortBreakMinutesLabel')}</span>
             <input
               type="number"
               min={1}
@@ -242,7 +260,7 @@ export function PomodoroClockWidget({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ color: 'var(--rs-ink-3)' }}>长休 (分钟)</span>
+            <span style={{ color: 'var(--rs-ink-3)' }}>{t('home.pomodoro.longBreakMinutesLabel')}</span>
             <input
               type="number"
               min={5}
@@ -301,11 +319,11 @@ export function PomodoroClockWidget({
               <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--rs-ink-1)' }}>
                 {pom.phase === 'focus'
                   ? pom.running
-                    ? '沉浸阅读专注中…'
-                    : '准备开启沉浸阅读'
+                    ? t('home.pomodoro.statusFocusing')
+                    : t('home.pomodoro.statusFocusReady')
                   : pom.phase === 'shortBreak'
-                    ? '远眺小憩放松双眼'
-                    : '深度长休恢复精力'}
+                    ? t('home.pomodoro.statusShortBreak')
+                    : t('home.pomodoro.statusLongBreak')}
               </div>
               {recentBooks.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -318,20 +336,20 @@ export function PomodoroClockWidget({
                       const found = recentBooks.find((b) => b.id === id)
                       uiStore.bindPomodoroArchive(id || null, found?.title || null)
                     }}
-                    title="绑定本轮专注关联的阅读文献（计入专注记录板书籍统计）"
+                    title={t('home.pomodoro.bindArchiveTitle')}
                     style={{ padding: '2px 6px', fontSize: 11, maxWidth: 195 }}
                   >
-                    <option value="">不绑定特定文献</option>
+                    <option value="">{t('home.pomodoro.unboundArchive')}</option>
                     {recentBooks.map((b) => (
                       <option key={b.id} value={b.id}>
-                        《{b.title.slice(0, 18)}》
+                        {t('home.pomodoro.bookOption', { title: b.title.slice(0, 18) })}
                       </option>
                     ))}
                   </select>
                 </div>
               )}
               <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', lineHeight: 1.4 }}>
-                后台跨空间持续计时，完成后自动写入专注记录与阅读时长
+                {t('home.pomodoro.backgroundHint')}
               </div>
             </div>
           </div>
@@ -340,8 +358,8 @@ export function PomodoroClockWidget({
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
-              title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+              aria-label={pom.running ? t('home.pomodoro.pauseAria') : t('home.pomodoro.startAria')}
+              title={pom.running ? t('home.pomodoro.pauseAria') : t('home.pomodoro.startAria')}
               onClick={uiStore.togglePomodoroRunning}
               style={{ padding: '6px 13px', fontSize: 12 }}
             >
@@ -349,19 +367,19 @@ export function PomodoroClockWidget({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={pom.running ? 'pause' : 'play'}
-                label={pom.running ? '暂停' : '开始'}
+                label={pom.running ? t('home.pomodoro.pauseLabel') : t('home.pomodoro.startLabel')}
                 size={12}
               />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="重置番茄时钟"
-              title="重置当前倒计时（若已专注满 1 分钟将记为中断记录）"
+              aria-label={t('home.pomodoro.resetAria')}
+              title={t('home.pomodoro.resetTitle')}
               onClick={uiStore.resetPomodoro}
               style={{ padding: '4px 10px', fontSize: 11, justifyContent: 'center' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="重置" size={11} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('common.action.reset')} size={11} />
             </button>
           </div>
         </div>
@@ -383,6 +401,7 @@ export function DailyReadingGoalsWidget({
   uiStore: ReadingSpaceUiStore
   onReloadOverview: () => Promise<void>
 }) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [editingGoals, setEditingGoals] = useState(false)
   const [checkingIn, setCheckingIn] = useState(false)
@@ -413,13 +432,13 @@ export function DailyReadingGoalsWidget({
       if (isCheckedIn) {
         await rsApi.recordActivity({ checkedIn: false })
         await onReloadOverview()
-        uiStore.showToast('已取消今日阅读打卡')
+        uiStore.showToast(t('home.goals.uncheckedToast'))
       } else {
         await rsApi.recordActivity({
           checkedIn: true,
         })
         await onReloadOverview()
-        uiStore.showToast('已完成今日阅读打卡，继续保持阅读律动')
+        uiStore.showToast(t('home.goals.checkedToast'))
       }
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -434,22 +453,22 @@ export function DailyReadingGoalsWidget({
         uiStore={uiStore}
         icon="target"
         watermark="target"
-        title="今日阅读目标与打卡"
-        badge={`活跃 ${overview?.streakDays ?? 0}d`}
+        title={t('home.goals.title')}
+        badge={t('home.goals.streakBadge', { days: overview?.streakDays ?? 0 })}
         actions={
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
-            aria-label="目标设置"
+            aria-label={t('home.goals.editAria')}
             onClick={() => setEditingGoals((v) => !v)}
-            title="调整每日阅读时长与摘录卡片目标"
+            title={t('home.goals.editTitle')}
             style={{ padding: '3px 6px', fontSize: 11 }}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="sliders"
-              label={editingGoals ? '完成' : '目标'}
+              label={editingGoals ? t('common.action.done') : t('home.goals.editLabel')}
               size={12}
             />
           </button>
@@ -472,7 +491,7 @@ export function DailyReadingGoalsWidget({
           }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ color: 'var(--rs-ink-3)' }}>每日目标时长 (分钟)</span>
+            <span style={{ color: 'var(--rs-ink-3)' }}>{t('home.goals.dailyMinutesInput')}</span>
             <input
               type="number"
               min={5}
@@ -486,7 +505,7 @@ export function DailyReadingGoalsWidget({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ color: 'var(--rs-ink-3)' }}>每日目标卡片 (张)</span>
+            <span style={{ color: 'var(--rs-ink-3)' }}>{t('home.goals.dailyHighlightsInput')}</span>
             <input
               type="number"
               min={1}
@@ -504,9 +523,9 @@ export function DailyReadingGoalsWidget({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--rs-ink-2)' }}>今日专注时长</span>
+              <span style={{ color: 'var(--rs-ink-2)' }}>{t('home.goals.todayMinutesLabel')}</span>
               <span className="rs-num" style={{ fontWeight: 600 }}>
-                {todayMinutes} / {goals.dailyMinutesTarget} 分钟 ({minProgressPct}%)
+                {t('home.goals.todayMinutesProgress', { current: todayMinutes, target: goals.dailyMinutesTarget, pct: minProgressPct })}
               </span>
             </div>
             <div
@@ -531,9 +550,9 @@ export function DailyReadingGoalsWidget({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--rs-ink-2)' }}>今日新增摘录卡片</span>
+              <span style={{ color: 'var(--rs-ink-2)' }}>{t('home.goals.todayHighlightsLabel')}</span>
               <span className="rs-num" style={{ fontWeight: 600 }}>
-                {todayHighlights} / {goals.dailyHighlightsTarget} 张 ({hlProgressPct}%)
+                {t('home.goals.todayHighlightsProgress', { current: todayHighlights, target: goals.dailyHighlightsTarget, pct: hlProgressPct })}
               </span>
             </div>
             <div
@@ -558,15 +577,15 @@ export function DailyReadingGoalsWidget({
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 2 }}>
             <span style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-              {isCheckedIn ? '今日阅读习惯已点亮（再次点击可取消）' : '完成一次阅读或点击右侧即可打卡'}
+              {isCheckedIn ? t('home.goals.checkedInHint') : t('home.goals.notCheckedInHint')}
             </span>
             <button
               type="button"
               className={isCheckedIn ? 'rs-btn rs-btn-pill' : 'rs-btn rs-btn-primary'}
               data-active={isCheckedIn ? 'true' : 'false'}
               disabled={checkingIn}
-              aria-label={isCheckedIn ? '今日已打卡（点击取消打卡）' : '今日阅读打卡'}
-              title={isCheckedIn ? '今日已打卡，点击可取消今日打卡状态' : '点击完成今日阅读打卡'}
+              aria-label={isCheckedIn ? t('home.goals.checkedInAria') : t('home.goals.checkInAria')}
+              title={isCheckedIn ? t('home.goals.checkedInTitle') : t('home.goals.checkInTitle')}
               onClick={() => void handleToggleCheckIn()}
               style={{ padding: '4px 11px', fontSize: 11.5 }}
             >
@@ -574,7 +593,7 @@ export function DailyReadingGoalsWidget({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="check"
-                label={isCheckedIn ? '今日已打卡' : '今日阅读打卡'}
+                label={isCheckedIn ? t('home.goals.checkedInLabel') : t('home.goals.checkInLabel')}
                 size={11.5}
               />
             </button>
@@ -618,6 +637,7 @@ export function PomodoroBoardWidget({
   uiStore: ReadingSpaceUiStore
   onReloadOverview: () => Promise<void>
 }) {
+  const { t, locale, formatDate } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [boardTab, setBoardTab] = useState<'timeline' | 'books'>('timeline')
   const [confirmClear, setConfirmClear] = useState(false)
@@ -655,11 +675,11 @@ export function PomodoroBoardWidget({
       if (item.endedAt >= startOfWeek) {
         weekFocusSecs += item.focusSeconds
       }
-      const bookKey = item.archiveId || item.noteName || '未绑定文献专注'
+      const bookKey = item.archiveId || item.noteName || '__unbound__'
       const cur = byBook.get(bookKey) ?? {
         key: bookKey,
         archiveId: item.archiveId,
-        title: item.noteName || '自由沉浸阅读',
+        title: item.noteName || t('home.pomodoroBoard.freeReading'),
         focusSeconds: 0,
         count: 0,
       }
@@ -670,23 +690,33 @@ export function PomodoroBoardWidget({
 
     const bookRanks = Array.from(byBook.values()).sort((a, b) => b.focusSeconds - a.focusSeconds)
     return { todayFocusSecs, todayCount, weekFocusSecs, rottenCount, bookRanks }
-  }, [history])
+  }, [history, t])
 
   const handleExportMarkdown = () => {
+    const dateOpts: Intl.DateTimeFormatOptions = {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }
     const lines = [
-      `# ReadingSpace 番茄专注记录导出`,
-      `导出时间：${new Date().toLocaleString()}`,
+      t('home.pomodoroBoard.exportHeading'),
+      t('home.pomodoroBoard.exportTime', { time: formatDate(Date.now(), dateOpts) }),
       '',
-      `- 今日有效专注：${stats.todayCount} 轮（${formatDurationMinutes(stats.todayFocusSecs)}）`,
-      `- 近 7 天专注：${formatDurationMinutes(stats.weekFocusSecs)}`,
-      `- 中断记录（烂番茄）：${stats.rottenCount} 次`,
+      t('home.pomodoroBoard.exportTodayLine', {
+        count: stats.todayCount,
+        duration: formatDurationMinutes(stats.todayFocusSecs, locale),
+      }),
+      t('home.pomodoroBoard.exportWeekLine', { duration: formatDurationMinutes(stats.weekFocusSecs, locale) }),
+      t('home.pomodoroBoard.exportRottenLine', { count: stats.rottenCount }),
       '',
-      `## 详细专注流水`,
+      t('home.pomodoroBoard.exportLogHeading'),
       ...history.map((h) => {
-        const dt = new Date(h.endedAt).toLocaleString()
-        const status = h.rotten ? '[中断]' : '[完成]'
-        const book = h.noteName ? ` · 《${h.noteName}》` : ''
-        return `- ${dt} ${status} ${formatDurationMinutes(h.focusSeconds)}${book}`
+        const dt = formatDate(h.endedAt, dateOpts)
+        const status = h.rotten ? t('home.pomodoroBoard.exportStatusRotten') : t('home.pomodoroBoard.exportStatusDone')
+        const book = h.noteName ? t('home.pomodoroBoard.exportBookSuffix', { title: h.noteName }) : ''
+        return `- ${dt} ${status} ${formatDurationMinutes(h.focusSeconds, locale)}${book}`
       }),
     ]
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
@@ -696,7 +726,7 @@ export function PomodoroBoardWidget({
     a.download = `pomodoro-records-${getLocalTodayIso()}.md`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    uiStore.showToast('已导出番茄专注记录 Markdown')
+    uiStore.showToast(t('home.pomodoroBoard.exportToast'))
   }
 
   return (
@@ -705,14 +735,14 @@ export function PomodoroBoardWidget({
         uiStore={uiStore}
         icon="data"
         watermark="data"
-        title="番茄专注记录"
+        title={t('home.pomodoroBoard.title')}
         actions={
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             <div className="rs-segmented" style={{ padding: 2 }}>
               {(
                 [
-                  ['timeline', 'clock', '专注流水'],
-                  ['books', 'archive', '书籍排行'],
+                  ['timeline', 'clock', t('home.pomodoroBoard.tabTimeline')],
+                  ['books', 'archive', t('home.pomodoroBoard.tabBooks')],
                 ] as const
               ).map(([k, ic, lb]) => (
                 <button
@@ -735,12 +765,12 @@ export function PomodoroBoardWidget({
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="导出专注记录"
-                  title="导出番茄专注历史记录 (.md)"
+                  aria-label={t('home.pomodoroBoard.exportAria')}
+                  title={t('home.pomodoroBoard.exportTitle')}
                   onClick={handleExportMarkdown}
                   style={{ padding: '3px 6px', fontSize: 11 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label={t('common.action.export')} size={11.5} />
                 </button>
                 {overview?.isStandaloneMode !== false &&
                   (confirmClear ? (
@@ -748,40 +778,40 @@ export function PomodoroBoardWidget({
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label="确认清空专注记录"
-                        title="确认清空独立空间中的专注记录"
+                        aria-label={t('home.pomodoroBoard.confirmClearAria')}
+                        title={t('home.pomodoroBoard.confirmClearTitle')}
                         onClick={async () => {
                           const res = await rsApi.clearPomodoroHistory()
                           setLocalHistory(res.history)
                           setConfirmClear(false)
                           await onReloadOverview()
-                          uiStore.showToast('已清空专注历史记录')
+                          uiStore.showToast(t('home.pomodoroBoard.clearedToast'))
                         }}
                         style={{ padding: '2px 7px', fontSize: 11, color: 'var(--rs-danger)' }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="确认清空" size={11} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('home.pomodoroBoard.confirmClearLabel')} size={11} />
                       </button>
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        aria-label="取消清空"
-                        title="取消清空"
+                        aria-label={t('home.pomodoroBoard.cancelClearAria')}
+                        title={t('home.pomodoroBoard.cancelClearAria')}
                         onClick={() => setConfirmClear(false)}
                         style={{ padding: '2px 6px', fontSize: 11 }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11} />
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="清空记录"
-                      title="清空专注记录"
+                      aria-label={t('home.pomodoroBoard.clearAria')}
+                      title={t('home.pomodoroBoard.clearTitle')}
                       onClick={() => setConfirmClear(true)}
                       style={{ padding: '3px 6px', fontSize: 11, color: 'var(--rs-ink-3)' }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="清空" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.clear')} size={11.5} />
                     </button>
                   ))}
               </>
@@ -795,28 +825,28 @@ export function PomodoroBoardWidget({
       {/* Compact 3-Stat Summary Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
         <div style={{ padding: '7px 9px', borderRadius: 8, background: 'var(--rs-surface-subtle)', border: '1px solid var(--rs-border)' }}>
-          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>今日有效</div>
+          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{t('home.pomodoroBoard.statTodayLabel')}</div>
           <div className="rs-num" style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>
-            {stats.todayCount} 轮 · {Math.round(stats.todayFocusSecs / 60)}m
+            {t('home.pomodoroBoard.statTodayValue', { count: stats.todayCount, minutes: Math.round(stats.todayFocusSecs / 60) })}
           </div>
         </div>
         <div style={{ padding: '7px 9px', borderRadius: 8, background: 'var(--rs-surface-subtle)', border: '1px solid var(--rs-border)' }}>
-          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>近 7 天累计</div>
+          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{t('home.pomodoroBoard.statWeekLabel')}</div>
           <div className="rs-num" style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>
-            {formatDurationMinutes(stats.weekFocusSecs)}
+            {formatDurationMinutes(stats.weekFocusSecs, locale)}
           </div>
         </div>
         <div style={{ padding: '7px 9px', borderRadius: 8, background: 'var(--rs-surface-subtle)', border: '1px solid var(--rs-border)' }}>
-          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>中途中断</div>
+          <div style={{ fontSize: 10.5, color: 'var(--rs-ink-3)' }}>{t('home.pomodoroBoard.statRottenLabel')}</div>
           <div className="rs-num" style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2, color: stats.rottenCount > 0 ? 'var(--rs-ink-2)' : 'var(--rs-ink-3)' }}>
-            {stats.rottenCount} 次
+            {t('home.pomodoroBoard.statRottenValue', { count: stats.rottenCount })}
           </div>
         </div>
       </div>
 
       {history.length === 0 ? (
         <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', padding: '8px 0', lineHeight: 1.5 }}>
-          暂无番茄专注记录。开启一轮番茄时钟后，每次完成的专注（及绑定的在读文献）都将自动沉淀于此。
+          {t('home.pomodoroBoard.empty')}
         </div>
       ) : boardTab === 'timeline' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 176, overflowY: 'auto' }}>
@@ -852,10 +882,10 @@ export function PomodoroBoardWidget({
                     {timeLabel}
                   </span>
                   <span style={{ fontWeight: 600, color: 'var(--rs-ink-1)', flexShrink: 0 }}>
-                    {formatDurationMinutes(item.focusSeconds)}
+                    {formatDurationMinutes(item.focusSeconds, locale)}
                   </span>
                   {item.rotten && (
-                    <span style={{ fontSize: 10, color: '#d97706', fontWeight: 600, flexShrink: 0 }}>中断</span>
+                    <span style={{ fontSize: 10, color: '#d97706', fontWeight: 600, flexShrink: 0 }}>{t('home.pomodoroBoard.rottenBadge')}</span>
                   )}
                   {item.noteName && (
                     <span
@@ -866,7 +896,7 @@ export function PomodoroBoardWidget({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      《{item.noteName}》
+                      {t('home.pomodoroBoard.bookTitleWrapped', { title: item.noteName })}
                     </span>
                   )}
                 </div>
@@ -874,8 +904,8 @@ export function PomodoroBoardWidget({
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label="删除此条专注记录"
-                    title="删除此条记录"
+                    aria-label={t('home.pomodoroBoard.deleteItemAria')}
+                    title={t('home.pomodoroBoard.deleteItemTitle')}
                     onClick={async () => {
                       const res = await rsApi.deletePomodoroHistory(item.id)
                       setLocalHistory(res.history)
@@ -914,11 +944,14 @@ export function PomodoroBoardWidget({
                   #{idx + 1}
                 </span>
                 <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {row.archiveId ? `《${row.title}》` : row.title}
+                  {row.archiveId ? t('home.pomodoroBoard.bookTitleWrapped', { title: row.title }) : row.title}
                 </span>
               </div>
               <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', flexShrink: 0 }}>
-                {row.count} 轮 · {formatDurationMinutes(row.focusSeconds)}
+                {t('home.pomodoroBoard.bookRankValue', {
+                  count: row.count,
+                  duration: formatDurationMinutes(row.focusSeconds, locale),
+                })}
               </span>
             </div>
           ))}
@@ -939,6 +972,7 @@ export function HomeFlashcardMiniWidget({
   uiStore: ReadingSpaceUiStore
   onOpenDeck?: () => void
 }) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [marks, setMarks] = useState<LookupMarkRecord[]>([])
   const [flipped, setFlipped] = useState(false)
@@ -947,7 +981,7 @@ export function HomeFlashcardMiniWidget({
 
   const load = useCallback(async () => {
     const res = await rsApi.listLookupMarks()
-    setMarks(res.marks)
+    setMarks(res.marks.filter((m) => m.inVocabBook !== false))
   }, [])
 
   useEffect(() => {
@@ -964,7 +998,7 @@ export function HomeFlashcardMiniWidget({
     setGrading(true)
     try {
       const result = await rsApi.reviewLookupMark(active.id, mastery)
-      setMarks(result.marks)
+      setMarks(result.marks.filter((m) => m.inVocabBook !== false))
       setFlipped(false)
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
@@ -980,14 +1014,14 @@ export function HomeFlashcardMiniWidget({
         uiStore={uiStore}
         icon="vocab"
         watermark="vocab"
-        title="闪卡速测"
-        badge={dueDeck.length > 0 ? `待测 ${dueDeck.length}` : undefined}
+        title={t('home.flashcardMini.title')}
+        badge={dueDeck.length > 0 ? t('home.flashcardMini.dueBadge', { count: dueDeck.length }) : undefined}
         actions={
           <button
             type="button"
             className="rs-btn rs-btn-ghost rs-action-link"
-            aria-label="打开完整闪卡与生词本"
-            title="前往生词与术语本开启全屏闪卡自测"
+            aria-label={t('home.flashcardMini.openDeckAria')}
+            title={t('home.flashcardMini.openDeckTitle')}
             onClick={() => {
               uiStore.navigateToHighlights({ subView: 'vocab', archiveId: null, tagFilter: '' })
               onOpenDeck?.()
@@ -998,7 +1032,7 @@ export function HomeFlashcardMiniWidget({
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="arrowUpRight"
-              label="完整词表"
+              label={t('home.flashcardMini.openDeckLabel')}
               size={12}
               iconPosition="right"
             />
@@ -1010,7 +1044,7 @@ export function HomeFlashcardMiniWidget({
 
       {!active ? (
         <div role="status" style={{ fontSize: 12, color: 'var(--rs-ink-3)', padding: '12px 0', lineHeight: 1.55 }}>
-          {marks.length ? '今日复习完成' : '暂无闪卡词条。在阅读器查词保存，或在摘录卡片点击「加入闪卡」后，可直接在主页随手翻卡复习。'}
+          {marks.length ? t('home.flashcardMini.allDoneToday') : t('home.flashcardMini.empty')}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
@@ -1030,18 +1064,18 @@ export function HomeFlashcardMiniWidget({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--rs-ink-1)' }}>{active.term}</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <button type="button" className="rs-btn rs-btn-ghost" aria-label={flipped ? '返回词条' : '翻看答案'}
-                  title={flipped ? '返回词条' : '翻看答案'} aria-expanded={flipped} onClick={(event) => {
+                <button type="button" className="rs-btn rs-btn-ghost" aria-label={flipped ? t('home.flashcardMini.backToTerm') : t('home.flashcardMini.showAnswer')}
+                  title={flipped ? t('home.flashcardMini.backToTerm') : t('home.flashcardMini.showAnswer')} aria-expanded={flipped} onClick={(event) => {
                     event.stopPropagation()
                     setFlipped((value) => !value)
                   }}>
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={flipped ? 'chevronUp' : 'chevronDown'} label={flipped ? '返回词条' : '翻看答案'} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={flipped ? 'chevronUp' : 'chevronDown'} label={flipped ? t('home.flashcardMini.backToTerm') : t('home.flashcardMini.showAnswer')} />
                 </button>
                 <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label={`发音 ${active.term}`}
-                title="单次发音朗读"
+                aria-label={t('home.flashcardMini.speakAria', { term: active.term })}
+                title={t('home.flashcardMini.speakTitle')}
                 onClick={(e) => {
                   e.stopPropagation()
                   uiStore.playOneShotPreview({
@@ -1053,7 +1087,7 @@ export function HomeFlashcardMiniWidget({
                 }}
                 style={{ padding: '2px 5px', fontSize: 11 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="发音" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('home.flashcardMini.speakLabel')} size={11.5} />
                 </button>
               </div>
             </div>
@@ -1061,7 +1095,7 @@ export function HomeFlashcardMiniWidget({
               <div style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.55 }}>{active.brief}</div>
             ) : (
               <div style={{ fontSize: 11.5, color: 'var(--rs-accent)' }}>
-                点击翻看释义{active.sourceTitle ? ` · 出自《${active.sourceTitle}》` : ''}
+                {t('home.flashcardMini.flipHint')}{active.sourceTitle ? t('home.flashcardMini.sourceSuffix', { title: active.sourceTitle }) : ''}
               </div>
             )}
           </div>
@@ -1070,35 +1104,35 @@ export function HomeFlashcardMiniWidget({
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="还需强化"
+              aria-label={t('home.flashcardMini.gradeLearningAria')}
               disabled={grading}
-              title="标为还需强化并看下一张"
+              title={t('home.flashcardMini.gradeLearningTitle')}
               onClick={() => void handleGrade('learning')}
               style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '4px 6px' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="flame" label="强化" size={11} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="flame" label={t('home.flashcardMini.gradeLearningLabel')} size={11} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="巩固中"
+              aria-label={t('home.flashcardMini.gradeReviewingAria')}
               disabled={grading}
-              title="标为巩固中并看下一张"
+              title={t('home.flashcardMini.gradeReviewingTitle')}
               onClick={() => void handleGrade('reviewing')}
               style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '4px 6px' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label="巩固" size={11} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label={t('home.flashcardMini.gradeReviewingLabel')} size={11} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="已掌握"
+              aria-label={t('home.flashcardMini.gradeMasteredAria')}
               disabled={grading}
-              title="标为已掌握并看下一张"
+              title={t('home.flashcardMini.gradeMasteredTitle')}
               onClick={() => void handleGrade('mastered')}
               style={{ flex: 1, justifyContent: 'center', fontSize: 11, padding: '4px 6px' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="掌握" size={11} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('home.flashcardMini.gradeMasteredLabel')} size={11} />
             </button>
           </div>
         </div>
@@ -1128,10 +1162,12 @@ export function VocabularyFlashcardDeck({
   focusMarkId?: string | null
   subViewSwitcher?: ReactNode
 }) {
+  const { t, locale } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [marks, setMarks] = useState<LookupMarkRecord[]>([])
   const [masteryFilter, setMasteryFilter] = useState<VocabMasteryLevel | 'all' | 'due'>('all')
   const [kindFilter, setKindFilter] = useState<'all' | FlashcardKind>('all')
+  const [bookFilter, setBookFilter] = useState<string>('all')
   const [query, setQuery] = useState('')
   const [quizMode, setQuizMode] = useState(false)
   const [quizStyle, setQuizStyle] = useState<QuizPromptStyle>('term-to-def')
@@ -1140,6 +1176,9 @@ export function VocabularyFlashcardDeck({
   const [quizFlipped, setQuizFlipped] = useState(false)
   const [grading, setGrading] = useState(false)
   const gradingRef = useRef(false)
+  const [undoState, setUndoState] = useState<{ message: string; records: LookupMarkRecord[] } | null>(null)
+  const undoTimerRef = useRef<number | null>(null)
+  const [cleanupMenuOpen, setCleanupMenuOpen] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(focusMarkId ?? null)
   const focusLinkedCard = useCallback((element: HTMLDivElement | null) => {
     if (!element) return
@@ -1153,7 +1192,7 @@ export function VocabularyFlashcardDeck({
 
   const loadMarks = useCallback(async () => {
     const res = await rsApi.listLookupMarks()
-    setMarks(res.marks)
+    setMarks(res.marks.filter((m) => m.inVocabBook !== false))
   }, [])
 
   useEffect(() => {
@@ -1178,11 +1217,24 @@ export function VocabularyFlashcardDeck({
     return { all: marks.length, due, learning, reviewing, mastered, highlightCards }
   }, [marks, now])
 
+  const bookOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>()
+    for (const m of marks) {
+      const key = m.filePath || 'QuickQuery'
+      const label = m.sourceTitle || (key === 'QuickQuery' ? t('home.vocabDeck.customQuickQueryBook') : key)
+      const prev = map.get(key)
+      if (prev) prev.count += 1
+      else map.set(key, { key, label, count: 1 })
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+  }, [marks, t])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     const base = marks.filter((m) => {
       const st = m.mastery ?? 'learning'
       const kd: FlashcardKind = m.cardKind === 'highlight' ? 'highlight' : 'vocab'
+      if (bookFilter !== 'all' && (m.filePath || 'QuickQuery') !== bookFilter) return false
       if (kindFilter !== 'all' && kd !== kindFilter) return false
       if (masteryFilter === 'due') {
         if (!isLookupMarkDue(m, now)) return false
@@ -1198,7 +1250,95 @@ export function VocabularyFlashcardDeck({
     if (!shuffledIds) return base
     const orderMap = new Map(shuffledIds.map((id, i) => [id, i]))
     return [...base].sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999))
-  }, [marks, masteryFilter, kindFilter, query, shuffledIds, now])
+  }, [marks, bookFilter, masteryFilter, kindFilter, query, shuffledIds, now])
+
+  const duplicateIdsInScope = useMemo(() => {
+    const grouped = new Map<string, LookupMarkRecord[]>()
+    for (const m of filtered) {
+      const k = `${m.filePath || 'QuickQuery'}::${m.term.trim().replace(/\s+/g, ' ').toLowerCase()}`
+      const arr = grouped.get(k)
+      if (arr) arr.push(m)
+      else grouped.set(k, [m])
+    }
+    const redundant: string[] = []
+    const rankMastery = (lv?: VocabMasteryLevel) => (lv === 'mastered' ? 3 : lv === 'reviewing' ? 2 : 1)
+    for (const group of grouped.values()) {
+      if (group.length <= 1) continue
+      const sorted = [...group].sort((a, b) => {
+        const scoreA = (a.brief.trim().length > 2 ? 1 : 0) + (a.detailMd ? 1 : 0) + (a.sentence ? 1 : 0)
+        const scoreB = (b.brief.trim().length > 2 ? 1 : 0) + (b.detailMd ? 1 : 0) + (b.sentence ? 1 : 0)
+        if (scoreA !== scoreB) return scoreB - scoreA
+        const mDiff = rankMastery(b.mastery) - rankMastery(a.mastery)
+        if (mDiff !== 0) return mDiff
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+      })
+      for (const item of sorted.slice(1)) redundant.push(item.id)
+    }
+    return redundant
+  }, [filtered])
+
+  const masteredIdsInScope = useMemo(
+    () => filtered.filter((m) => m.mastery === 'mastered').map((m) => m.id),
+    [filtered],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current)
+    }
+  }, [])
+
+  const scheduleUndo = useCallback((message: string, records: LookupMarkRecord[]) => {
+    if (!records.length) return
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current)
+    setUndoState({ message, records })
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoState(null)
+      undoTimerRef.current = null
+    }, 5000)
+  }, [])
+
+  const handleUndoDelete = useCallback(async () => {
+    if (!undoState) return
+    const pending = undoState
+    setUndoState(null)
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    const res = await rsApi.restoreLookupMarks(pending.records)
+    await loadMarks()
+    if (res.restored > 0) {
+      uiStore.showToast(
+        res.restored === 1
+          ? t('home.vocabDeck.restoredOneToast')
+          : t('home.vocabDeck.restoredManyToast', { count: res.restored }),
+      )
+    }
+  }, [undoState, loadMarks, uiStore, t])
+
+  const handleDeleteMarks = useCallback(
+    async (ids: string[], label: string, fromQuiz = false) => {
+      if (!ids.length) return
+      const currentFilteredCount = filtered.length
+      const res = await rsApi.batchDeleteLookupMarks(ids)
+      await loadMarks()
+      if (fromQuiz) {
+        setQuizFlipped(false)
+        const nextRemaining = Math.max(0, currentFilteredCount - res.removed.length)
+        if (nextRemaining === 0) {
+          setQuizMode(false)
+          setQuizIndex(0)
+        } else {
+          setQuizIndex((prev) => Math.min(prev, nextRemaining - 1))
+        }
+      }
+      if (res.removed.length > 0) {
+        scheduleUndo(label, res.removed)
+      }
+    },
+    [filtered.length, loadMarks, scheduleUndo],
+  )
 
   const activeQuizCard = filtered[quizIndex] ?? filtered[0] ?? null
 
@@ -1206,12 +1346,12 @@ export function VocabularyFlashcardDeck({
     (card: LookupMarkRecord) => {
       uiStore.playOneShotPreview({
         id: `quiz-speak:${card.id}`,
-        title: `词条发音 · ${card.term}`,
+        title: t('home.vocabDeck.speakTrackTitle', { term: card.term }),
         text: card.term,
         ephemeral: true,
       })
     },
-    [uiStore],
+    [uiStore, t],
   )
 
   useEffect(() => {
@@ -1227,7 +1367,7 @@ export function VocabularyFlashcardDeck({
       setGrading(true)
       try {
         const result = await rsApi.reviewLookupMark(id, nextMastery)
-        setMarks(result.marks)
+        setMarks(result.marks.filter((m) => m.inVocabBook !== false))
         if (advanceQuiz) {
           setQuizFlipped(false)
           setQuizIndex((idx) => masteryFilter === 'due'
@@ -1288,7 +1428,7 @@ export function VocabularyFlashcardDeck({
     setShuffledIds(ids)
     setQuizIndex(0)
     setQuizFlipped(false)
-    uiStore.showToast('已随机打乱闪卡顺序')
+    uiStore.showToast(t('home.vocabDeck.shuffledToast'))
   }
 
   const handleCreateManualCard = async () => {
@@ -1298,6 +1438,7 @@ export function VocabularyFlashcardDeck({
       term: newTerm.trim(),
       brief: newBrief.trim(),
       sentence: newSentence.trim() || undefined,
+      inVocabBook: true,
       mastery: 'learning',
     })
     setNewTerm('')
@@ -1305,7 +1446,7 @@ export function VocabularyFlashcardDeck({
     setNewSentence('')
     setCreatingCard(false)
     await loadMarks()
-    uiStore.showToast('已新增自定义闪卡词条')
+    uiStore.showToast(t('home.vocabDeck.createdToast'))
   }
 
   return (
@@ -1318,23 +1459,110 @@ export function VocabularyFlashcardDeck({
             className="rs-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索生词、专业术语、原句或书名…"
+            placeholder={t('home.vocabDeck.searchPlaceholder')}
             style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 320 }}
           />
+
+          <select
+            className="rs-input"
+            aria-label={t('home.vocabDeck.bookFilterAria')}
+            value={bookFilter}
+            onChange={(e) => {
+              setBookFilter(e.target.value)
+              setQuizIndex(0)
+              setQuizFlipped(false)
+            }}
+            style={{ maxWidth: 220 }}
+          >
+            <option value="all">{t('home.vocabDeck.allBooksOption', { count: marks.length })}</option>
+            {bookOptions.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.label} ({opt.count})
+              </option>
+            ))}
+          </select>
+
+          {canDeleteInDsh && (
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className="rs-btn rs-btn-secondary"
+                aria-label={t('home.vocabDeck.batchCleanupAria')}
+                title={t('home.vocabDeck.batchCleanupTitle')}
+                onClick={() => setCleanupMenuOpen((v) => !v)}
+              >
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('home.vocabDeck.batchCleanupLabel')} size={12.5} />
+              </button>
+              {cleanupMenuOpen && (
+                <div
+                  className="rs-card"
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 6px)',
+                    right: 0,
+                    minWidth: 220,
+                    padding: 6,
+                    zIndex: 40,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    boxShadow: 'var(--rs-shadow-card)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    disabled={duplicateIdsInScope.length === 0}
+                    style={{ justifyContent: 'flex-start', fontSize: 12, padding: '6px 8px' }}
+                    onClick={() => {
+                      setCleanupMenuOpen(false)
+                      if (!duplicateIdsInScope.length) return
+                      if (window.confirm(t('home.vocabDeck.confirmCleanDupes', { count: duplicateIdsInScope.length }))) {
+                        void handleDeleteMarks(
+                          duplicateIdsInScope,
+                          t('home.vocabDeck.cleanedDupesUndo', { count: duplicateIdsInScope.length }),
+                        )
+                      }
+                    }}
+                  >
+                    {t('home.vocabDeck.cleanDupesOption', { count: duplicateIdsInScope.length })}
+                  </button>
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    disabled={masteredIdsInScope.length === 0}
+                    style={{ justifyContent: 'flex-start', fontSize: 12, padding: '6px 8px', color: 'var(--rs-danger, #dc2626)' }}
+                    onClick={() => {
+                      setCleanupMenuOpen(false)
+                      if (!masteredIdsInScope.length) return
+                      if (window.confirm(t('home.vocabDeck.confirmClearMastered', { count: masteredIdsInScope.length }))) {
+                        void handleDeleteMarks(
+                          masteredIdsInScope,
+                          t('home.vocabDeck.clearedMasteredUndo', { count: masteredIdsInScope.length }),
+                        )
+                      }
+                    }}
+                  >
+                    {t('home.vocabDeck.clearMasteredOption', { count: masteredIdsInScope.length })}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {canDeleteInDsh && (
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label={creatingCard ? '收起新建闪卡' : '新建闪卡'}
-              title="手动新建生词、概念或自测问答卡"
+              aria-label={creatingCard ? t('home.vocabDeck.closeCreateAria') : t('home.vocabDeck.createAria')}
+              title={t('home.vocabDeck.createTitle')}
               onClick={() => setCreatingCard((v) => !v)}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={creatingCard ? 'close' : 'plus'}
-                label={creatingCard ? '收起新建' : '新建闪卡'}
+                label={creatingCard ? t('home.vocabDeck.closeCreateLabel') : t('home.vocabDeck.createLabel')}
                 size={12.5}
               />
             </button>
@@ -1344,11 +1572,11 @@ export function VocabularyFlashcardDeck({
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="随机洗牌"
-              title="随机打乱当前闪卡顺序"
+              aria-label={t('home.vocabDeck.shuffleAria')}
+              title={t('home.vocabDeck.shuffleTitle')}
               onClick={handleShuffleDeck}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="洗牌" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label={t('home.vocabDeck.shuffleLabel')} size={12.5} />
             </button>
           )}
 
@@ -1356,8 +1584,8 @@ export function VocabularyFlashcardDeck({
             type="button"
             className={quizMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
             disabled={filtered.length === 0}
-            aria-label={quizMode ? '返回词表视图' : '开启闪卡自测'}
-            title={quizMode ? '返回生词词表列表视图' : '开启正反面翻转与多题型闪卡自测'}
+            aria-label={quizMode ? t('home.vocabDeck.backToListAria') : t('home.vocabDeck.startQuizAria')}
+            title={quizMode ? t('home.vocabDeck.backToListTitle') : t('home.vocabDeck.startQuizTitle')}
             onClick={() => {
               setQuizMode((v) => !v)
               setQuizIndex(0)
@@ -1368,7 +1596,7 @@ export function VocabularyFlashcardDeck({
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="dice"
-              label={quizMode ? '返回词表视图' : '开启闪卡自测'}
+              label={quizMode ? t('home.vocabDeck.backToListAria') : t('home.vocabDeck.startQuizAria')}
               size={13}
             />
           </button>
@@ -1380,11 +1608,11 @@ export function VocabularyFlashcardDeck({
           <div className="rs-segmented">
             {(
               [
-                ['all', 'vocab', `全部 (${counts.all})`],
-                ['due', 'bell', `今日待复习 (${counts.due})`],
-                ['learning', 'flame', `待强化 (${counts.learning})`],
-                ['reviewing', 'clock', `巩固中 (${counts.reviewing})`],
-                ['mastered', 'check', `已掌握 (${counts.mastered})`],
+                ['all', 'vocab', t('home.vocabDeck.filterAll', { count: counts.all })],
+                ['due', 'bell', t('home.vocabDeck.filterDue', { count: counts.due })],
+                ['learning', 'flame', t('home.vocabDeck.filterLearning', { count: counts.learning })],
+                ['reviewing', 'clock', t('home.vocabDeck.filterReviewing', { count: counts.reviewing })],
+                ['mastered', 'check', t('home.vocabDeck.filterMastered', { count: counts.mastered })],
               ] as Array<[VocabMasteryLevel | 'all' | 'due', RsIconName, string]>
             ).map(([lv, ic, label]) => (
               <button
@@ -1409,9 +1637,9 @@ export function VocabularyFlashcardDeck({
             <div className="rs-segmented">
               {(
                 [
-                  ['all', 'layout', '全类型'],
-                  ['vocab', 'dictionary', '生词术语'],
-                  ['highlight', 'highlights', `摘录闪卡 (${counts.highlightCards})`],
+                  ['all', 'layout', t('home.vocabDeck.kindAll')],
+                  ['vocab', 'dictionary', t('home.vocabDeck.kindVocab')],
+                  ['highlight', 'highlights', t('home.vocabDeck.kindHighlight', { count: counts.highlightCards })],
                 ] as const
               ).map(([kd, ic, lb]) => (
                 <button
@@ -1437,21 +1665,21 @@ export function VocabularyFlashcardDeck({
 
       {creatingCard && (
         <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>手动新建闪卡（支持词汇术语或知识点提问）</div>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>{t('home.vocabDeck.createHeading')}</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
             <input
               type="text"
               className="rs-input"
               value={newTerm}
               onChange={(e) => setNewTerm(e.target.value)}
-              placeholder="正面：单词 / 专业术语 / 核心提问..."
+              placeholder={t('home.vocabDeck.frontPlaceholder')}
             />
             <input
               type="text"
               className="rs-input"
               value={newSentence}
               onChange={(e) => setNewSentence(e.target.value)}
-              placeholder="可选：包含该词的原句语境（用于挖空自测）..."
+              placeholder={t('home.vocabDeck.sentencePlaceholder')}
             />
           </div>
           <textarea
@@ -1459,27 +1687,27 @@ export function VocabularyFlashcardDeck({
             className="rs-input"
             value={newBrief}
             onChange={(e) => setNewBrief(e.target.value)}
-            placeholder="背面：释义、答案解析或助记笔记..."
+            placeholder={t('home.vocabDeck.backPlaceholder')}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="取消新建闪卡"
-              title="取消"
+              aria-label={t('home.vocabDeck.cancelCreateAria')}
+              title={t('common.action.cancel')}
               onClick={() => setCreatingCard(false)}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={!newTerm.trim() || !newBrief.trim()}
-              aria-label="保存闪卡"
-              title="保存到闪卡本"
+              aria-label={t('home.vocabDeck.saveCardAria')}
+              title={t('home.vocabDeck.saveCardTitle')}
               onClick={() => void handleCreateManualCard()}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存闪卡" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('home.vocabDeck.saveCardLabel')} size={12} />
             </button>
           </div>
         </div>
@@ -1488,8 +1716,8 @@ export function VocabularyFlashcardDeck({
       {filtered.length === 0 ? (
         <div className="rs-card" role="status" style={{ padding: 24, color: 'var(--rs-ink-3)', fontSize: 13, lineHeight: 1.6 }}>
           {masteryFilter === 'due' && marks.length > 0 && counts.due === 0
-            ? '今日复习完成'
-            : '暂无匹配的闪卡记录。您可以在阅读器或对话中划词使用「快解 / 快译 / 词典」沉淀词条，也可以在摘录卡片底部点击「加入闪卡」或点击右上角「新建闪卡」。'}
+            ? t('home.flashcardMini.allDoneToday')
+            : t('home.vocabDeck.emptyList')}
         </div>
       ) : quizMode && activeQuizCard ? (
         /* Interactive Multi-Mode Flashcard Self-Test Stage */
@@ -1508,17 +1736,17 @@ export function VocabularyFlashcardDeck({
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>
-              闪卡自测 · 第 {Math.min(quizIndex + 1, filtered.length)} / {filtered.length} 张
-              {activeQuizCard.sourceTitle ? ` · 出自《${activeQuizCard.sourceTitle}》` : ''}
+              {t('home.vocabDeck.quizProgress', { current: Math.min(quizIndex + 1, filtered.length), total: filtered.length })}
+              {activeQuizCard.sourceTitle ? t('home.flashcardMini.sourceSuffix', { title: activeQuizCard.sourceTitle }) : ''}
             </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <div className="rs-segmented" style={{ padding: 2 }}>
                 {(
                   [
-                    ['term-to-def', 'vocab', '看词想义'],
-                    ['cloze-to-term', 'puzzle', '语境猜词'],
-                    ['listen-to-term', 'volume', '听音辨词'],
+                    ['term-to-def', 'vocab', t('home.vocabDeck.quizStyleTermToDef')],
+                    ['cloze-to-term', 'puzzle', t('home.vocabDeck.quizStyleCloze')],
+                    ['listen-to-term', 'volume', t('home.vocabDeck.quizStyleListen')],
                   ] as Array<[QuizPromptStyle, RsIconName, string]>
                 ).map(([st, ic, lb]) => (
                   <button
@@ -1527,7 +1755,7 @@ export function VocabularyFlashcardDeck({
                     className="rs-segmented-item"
                     data-active={quizStyle === st ? 'true' : 'false'}
                     aria-label={lb}
-                    title={`切换题型：${lb}`}
+                    title={t('home.vocabDeck.switchQuizStyleTitle', { style: lb })}
                     onClick={() => {
                       setQuizStyle(st)
                       setQuizFlipped(false)
@@ -1542,13 +1770,26 @@ export function VocabularyFlashcardDeck({
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="单次发音朗读"
-                title="单次朗读当前词条 (快捷键 R)"
+                aria-label={t('home.vocabDeck.quizSpeakAria')}
+                title={t('home.vocabDeck.quizSpeakTitle')}
                 onClick={() => speakCard(activeQuizCard)}
                 style={{ padding: '3px 9px', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="发音" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('home.flashcardMini.speakLabel')} size={12} />
               </button>
+
+              {canDeleteInDsh && (
+                <button
+                  type="button"
+                  className="rs-btn rs-btn-ghost"
+                  aria-label={t('home.vocabDeck.deleteCurrentAria', { term: activeQuizCard.term })}
+                  title={t('home.vocabDeck.deleteCurrentTitle')}
+                  onClick={() => void handleDeleteMarks([activeQuizCard.id], t('home.vocabDeck.deletedUndo', { term: activeQuizCard.term }), true)}
+                  style={{ padding: '3px 8px', fontSize: 11.5, color: 'var(--rs-ink-3)' }}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.delete')} size={12} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -1582,11 +1823,11 @@ export function VocabularyFlashcardDeck({
             {quizStyle === 'cloze-to-term' && (
               <>
                 <div style={{ fontSize: 13, color: 'var(--rs-ink-2)', lineHeight: 1.65 }}>
-                  释义线索：{activeQuizCard.brief}
+                  {t('home.vocabDeck.clozeHintPrefix', { brief: activeQuizCard.brief })}
                 </div>
                 {activeQuizCard.sentence && (
                   <div className="rs-reading" style={{ fontSize: 15, fontWeight: 600, color: 'var(--rs-ink-1)', lineHeight: 1.7 }}>
-                    “{quizFlipped ? activeQuizCard.sentence : maskClozeSentence(activeQuizCard.sentence, activeQuizCard.term)}”
+                    “{quizFlipped ? activeQuizCard.sentence : maskClozeSentence(activeQuizCard.sentence, activeQuizCard.term, locale)}”
                   </div>
                 )}
               </>
@@ -1595,11 +1836,13 @@ export function VocabularyFlashcardDeck({
             {quizStyle === 'listen-to-term' && (
               <>
                 <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
-                  {quizFlipped ? activeQuizCard.term : '请根据语音播报回忆词形与释义（按 R 重听）'}
+                  {quizFlipped ? activeQuizCard.term : t('home.vocabDeck.listenPrompt')}
                 </div>
                 {activeQuizCard.sentence && !quizFlipped && (
                   <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)' }}>
-                    语境提示：{maskClozeSentence(activeQuizCard.sentence, activeQuizCard.term)}
+                    {t('home.vocabDeck.listenContextPrefix', {
+                      masked: maskClozeSentence(activeQuizCard.sentence, activeQuizCard.term, locale),
+                    })}
                   </div>
                 )}
               </>
@@ -1607,7 +1850,7 @@ export function VocabularyFlashcardDeck({
 
             {!quizFlipped && (
               <div style={{ fontSize: 11.5, color: 'var(--rs-accent)', marginTop: 4, fontWeight: 500 }}>
-                点击卡片或按 Space 键翻转揭晓答案
+                {t('home.vocabDeck.flipToReveal')}
               </div>
             )}
           </div>
@@ -1627,7 +1870,7 @@ export function VocabularyFlashcardDeck({
             >
               {quizStyle !== 'term-to-def' && (
                 <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6, color: 'var(--rs-accent)' }}>
-                  答案：{activeQuizCard.term}
+                  {t('home.vocabDeck.answerPrefix', { term: activeQuizCard.term })}
                 </div>
               )}
               <div
@@ -1643,20 +1886,20 @@ export function VocabularyFlashcardDeck({
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="上一张"
-                title="上一张闪卡 (←)"
+                aria-label={t('home.vocabDeck.prevCard')}
+                title={t('home.vocabDeck.prevCardTitle')}
                 onClick={() => {
                   setQuizFlipped(false)
                   setQuizIndex((i) => (i - 1 + filtered.length) % filtered.length)
                 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label="上一张" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label={t('home.vocabDeck.prevCard')} size={12} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="下一张"
-                title="下一张闪卡 (→)"
+                aria-label={t('home.vocabDeck.nextCard')}
+                title={t('home.vocabDeck.nextCardTitle')}
                 onClick={() => {
                   setQuizFlipped(false)
                   setQuizIndex((i) => (i + 1) % filtered.length)
@@ -1666,7 +1909,7 @@ export function VocabularyFlashcardDeck({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="chevronRight"
-                  label="下一张"
+                  label={t('home.vocabDeck.nextCard')}
                   size={12}
                   iconPosition="right"
                 />
@@ -1677,38 +1920,38 @@ export function VocabularyFlashcardDeck({
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="还需强化"
+                aria-label={t('home.flashcardMini.gradeLearningAria')}
                 disabled={grading}
-                title="标记为还需强化 · 10分钟后重现 (快捷键 1)"
+                title={t('home.vocabDeck.quizLearningTitle')}
                 onClick={() => void handleGradeCard(activeQuizCard.id, 'learning', true)}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="flame" label="1 还需强化" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="flame" label={t('home.vocabDeck.quizLearningLabel')} size={12} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="巩固中"
+                aria-label={t('home.flashcardMini.gradeReviewingAria')}
                 disabled={grading}
-                title="标记为巩固中 · 间隔翻倍复习 (快捷键 2)"
+                title={t('home.vocabDeck.quizReviewingTitle')}
                 onClick={() => void handleGradeCard(activeQuizCard.id, 'reviewing', true)}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label="2 巩固中" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clock" label={t('home.vocabDeck.quizReviewingLabel')} size={12} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                aria-label="已掌握"
+                aria-label={t('home.flashcardMini.gradeMasteredAria')}
                 disabled={grading}
-                title="标记为已掌握 · 长周期巩固 (快捷键 3)"
+                title={t('home.vocabDeck.quizMasteredTitle')}
                 onClick={() => void handleGradeCard(activeQuizCard.id, 'mastered', true)}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="3 已掌握" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('home.vocabDeck.quizMasteredLabel')} size={12} />
               </button>
             </div>
           </div>
 
           <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', textAlign: 'center' }}>
-            快捷键：<code>Space</code> 翻面 · <code>1 / 2 / 3</code> 评定熟练度 · <code>R</code> 发音 · <code>← / →</code> 切卡
+            {t('home.vocabDeck.shortcutsPrefix')} <code>Space</code> {t('home.vocabDeck.shortcutFlip')} <code>1 / 2 / 3</code> {t('home.vocabDeck.shortcutGrade')} <code>R</code> {t('home.vocabDeck.shortcutSpeak')} <code>← / →</code> {t('home.vocabDeck.shortcutNav')}
           </div>
         </div>
       ) : (
@@ -1717,7 +1960,7 @@ export function VocabularyFlashcardDeck({
           {filtered.map((m) => {
             const mastery = m.mastery ?? 'learning'
             const isExpanded = expandedId === m.id
-            const srsBadge = formatSrsNextReviewBadge(m, now)
+            const srsBadge = formatSrsNextReviewBadge(m, now, locale)
             return (
               <div
                 key={m.id}
@@ -1743,19 +1986,19 @@ export function VocabularyFlashcardDeck({
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        aria-label={`发音 ${m.term}`}
+                        aria-label={t('home.flashcardMini.speakAria', { term: m.term })}
                         onClick={() =>
                           uiStore.playOneShotPreview({
                             id: `vocab-list:${m.id}`,
-                            title: `发音 · ${m.term}`,
+                            title: t('home.vocabDeck.listSpeakTrackTitle', { term: m.term }),
                             text: m.term,
                             ephemeral: true,
                           })
                         }
-                        title="单次发音（播完即停）"
+                        title={t('home.vocabDeck.listSpeakTitle')}
                         style={{ padding: '2px 6px', fontSize: 11 }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="发音" size={12} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('home.flashcardMini.speakLabel')} size={12} />
                       </button>
                     </div>
 
@@ -1770,7 +2013,7 @@ export function VocabularyFlashcardDeck({
                             color: 'var(--rs-ink-2)',
                           }}
                         >
-                          摘录卡
+                          {t('home.vocabDeck.highlightBadge')}
                         </span>
                       )}
                       <span
@@ -1794,14 +2037,14 @@ export function VocabularyFlashcardDeck({
                         }}
                       >
                         {srsBadge.label}
-                        {m.reviewCount ? ` · ${m.reviewCount}次` : ''}
+                        {m.reviewCount ? t('home.vocabDeck.reviewCountSuffix', { count: m.reviewCount }) : ''}
                       </span>
                     </div>
                   </div>
 
                   {m.sourceTitle && (
                     <div style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                      来源：《{m.sourceTitle}》
+                      {t('home.vocabDeck.sourceLine', { title: m.sourceTitle })}
                     </div>
                   )}
 
@@ -1842,8 +2085,8 @@ export function VocabularyFlashcardDeck({
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label={isExpanded ? '收起详解' : '展开详解'}
-                        title={isExpanded ? '收起详解' : '展开详解'}
+                        aria-label={isExpanded ? t('home.vocabDeck.collapseDetail') : t('home.vocabDeck.expandDetail')}
+                        title={isExpanded ? t('home.vocabDeck.collapseDetail') : t('home.vocabDeck.expandDetail')}
                         onClick={() => setExpandedId(isExpanded ? null : m.id)}
                         style={{ padding: '2px 8px', fontSize: 11 }}
                       >
@@ -1851,7 +2094,7 @@ export function VocabularyFlashcardDeck({
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon={isExpanded ? 'chevronUp' : 'chevronDown'}
-                          label={isExpanded ? '收起详解' : '展开详解'}
+                          label={isExpanded ? t('home.vocabDeck.collapseDetail') : t('home.vocabDeck.expandDetail')}
                           size={11}
                         />
                       </button>
@@ -1860,12 +2103,12 @@ export function VocabularyFlashcardDeck({
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label="定位原文"
-                        title="跳转至文献原文位置"
+                        aria-label={t('home.vocabDeck.locateSource')}
+                        title={t('home.vocabDeck.locateSourceTitle')}
                         onClick={() => uiStore.navigateToReader(m.archiveId || m.filePath, m.sentence || m.term)}
                         style={{ padding: '2px 8px', fontSize: 11 }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="定位原文" size={11} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label={t('home.vocabDeck.locateSource')} size={11} />
                       </button>
                     )}
                   </div>
@@ -1875,9 +2118,9 @@ export function VocabularyFlashcardDeck({
                       <button
                         type="button"
                         className="rs-btn rs-btn-pill"
-                        aria-label={mastery === 'mastered' ? '重回学习' : '标为已掌握'}
+                        aria-label={mastery === 'mastered' ? t('home.vocabDeck.relearnLabel') : t('home.vocabDeck.markMasteredLabel')}
                         disabled={grading}
-                        title={mastery === 'mastered' ? '安排 10 分钟后强化' : '标记为已掌握'}
+                        title={mastery === 'mastered' ? t('home.vocabDeck.relearnTitle') : t('home.vocabDeck.markMasteredTitle')}
                         onClick={() =>
                           void handleGradeCard(m.id, mastery === 'mastered' ? 'learning' : 'mastered')
                         }
@@ -1887,22 +2130,19 @@ export function VocabularyFlashcardDeck({
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon={mastery === 'mastered' ? 'undo' : 'check'}
-                          label={mastery === 'mastered' ? '重回学习' : '标为已掌握'}
+                          label={mastery === 'mastered' ? t('home.vocabDeck.relearnLabel') : t('home.vocabDeck.markMasteredLabel')}
                           size={11}
                         />
                       </button>
                       <button
                         type="button"
                         className="rs-btn rs-btn-ghost"
-                        aria-label="删除此词条"
-                        onClick={async () => {
-                          await rsApi.deleteLookupMark(m.id)
-                          await loadMarks()
-                        }}
-                        title="删除此词条"
+                        aria-label={t('home.vocabDeck.deleteItemAria')}
+                        onClick={() => void handleDeleteMarks([m.id], t('home.vocabDeck.deletedUndo', { term: m.term }))}
+                        title={t('home.vocabDeck.deleteItemTitle')}
                         style={{ padding: '3px 6px', color: 'var(--rs-ink-3)', fontSize: 11 }}
                       >
-                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={12} />
+                        <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('common.action.delete')} size={12} />
                       </button>
                     </div>
                   )}
@@ -1910,6 +2150,37 @@ export function VocabularyFlashcardDeck({
               </div>
             )
           })}
+        </div>
+      )}
+
+      {undoState && (
+        <div
+          role="status"
+          style={{
+            position: 'sticky',
+            bottom: 12,
+            alignSelf: 'center',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '7px 10px 7px 14px',
+            borderRadius: 999,
+            background: 'rgba(18, 22, 30, 0.9)',
+            color: '#fff',
+            fontSize: 12,
+            boxShadow: '0 6px 20px rgba(0,0,0,0.22)',
+            zIndex: 50,
+          }}
+        >
+          <span>{undoState.message}</span>
+          <button
+            type="button"
+            className="rs-btn rs-btn-primary"
+            style={{ padding: '3px 10px', fontSize: 11.5, borderRadius: 999 }}
+            onClick={() => void handleUndoDelete()}
+          >
+            {t('home.vocabDeck.undo')}
+          </button>
         </div>
       )}
     </div>

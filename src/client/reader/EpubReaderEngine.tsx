@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
 import type {
   AnnotationStyle,
   ArchiveItem,
@@ -10,13 +11,15 @@ import type {
   OptimizedHighlight,
   ReaderTypographyPrefs,
 } from '../../core/types.ts'
+import { useI18n } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel } from '../icons.tsx'
-import { resolveColorToken, resolveStyleLabel } from '../spaces/shared-styles.ts'
+import { resolveColorToken } from '../spaces/shared-styles.ts'
 import { DEFAULT_READER_TYPOGRAPHY_PREFS, type ReadingSpaceUiStore } from '../state.ts'
 import {
   applyHighlightsAndLookupsToContainer,
   buildDomSelectionAnchor,
+  measureAnchorRectInContainer,
   scrollAndFlashQuoteInContainer,
 } from './dom-anchor.ts'
 import {
@@ -77,6 +80,7 @@ export function EpubReaderEngine({
   onSelectExistingHighlight,
   onAutoCaptureSelection,
 }: EpubReaderEngineProps) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [chapterIndex, setChapterIndex] = useState<number>(
     archive.lastLocation?.chapterIndex ?? 0,
@@ -91,6 +95,7 @@ export function EpubReaderEngine({
   const [loadingChapter, setLoadingChapter] = useState(false)
   const [localPagingMode, setLocalPagingMode] = useState<'scroll' | 'columns'>('scroll')
   const [columnPage, setColumnPage] = useState(0)
+  const [columnStride, setColumnStride] = useState(0)
 
   const effectivePrefs: ReaderTypographyPrefs = typography ?? {
     ...DEFAULT_READER_TYPOGRAPHY_PREFS,
@@ -131,7 +136,17 @@ export function EpubReaderEngine({
     endPosition?: number
     meta?: HighlightAnchorMeta
     existingHighlight?: OptimizedHighlight | null
+    existingLookupMark?: LookupMarkRecord | null
   } | null>(null)
+  const toolbarStateRef = useRef(toolbarState)
+  toolbarStateRef.current = toolbarState
+
+  const [hoveredLookup, setHoveredLookup] = useState<{
+    mark: LookupMarkRecord
+    rect: DOMRect
+  } | null>(null)
+  const programmaticRelocateUntilRef = useRef(0)
+  const pendingColumnRelocateRef = useRef(false)
 
   // If jumping via `focusQuote`, check if a matching highlight specifies `meta.chapterIndex`
   useEffect(() => {
@@ -150,6 +165,8 @@ export function EpubReaderEngine({
     async (idx: number) => {
       let cancelled = false
       setLoadingChapter(true)
+      setToolbarState(null)
+      setHoveredLookup(null)
       try {
         const res = await rsApi.readEpubChapter(archive.id, idx)
         if (cancelled) return
@@ -200,14 +217,41 @@ export function EpubReaderEngine({
     if (!container || !chapterData) return
     applyHighlightsAndLookupsToContainer(container, chapterHighlights, chapterLookups, {
       activeSpokenSentence,
-      onClickHighlight: (hl, rect) => {
+      onClickHighlight: (hl, rect, overlapLookup) => {
         setToolbarState({
           mode: 'edit',
           rect,
           selectedText: hl.content,
           existingHighlight: hl,
+          existingLookupMark: overlapLookup ?? null,
         })
         onSelectExistingRef.current?.(hl, false)
+      },
+      onClickLookup: (mark, rect, overlapHl) => {
+        setToolbarState({
+          mode: 'edit',
+          rect,
+          selectedText: overlapHl?.content || mark.term,
+          paragraphContext: mark.sentence,
+          existingHighlight: overlapHl ?? null,
+          existingLookupMark: mark,
+        })
+        if (overlapHl) {
+          onSelectExistingRef.current?.(overlapHl, false)
+        }
+        uiStore.openQuickQuery({
+          selectedText: mark.term,
+          context: mark.sentence,
+          bookTitle: title,
+          location: chapterData.chapterTitle || t('reader.epub.chapterFallback', { n: chapterIndex + 1 }),
+          archiveId: archive.id,
+          filePath: notePath,
+          existingLookupMarkId: mark.id,
+        })
+      },
+      onHoverLookup: (mark, rect) => {
+        if (mark && rect) setHoveredLookup({ mark, rect })
+        else setHoveredLookup(null)
       },
     })
     if (focusQuote) {
@@ -217,7 +261,23 @@ export function EpubReaderEngine({
         }
       }, 80)
     }
-  }, [chapterData, chapterHighlights, chapterLookups, activeSpokenSentence, focusQuote])
+  }, [chapterData, chapterHighlights, chapterLookups, activeSpokenSentence, focusQuote, archive.id, chapterIndex, notePath, title, uiStore, locale, t])
+
+  // Sync toolbar references if underlying highlight or lookup mark was updated/deleted externally
+  useEffect(() => {
+    setToolbarState((prev) => {
+      if (!prev || prev.mode !== 'edit') return prev
+      const nextHl = prev.existingHighlight
+        ? chapterHighlights.find((h) => h.id === prev.existingHighlight!.id) ?? null
+        : null
+      const nextLm = prev.existingLookupMark
+        ? chapterLookups.find((m) => m.id === prev.existingLookupMark!.id) ?? null
+        : null
+      if (!nextHl && !nextLm) return null
+      if (nextHl === prev.existingHighlight && nextLm === prev.existingLookupMark) return prev
+      return { ...prev, existingHighlight: nextHl, existingLookupMark: nextLm }
+    })
+  }, [chapterHighlights, chapterLookups])
 
   const bilingualStatusRef = useRef(onBilingualStatus)
   bilingualStatusRef.current = onBilingualStatus
@@ -234,7 +294,7 @@ export function EpubReaderEngine({
       `epub:${archive.id}:ch:${chapterData.chapterIndex}`,
       (st) => bilingualStatusRef.current?.(st),
     )
-  }, [bilingualActive, chapterData, archive.id])
+  }, [bilingualActive, chapterData, archive.id, columnPage])
 
   const handleMouseUpSelection = () => {
     const container = chapterBodyRef.current
@@ -266,7 +326,7 @@ export function EpubReaderEngine({
       selectedText: anchor.selectedText,
       context: anchor.paragraphContext,
       bookTitle: title,
-      location: chapterData?.chapterTitle || `第 ${chapterIndex + 1} 章`,
+      location: chapterData?.chapterTitle || t('reader.epub.chapterFallback', { n: chapterIndex + 1 }),
       archiveId: archive.id,
       filePath: notePath,
       meta: anchor.meta,
@@ -326,11 +386,162 @@ export function EpubReaderEngine({
       </div>
     ))
 
-  const stepColumnPage = (dir: -1 | 1) => {
+  const columnPageRef = useRef(0)
+  columnPageRef.current = columnPage
+  const pagingModeRef = useRef(pagingMode)
+  pagingModeRef.current = pagingMode
+
+  const computeColumnMetrics = useCallback(() => {
+    const vp = viewportRef.current
+    const body = chapterBodyRef.current
+    if (!vp) return { stride: 0, maxPages: 0 }
+    const rawW = Math.max(2, Math.floor(vp.clientWidth))
+    const stride = Math.max(2, rawW - (rawW % 2))
+    const scrollW = body ? body.scrollWidth : vp.scrollWidth
+    const maxPages = Math.max(0, Math.ceil((scrollW - 2) / stride) - 1)
+    return { stride, maxPages }
+  }, [])
+
+  const relocateToolbarAnchor = useCallback(
+    (allowAutoFollow: boolean) => {
+      const tb = toolbarStateRef.current
+      const vp = viewportRef.current
+      const body = chapterBodyRef.current
+      if (!tb || !vp || !body) return
+
+      const measured = measureAnchorRectInContainer(body, {
+        highlightId: tb.existingHighlight?.id,
+        lookupId: tb.existingLookupMark?.id,
+      })
+      if (!measured) return
+
+      const { rect, firstEl } = measured
+      const vpRect = vp.getBoundingClientRect()
+
+      if (pagingModeRef.current === 'columns') {
+        const { stride, maxPages } = computeColumnMetrics()
+        const outOfPage = rect.right <= vpRect.left + 8 || rect.left >= vpRect.right - 8
+        if (outOfPage && stride > 0) {
+          if (allowAutoFollow) {
+            const absX = rect.left - vpRect.left + columnPageRef.current * stride
+            const targetPage = Math.max(0, Math.min(maxPages, Math.floor(Math.max(0, absX) / stride)))
+            if (targetPage !== columnPageRef.current) {
+              programmaticRelocateUntilRef.current = Date.now() + 520
+              pendingColumnRelocateRef.current = true
+              setColumnStride((prev) => (prev === stride ? prev : stride))
+              setColumnPage(targetPage)
+              return
+            }
+          } else {
+            setToolbarState(null)
+            return
+          }
+        }
+      } else {
+        const outOfView = rect.bottom <= vpRect.top + 8 || rect.top >= vpRect.bottom - 8
+        if (outOfView) {
+          if (allowAutoFollow && firstEl) {
+            programmaticRelocateUntilRef.current = Date.now() + 450
+            firstEl.scrollIntoView({ behavior: 'auto', block: 'center' })
+            requestAnimationFrame(() => {
+              const after = measureAnchorRectInContainer(body, {
+                highlightId: tb.existingHighlight?.id,
+                lookupId: tb.existingLookupMark?.id,
+              })
+              if (after) {
+                setToolbarState((prev) => (prev ? { ...prev, rect: after.rect } : null))
+              }
+            })
+            return
+          }
+          setToolbarState(null)
+          return
+        }
+      }
+
+      setToolbarState((prev) => {
+        if (!prev) return null
+        if (
+          Math.abs(prev.rect.left - rect.left) < 0.5 &&
+          Math.abs(prev.rect.top - rect.top) < 0.5 &&
+          Math.abs(prev.rect.width - rect.width) < 0.5 &&
+          Math.abs(prev.rect.height - rect.height) < 0.5
+        ) {
+          return prev
+        }
+        return { ...prev, rect }
+      })
+    },
+    [computeColumnMetrics],
+  )
+
+  useEffect(() => {
     const vp = viewportRef.current
     if (!vp) return
-    const pageW = vp.clientWidth
-    const maxPages = Math.max(0, Math.ceil(vp.scrollWidth / Math.max(1, pageW)) - 1)
+    let rafId = 0
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    const syncLayout = () => {
+      if (pagingModeRef.current === 'columns') {
+        const { stride, maxPages } = computeColumnMetrics()
+        if (stride > 0) setColumnStride((prev) => (prev === stride ? prev : stride))
+        const clamped = Math.max(0, Math.min(maxPages, columnPageRef.current))
+        if (clamped !== columnPageRef.current) setColumnPage(clamped)
+      }
+      if (toolbarStateRef.current) {
+        cancelAnimationFrame(rafId)
+        rafId = requestAnimationFrame(() => relocateToolbarAnchor(true))
+        if (settleTimer) clearTimeout(settleTimer)
+        settleTimer = setTimeout(() => relocateToolbarAnchor(true), 240)
+      }
+    }
+    syncLayout()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncLayout)
+    ro.observe(vp)
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(rafId)
+      if (settleTimer) clearTimeout(settleTimer)
+    }
+  }, [pagingMode, chapterData, computeColumnMetrics, relocateToolbarAnchor])
+
+  // Re-measure anchor when typography, bilingual mode or TOC layout reflows content
+  useEffect(() => {
+    if (!toolbarStateRef.current) return
+    const rafId = requestAnimationFrame(() => relocateToolbarAnchor(true))
+    const timer = setTimeout(() => relocateToolbarAnchor(true), 220)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+    }
+  }, [
+    surfaceStyle.fontSize,
+    surfaceStyle.lineHeight,
+    surfaceStyle.maxWidth,
+    surfaceStyle.fontFamily,
+    pagingMode,
+    bilingualActive,
+    showToc,
+    relocateToolbarAnchor,
+  ])
+
+  // Finish toolbar positioning after automatic column page follow transition completes
+  useEffect(() => {
+    if (!pendingColumnRelocateRef.current) return
+    pendingColumnRelocateRef.current = false
+    const rafId = requestAnimationFrame(() => relocateToolbarAnchor(false))
+    const timer = setTimeout(() => relocateToolbarAnchor(false), 260)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+    }
+  }, [columnPage, columnStride, relocateToolbarAnchor])
+
+  const stepColumnPage = (dir: -1 | 1) => {
+    const { stride, maxPages } = computeColumnMetrics()
+    if (stride <= 0) return
+    setToolbarState(null)
+    if (stride !== columnStride) setColumnStride(stride)
     const next = columnPage + dir
     if (next < 0 && chapterIndex > 0) {
       setChapterIndex((c) => c - 1)
@@ -342,7 +553,6 @@ export function EpubReaderEngine({
     }
     const clamped = Math.max(0, Math.min(maxPages, next))
     setColumnPage(clamped)
-    vp.scrollTo({ left: clamped * pageW, behavior: 'smooth' })
   }
 
   useEffect(() => {
@@ -378,7 +588,7 @@ export function EpubReaderEngine({
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-3)', padding: '0 6px 6px' }}>
-            EPUB 目录 ({totalChapters} 章)
+            {t('reader.epub.tocHeading', { count: totalChapters })}
           </div>
           {epubSummary?.toc?.length
             ? renderTocTree(epubSummary.toc)
@@ -440,8 +650,8 @@ export function EpubReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={chapterIndex <= 0}
-              aria-label="上一章"
-              title="上一章"
+              aria-label={t('reader.epub.prevChapter')}
+              title={t('reader.epub.prevChapter')}
               onClick={() => setChapterIndex((c) => Math.max(0, c - 1))}
               style={{ padding: '3px 8px' }}
             >
@@ -449,7 +659,7 @@ export function EpubReaderEngine({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="chevronLeft"
-                label="上一章"
+                label={t('reader.epub.prevChapter')}
                 size={11.5}
               />
             </button>
@@ -463,7 +673,7 @@ export function EpubReaderEngine({
                 maxWidth: 280,
               }}
             >
-              {chapterData?.chapterTitle || `第 ${chapterIndex + 1} 章`}
+              {chapterData?.chapterTitle || t('reader.epub.chapterFallback', { n: chapterIndex + 1 })}
             </span>
             <span className="rs-num" style={{ color: 'var(--rs-ink-3)', fontSize: 11 }}>
               ({chapterIndex + 1}/{totalChapters})
@@ -472,8 +682,8 @@ export function EpubReaderEngine({
               type="button"
               className="rs-btn rs-btn-pill"
               disabled={chapterIndex + 1 >= totalChapters}
-              aria-label="下一章"
-              title="下一章"
+              aria-label={t('reader.epub.nextChapter')}
+              title={t('reader.epub.nextChapter')}
               onClick={() => setChapterIndex((c) => Math.min(totalChapters - 1, c + 1))}
               style={{ padding: '3px 8px' }}
             >
@@ -481,7 +691,7 @@ export function EpubReaderEngine({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="chevronRight"
-                label="下一章"
+                label={t('reader.epub.nextChapter')}
                 size={11.5}
                 iconPosition="right"
               />
@@ -489,13 +699,13 @@ export function EpubReaderEngine({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <div className="rs-segmented" style={{ padding: 2 }}>
+            <div className="rs-segmented" data-rs-keep-selection-toolbar="true" style={{ padding: 2 }}>
               <button
                 type="button"
                 className="rs-segmented-item"
                 data-active={pagingMode === 'scroll' ? 'true' : 'false'}
-                aria-label="纵向滚动"
-                title="纵向滚动阅读"
+                aria-label={t('reader.epub.scrollMode')}
+                title={t('reader.epub.scrollModeTitle')}
                 onClick={() => setPagingMode('scroll')}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
@@ -503,7 +713,7 @@ export function EpubReaderEngine({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="arrowDown"
-                  label="纵向滚动"
+                  label={t('reader.epub.scrollMode')}
                   size={11}
                 />
               </button>
@@ -511,8 +721,8 @@ export function EpubReaderEngine({
                 type="button"
                 className="rs-segmented-item"
                 data-active={pagingMode === 'columns' ? 'true' : 'false'}
-                aria-label="双栏翻页"
-                title="双栏翻页阅读"
+                aria-label={t('reader.epub.columnsMode')}
+                title={t('reader.epub.columnsModeTitle')}
                 onClick={() => setPagingMode('columns')}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
@@ -520,7 +730,7 @@ export function EpubReaderEngine({
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="columns"
-                  label="双栏翻页"
+                  label={t('reader.epub.columnsMode')}
                   size={11}
                 />
               </button>
@@ -530,8 +740,8 @@ export function EpubReaderEngine({
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label="上一页"
-                  title="上一页"
+                  aria-label={t('reader.engine.prevPage')}
+                  title={t('reader.engine.prevPage')}
                   onClick={() => stepColumnPage(-1)}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
@@ -539,15 +749,15 @@ export function EpubReaderEngine({
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="chevronLeft"
-                    label="上一页"
+                    label={t('reader.engine.prevPage')}
                     size={11.5}
                   />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label="下一页"
-                  title="下一页"
+                  aria-label={t('reader.engine.nextPage')}
+                  title={t('reader.engine.nextPage')}
                   onClick={() => stepColumnPage(1)}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
@@ -555,7 +765,7 @@ export function EpubReaderEngine({
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="chevronRight"
-                    label="下一页"
+                    label={t('reader.engine.nextPage')}
                     size={11.5}
                     iconPosition="right"
                   />
@@ -569,14 +779,20 @@ export function EpubReaderEngine({
         <div
           ref={viewportRef}
           onMouseUp={handleMouseUpSelection}
+          onScroll={() => {
+            if (!toolbarStateRef.current) return
+            const isProgrammatic = Date.now() < programmaticRelocateUntilRef.current
+            relocateToolbarAnchor(isProgrammatic)
+          }}
           className="rs-reading rs-scroll"
           style={
             pagingMode === 'columns'
               ? {
                   flex: 1,
-                  padding: '24px 32px',
-                  overflowX: 'hidden',
-                  overflowY: 'hidden',
+                  padding: 0,
+                  boxSizing: 'border-box',
+                  overflow: 'hidden',
+                  position: 'relative',
                   height: '100%',
                 }
               : {
@@ -593,7 +809,9 @@ export function EpubReaderEngine({
             .rs-epub-body a { color: var(--rs-accent); text-decoration: underline; }
           `}</style>
           {loadingChapter ? (
-            <div style={{ color: 'var(--rs-ink-3)', fontSize: 13 }}>正在载入章节排版...</div>
+            <div style={{ color: 'var(--rs-ink-3)', fontSize: 13, padding: '24px 36px' }}>
+              {t('reader.epub.loadingChapter')}
+            </div>
           ) : (
             <div
               ref={chapterBodyRef}
@@ -602,9 +820,15 @@ export function EpubReaderEngine({
                 pagingMode === 'columns'
                   ? {
                       columnCount: 2,
-                      columnGap: 44,
+                      columnGap: 48,
+                      columnFill: 'auto',
                       columnRule: '1px solid var(--rs-border)',
+                      width: columnStride > 0 ? columnStride : '100%',
                       height: '100%',
+                      padding: '24px 24px',
+                      boxSizing: 'border-box',
+                      transform: columnStride > 0 ? `translateX(-${columnPage * columnStride}px)` : undefined,
+                      transition: 'transform 0.22s ease-out',
                       fontSize: surfaceStyle.fontSize,
                       lineHeight: surfaceStyle.lineHeight,
                       fontFamily: surfaceStyle.fontFamily,
@@ -625,17 +849,51 @@ export function EpubReaderEngine({
         </div>
       </div>
 
+      {/* Inline LookupMark Hover Tooltip */}
+      {hoveredLookup && (
+        <div
+          style={{
+            position: 'fixed',
+            left: Math.max(12, Math.min(window.innerWidth - 280, hoveredLookup.rect.left)),
+            top: Math.max(12, hoveredLookup.rect.bottom + 6),
+            width: 268,
+            zIndex: 10150,
+            padding: '8px 11px',
+            borderRadius: 9,
+            background: 'var(--rs-surface)',
+            border: '1px solid var(--rs-accent-border)',
+            boxShadow: 'var(--rs-shadow-pop)',
+            fontSize: 12,
+            lineHeight: 1.55,
+            pointerEvents: 'none',
+          }}
+        >
+          <div style={{ fontWeight: 600, color: 'var(--rs-accent)', marginBottom: 3 }}>
+            {hoveredLookup.mark.term}
+          </div>
+          <div style={{ color: 'var(--rs-ink-1)' }}>{hoveredLookup.mark.brief}</div>
+        </div>
+      )}
+
       <SelectionToolbar
         uiStore={uiStore}
         mode={toolbarState?.mode ?? 'create'}
         anchorRect={toolbarState?.rect ?? null}
         selectedText={toolbarState?.selectedText ?? ''}
         existingHighlight={toolbarState?.existingHighlight}
+        existingLookupMark={toolbarState?.existingLookupMark}
         onRevealInSidebar={(hl) => onSelectExistingHighlight?.(hl, true)}
         onClose={() => setToolbarState(null)}
         onCreateHighlight={async (color: HighlightColor, style: AnnotationStyle) => {
           if (!toolbarState) return
-          const token = resolveColorToken(color)
+          const token = resolveColorToken(color, ui.colorLabels)
+          const colorLabel = resolveHighlightColorLabel(color, token.label, locale)
+          const styleText =
+            style === 'underline'
+              ? t('reader.style.underline')
+              : style === 'wavy'
+                ? t('reader.style.wavy')
+                : t('reader.style.highlight')
           await rsApi.upsertHighlight({
             archiveId: archive.id,
             filePath: notePath,
@@ -646,11 +904,11 @@ export function EpubReaderEngine({
             position: toolbarState.position,
             endPosition: toolbarState.endPosition,
             meta: toolbarState.meta,
-            tags: [token.label],
+            tags: [colorLabel],
           })
           window.getSelection()?.removeAllRanges()
           setToolbarState(null)
-          uiStore.showToast(`已创建 EPUB ${resolveStyleLabel(style)}`)
+          uiStore.showToast(t('reader.epub.createdHighlightToast', { style: styleText }))
           await onReloadDoc()
           await onReloadOverview()
         }}
@@ -676,8 +934,28 @@ export function EpubReaderEngine({
         onDeleteHighlight={async (hl) => {
           await rsApi.deleteHighlight(hl.id)
           setToolbarState(null)
+          uiStore.showToast(t('reader.engine.deletedHighlightToast'))
           await onReloadDoc()
           await onReloadOverview()
+        }}
+        onDeleteLookupMark={async (mark) => {
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedLookupBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
+        }}
+        onDeleteBoth={async (hl, mark) => {
+          await rsApi.deleteHighlight(hl.id)
+          const res = await rsApi.deleteLookupMark(mark.id, notePath)
+          const removed = res.removed?.length ? res.removed : [mark]
+          setToolbarState(null)
+          uiStore.showLookupUndoBanner(t('reader.engine.deletedBothBanner', { term: mark.term }), removed, notePath)
+          await onReloadDoc()
+          await onReloadOverview()
+          uiStore.bumpRefresh()
         }}
         onQuickQuery={(preset) => {
           if (!toolbarState) return
@@ -685,7 +963,7 @@ export function EpubReaderEngine({
             selectedText: toolbarState.selectedText,
             context: toolbarState.paragraphContext,
             bookTitle: title,
-            location: chapterData?.chapterTitle || `第 ${chapterIndex + 1} 章`,
+            location: chapterData?.chapterTitle || t('reader.epub.chapterFallback', { n: chapterIndex + 1 }),
             archiveId: archive.id,
             filePath: notePath,
             meta: toolbarState.meta,
@@ -723,39 +1001,42 @@ export function EpubReaderEngine({
           uiStore.notifyMindMapMutated(attached.mindMap.id, attached.nodeId)
           uiStore.showToast(
             attached.alreadyAttached
-              ? `该摘录已在导图中，已为你闪烁定位`
-              : `已加入导图《${attached.mindMap.title}》`,
+              ? t('reader.engine.mindAlreadyAttachedToast')
+              : t('reader.engine.mindAddedToast', { title: attached.mindMap.title }),
           )
         }}
         onClipSelection={async (text) => {
+          const chapterLabel = chapterData?.chapterTitle || t('reader.epub.chapterFallback', { n: chapterIndex + 1 })
           const { archive: clipped } = await rsApi.createArchive({
-            title: `书摘剪藏 · 《${title.slice(0, 18)}》`,
+            title: t('reader.engine.clippedArchiveTitle', { title: title.slice(0, 18) }),
             author: archive.author || title,
             itemType: 'article',
-            content: `> 摘自《${title}》· ${chapterData?.chapterTitle || `第 ${chapterIndex + 1} 章`}\n\n${text}`,
-            tags: ['文献剪藏'],
+            content: t('reader.engine.clippedFromChapterQuote', { title, chapter: chapterLabel, text }),
+            tags: [t('reader.engine.clipTag')],
           })
           window.getSelection()?.removeAllRanges()
           setToolbarState(null)
           await onReloadOverview()
-          uiStore.showToast(`已剪藏入库：《${clipped.title}》`)
+          uiStore.showToast(t('reader.engine.clippedToast', { title: clipped.title }))
         }}
         onAddToSynapse={async (text) => {
           await rsApi.upsertSynapse({
-            title: `摘自《${title}》· ${chapterData?.chapterTitle || ''}`,
-            content: `“${text}”`,
+            title: chapterData?.chapterTitle
+              ? t('reader.engine.synapseFromChapterTitle', { title, chapter: chapterData.chapterTitle })
+              : t('reader.engine.synapseFromTitle', { title }),
+            content: t('reader.engine.synapseQuoteBody', { text }),
             sourceTitle: title,
             selected: true,
           })
           setToolbarState(null)
           await onReloadOverview()
           uiStore.revealSynapseSmart()
-          uiStore.showToast('已加入速记')
+          uiStore.showToast(t('reader.engine.addedToSynapseToast'))
         }}
         onSpeakText={(text) => {
           uiStore.playTrackNow({
             id: `epub-sel:${Date.now()}`,
-            title: `选段 · ${text.slice(0, 16)}`,
+            title: t('reader.engine.speakExcerptTitle', { snippet: text.slice(0, 16) }),
             sourceTitle: title,
             archiveId: archive.id,
             text,

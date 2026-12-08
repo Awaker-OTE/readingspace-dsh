@@ -1,5 +1,6 @@
 import type { ChatAction, ChatActionSubmission } from '../core/chat-actions.ts'
 import { normalizeChatAliases, normalizeChatIntegration, normalizeChatPrompts } from '../core/chat-shortcuts.ts'
+import { DEFAULT_NOTE_ORGANIZER_SETTINGS, normalizeNoteOrganizerSettings } from '../core/note-organizer.ts'
 import {
   normalizeReadingStatusStyles,
   type AiPromptsConfig,
@@ -37,6 +38,7 @@ import {
   type HomeWidgetSize,
   type IconStyle,
   type IntegrationsConfig,
+  type LanguagePreference,
   type LookupMarkRecord,
   type LookupResult,
   type MindArrangeMode,
@@ -47,6 +49,12 @@ import {
   type MindMapNode,
   type MindRelationship,
   type MiniDockChatCorner,
+  type NoteOrganizeApplyRequest,
+  type NoteOrganizeApplyResult,
+  type NoteOrganizeBundle,
+  type NoteOrganizerConfigPatch,
+  type NoteOrganizerEnvStatus,
+  type NoteOrganizerSettings,
   type OnlineDictionaryResult,
   type OnlineDictionarySourceId,
   type OptimizedHighlight,
@@ -90,13 +98,36 @@ import {
   type WeReadSyncStatus,
 } from '../core/types.ts'
 import { setRuntimeHighlightPalette } from './spaces/shared-styles.ts'
+import { getResolvedLocale } from '../i18n/store.ts'
+import { isRsErrorCode, RsApiError, tError } from '../i18n/errors.ts'
+import { translate, translateDynamic, type LocaleId, type ResolvedLocaleId } from '../i18n/engine.ts'
+
+export function getClientDefaultColorLabels(locale: ResolvedLocaleId = getResolvedLocale()): ColorLabelsConfig {
+  return {
+    yellow: translate(locale, 'workbench.highlightColors.yellow'),
+    green: translate(locale, 'workbench.highlightColors.green'),
+    purple: translate(locale, 'workbench.highlightColors.purple'),
+    blue: translate(locale, 'workbench.highlightColors.blue'),
+    red: translate(locale, 'workbench.highlightColors.red'),
+  }
+}
 
 export const CLIENT_DEFAULT_COLOR_LABELS: ColorLabelsConfig = {
-  yellow: '核心命题',
-  green: '关键论据',
-  purple: '存疑思辨',
-  blue: '概念方法',
-  red: '重点警示',
+  get yellow() {
+    return translate(getResolvedLocale(), 'workbench.highlightColors.yellow')
+  },
+  get green() {
+    return translate(getResolvedLocale(), 'workbench.highlightColors.green')
+  },
+  get purple() {
+    return translate(getResolvedLocale(), 'workbench.highlightColors.purple')
+  },
+  get blue() {
+    return translate(getResolvedLocale(), 'workbench.highlightColors.blue')
+  },
+  get red() {
+    return translate(getResolvedLocale(), 'workbench.highlightColors.red')
+  },
 }
 
 export const CLIENT_DEFAULT_TTS_CONFIG: TtsEngineConfig = {
@@ -119,76 +150,197 @@ export interface ClientTtsCloudPreset {
   hint: string
 }
 
+export function getClientTtsCloudPresets(locale: ResolvedLocaleId = getResolvedLocale()): ClientTtsCloudPreset[] {
+  return [
+    {
+      id: 'azure',
+      label: translate(locale, 'chat.defaults.ttsPresets.azureLabel'),
+      defaultEndpoint: 'https://eastasia.tts.speech.microsoft.com/cognitiveservices/v1',
+      defaultModel: 'azure-neural',
+      defaultVoice: 'zh-CN-XiaoxiaoNeural',
+      recommendedVoices: [
+        { id: 'zh-CN-XiaoxiaoNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureXiaoxiao') },
+        { id: 'zh-CN-YunxiNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureYunxi') },
+        { id: 'zh-CN-YunjianNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureYunjian') },
+        { id: 'zh-CN-XiaoyiNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureXiaoyi') },
+        { id: 'en-US-JennyNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureJenny') },
+        { id: 'en-US-AriaNeural', label: translate(locale, 'chat.defaults.ttsPresets.azureAria') },
+      ],
+      hint: translate(locale, 'chat.defaults.ttsPresets.azureHint'),
+    },
+    {
+      id: 'openai',
+      label: translate(locale, 'chat.defaults.ttsPresets.openaiLabel'),
+      defaultEndpoint: 'https://api.openai.com/v1/audio/speech',
+      defaultModel: 'gpt-4o-mini-tts',
+      defaultVoice: 'nova',
+      recommendedVoices: [
+        { id: 'nova', label: translate(locale, 'chat.defaults.ttsPresets.openaiNova') },
+        { id: 'alloy', label: translate(locale, 'chat.defaults.ttsPresets.openaiAlloy') },
+        { id: 'shimmer', label: translate(locale, 'chat.defaults.ttsPresets.openaiShimmer') },
+        { id: 'echo', label: translate(locale, 'chat.defaults.ttsPresets.openaiEcho') },
+        { id: 'onyx', label: translate(locale, 'chat.defaults.ttsPresets.openaiOnyx') },
+      ],
+      hint: translate(locale, 'chat.defaults.ttsPresets.openaiHint'),
+    },
+    {
+      id: 'dashscope',
+      label: translate(locale, 'chat.defaults.ttsPresets.dashscopeLabel'),
+      defaultEndpoint: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+      defaultModel: 'qwen-tts',
+      defaultVoice: 'Cherry',
+      recommendedVoices: [
+        { id: 'Cherry', label: translate(locale, 'chat.defaults.ttsPresets.dashscopeCherry') },
+        { id: 'Serena', label: translate(locale, 'chat.defaults.ttsPresets.dashscopeSerena') },
+        { id: 'Ethan', label: translate(locale, 'chat.defaults.ttsPresets.dashscopeEthan') },
+        { id: 'Chelsie', label: translate(locale, 'chat.defaults.ttsPresets.dashscopeChelsie') },
+      ],
+      hint: translate(locale, 'chat.defaults.ttsPresets.dashscopeHint'),
+    },
+    {
+      id: 'siliconflow',
+      label: translate(locale, 'chat.defaults.ttsPresets.siliconflowLabel'),
+      defaultEndpoint: 'https://api.siliconflow.cn/v1/audio/speech',
+      defaultModel: 'FunAudioLLM/CosyVoice2-0.5B',
+      defaultVoice: 'FunAudioLLM/CosyVoice2-0.5B:anna',
+      recommendedVoices: [
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:anna', label: translate(locale, 'chat.defaults.ttsPresets.siliconflowAnna') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:bella', label: translate(locale, 'chat.defaults.ttsPresets.siliconflowBella') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:alex', label: translate(locale, 'chat.defaults.ttsPresets.siliconflowAlex') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:claire', label: translate(locale, 'chat.defaults.ttsPresets.siliconflowClaire') },
+      ],
+      hint: translate(locale, 'chat.defaults.ttsPresets.siliconflowHint'),
+    },
+    {
+      id: 'custom',
+      label: translate(locale, 'chat.defaults.ttsPresets.customLabel'),
+      defaultEndpoint: '',
+      defaultModel: 'tts-1',
+      defaultVoice: 'alloy',
+      recommendedVoices: [],
+      hint: translate(locale, 'chat.defaults.ttsPresets.customHint'),
+    },
+  ]
+}
+
 export const CLIENT_TTS_CLOUD_PRESETS: readonly ClientTtsCloudPreset[] = [
   {
     id: 'azure',
-    label: '微软 Azure 官方神经语音 (晓晓/云希 Edge 原版)',
+    get label() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.azureLabel')
+    },
     defaultEndpoint: 'https://eastasia.tts.speech.microsoft.com/cognitiveservices/v1',
     defaultModel: 'azure-neural',
     defaultVoice: 'zh-CN-XiaoxiaoNeural',
-    recommendedVoices: [
-      { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 微软官方温暖女声 (Edge 同款)' },
-      { id: 'zh-CN-YunxiNeural', label: '云希 · 微软官方清朗男声 (Edge 同款)' },
-      { id: 'zh-CN-YunjianNeural', label: '云健 · 浑厚纪录片男声' },
-      { id: 'zh-CN-XiaoyiNeural', label: '晓伊 · 轻快知性女声' },
-      { id: 'en-US-JennyNeural', label: 'Jenny · 美式自然女声' },
-      { id: 'en-US-AriaNeural', label: 'Aria · 美式叙事女声' },
-    ],
-    hint: '填入微软 Azure Speech 订阅密钥（含每月免费神经语音额度），获得 100% 稳定无 403 限制的原版 Edge 晓晓/云希语音',
+    get recommendedVoices() {
+      const loc = getResolvedLocale()
+      return [
+        { id: 'zh-CN-XiaoxiaoNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureXiaoxiao') },
+        { id: 'zh-CN-YunxiNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureYunxi') },
+        { id: 'zh-CN-YunjianNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureYunjian') },
+        { id: 'zh-CN-XiaoyiNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureXiaoyi') },
+        { id: 'en-US-JennyNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureJenny') },
+        { id: 'en-US-AriaNeural', label: translate(loc, 'chat.defaults.ttsPresets.azureAria') },
+      ]
+    },
+    get hint() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.azureHint')
+    },
   },
   {
     id: 'openai',
-    label: 'OpenAI 兼容接口 (/v1/audio/speech)',
+    get label() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.openaiLabel')
+    },
     defaultEndpoint: 'https://api.openai.com/v1/audio/speech',
     defaultModel: 'gpt-4o-mini-tts',
     defaultVoice: 'nova',
-    recommendedVoices: [
-      { id: 'nova', label: 'Nova · 清亮自然女声' },
-      { id: 'alloy', label: 'Alloy · 均衡中性声线' },
-      { id: 'shimmer', label: 'Shimmer · 温润柔和女声' },
-      { id: 'echo', label: 'Echo · 沉稳男声' },
-      { id: 'onyx', label: 'Onyx · 浑厚播音男声' },
-    ],
-    hint: '支持 OpenAI 官方及所有兼容 /v1/audio/speech 协议的 AI 语音网关或本地推理服务',
+    get recommendedVoices() {
+      const loc = getResolvedLocale()
+      return [
+        { id: 'nova', label: translate(loc, 'chat.defaults.ttsPresets.openaiNova') },
+        { id: 'alloy', label: translate(loc, 'chat.defaults.ttsPresets.openaiAlloy') },
+        { id: 'shimmer', label: translate(loc, 'chat.defaults.ttsPresets.openaiShimmer') },
+        { id: 'echo', label: translate(loc, 'chat.defaults.ttsPresets.openaiEcho') },
+        { id: 'onyx', label: translate(loc, 'chat.defaults.ttsPresets.openaiOnyx') },
+      ]
+    },
+    get hint() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.openaiHint')
+    },
   },
   {
     id: 'dashscope',
-    label: '阿里云百炼 Qwen-TTS / CosyVoice',
+    get label() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.dashscopeLabel')
+    },
     defaultEndpoint: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
     defaultModel: 'qwen-tts',
     defaultVoice: 'Cherry',
-    recommendedVoices: [
-      { id: 'Cherry', label: 'Cherry · 甜美自然中英双语' },
-      { id: 'Serena', label: 'Serena · 知性温柔女声' },
-      { id: 'Ethan', label: 'Ethan · 阳光清爽男声' },
-      { id: 'Chelsie', label: 'Chelsie · 灵动叙事女声' },
-    ],
-    hint: '填入阿里云百炼 DashScope API Key (sk-...)，支持 qwen-tts / qwen3-tts-flash 等模型',
+    get recommendedVoices() {
+      const loc = getResolvedLocale()
+      return [
+        { id: 'Cherry', label: translate(loc, 'chat.defaults.ttsPresets.dashscopeCherry') },
+        { id: 'Serena', label: translate(loc, 'chat.defaults.ttsPresets.dashscopeSerena') },
+        { id: 'Ethan', label: translate(loc, 'chat.defaults.ttsPresets.dashscopeEthan') },
+        { id: 'Chelsie', label: translate(loc, 'chat.defaults.ttsPresets.dashscopeChelsie') },
+      ]
+    },
+    get hint() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.dashscopeHint')
+    },
   },
   {
     id: 'siliconflow',
-    label: '硅基流动 SiliconFlow (CosyVoice2)',
+    get label() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.siliconflowLabel')
+    },
     defaultEndpoint: 'https://api.siliconflow.cn/v1/audio/speech',
     defaultModel: 'FunAudioLLM/CosyVoice2-0.5B',
     defaultVoice: 'FunAudioLLM/CosyVoice2-0.5B:anna',
-    recommendedVoices: [
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:anna', label: 'Anna · 沉稳自然女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:bella', label: 'Bella · 温柔灵动女声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:alex', label: 'Alex · 清晰磁性男声' },
-      { id: 'FunAudioLLM/CosyVoice2-0.5B:claire', label: 'Claire · 舒缓知性女声' },
-    ],
-    hint: '填入 SiliconFlow API Key，走标准 /v1/audio/speech 音频流',
+    get recommendedVoices() {
+      const loc = getResolvedLocale()
+      return [
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:anna', label: translate(loc, 'chat.defaults.ttsPresets.siliconflowAnna') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:bella', label: translate(loc, 'chat.defaults.ttsPresets.siliconflowBella') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:alex', label: translate(loc, 'chat.defaults.ttsPresets.siliconflowAlex') },
+        { id: 'FunAudioLLM/CosyVoice2-0.5B:claire', label: translate(loc, 'chat.defaults.ttsPresets.siliconflowClaire') },
+      ]
+    },
+    get hint() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.siliconflowHint')
+    },
   },
   {
     id: 'custom',
-    label: '自定义 HTTPS / 本地语音网关',
+    get label() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.customLabel')
+    },
     defaultEndpoint: '',
     defaultModel: 'tts-1',
     defaultVoice: 'alloy',
     recommendedVoices: [],
-    hint: '自由配置任意返回 MP3/WAV 二进制流或含 audio_url / base64 JSON 的 HTTP(S) 接口',
+    get hint() {
+      return translate(getResolvedLocale(), 'chat.defaults.ttsPresets.customHint')
+    },
   },
 ] as const
+
+export function getClientDefaultTtsVoices(locale: ResolvedLocaleId = getResolvedLocale()): Array<{
+  id: string
+  name: string
+  lang: 'zh' | 'en'
+  gender: 'female' | 'male'
+}> {
+  return [
+    { id: 'zh-CN-XiaoxiaoNeural', name: translate(locale, 'chat.defaults.ttsVoices.xiaoxiao'), lang: 'zh', gender: 'female' },
+    { id: 'zh-CN-YunxiNeural', name: translate(locale, 'chat.defaults.ttsVoices.yunxi'), lang: 'zh', gender: 'male' },
+    { id: 'zh-CN-YunjianNeural', name: translate(locale, 'chat.defaults.ttsVoices.yunjian'), lang: 'zh', gender: 'male' },
+    { id: 'zh-CN-XiaoyiNeural', name: translate(locale, 'chat.defaults.ttsVoices.xiaoyi'), lang: 'zh', gender: 'female' },
+    { id: 'en-US-JennyNeural', name: translate(locale, 'chat.defaults.ttsVoices.jenny'), lang: 'en', gender: 'female' },
+    { id: 'en-US-GuyNeural', name: translate(locale, 'chat.defaults.ttsVoices.guy'), lang: 'en', gender: 'male' },
+  ]
+}
 
 export const CLIENT_DEFAULT_TTS_VOICES: Array<{
   id: string
@@ -196,29 +348,36 @@ export const CLIENT_DEFAULT_TTS_VOICES: Array<{
   lang: 'zh' | 'en'
   gender: 'female' | 'male'
 }> = [
-  { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓 · 温暖自然女声 (推荐)', lang: 'zh', gender: 'female' },
-  { id: 'zh-CN-YunxiNeural', name: '云希 · 清朗沉稳男声', lang: 'zh', gender: 'male' },
-  { id: 'zh-CN-YunjianNeural', name: '云健 · 浑厚播音男声', lang: 'zh', gender: 'male' },
-  { id: 'zh-CN-XiaoyiNeural', name: '晓伊 · 轻快知性女声', lang: 'zh', gender: 'female' },
-  { id: 'en-US-JennyNeural', name: 'Jenny · 美式自然女声', lang: 'en', gender: 'female' },
-  { id: 'en-US-GuyNeural', name: 'Guy · 美式磁性男声', lang: 'en', gender: 'male' },
+  { id: 'zh-CN-XiaoxiaoNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.xiaoxiao') }, lang: 'zh', gender: 'female' },
+  { id: 'zh-CN-YunxiNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.yunxi') }, lang: 'zh', gender: 'male' },
+  { id: 'zh-CN-YunjianNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.yunjian') }, lang: 'zh', gender: 'male' },
+  { id: 'zh-CN-XiaoyiNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.xiaoyi') }, lang: 'zh', gender: 'female' },
+  { id: 'en-US-JennyNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.jenny') }, lang: 'en', gender: 'female' },
+  { id: 'en-US-GuyNeural', get name() { return translate(getResolvedLocale(), 'chat.defaults.ttsVoices.guy') }, lang: 'en', gender: 'male' },
 ]
 
+export function getClientDefaultAiPrompts(locale: ResolvedLocaleId = getResolvedLocale()): AiPromptsConfig {
+  return {
+    mindMapAutoGenPrompt: translateDynamic(locale, 'chat.defaults.aiPrompts.mindMapAutoGenPrompt'),
+    reviewQuizPrompt: translateDynamic(locale, 'chat.defaults.aiPrompts.reviewQuizPrompt'),
+    mindMapCollabPrompt: translateDynamic(locale, 'chat.defaults.aiPrompts.mindMapCollabPrompt'),
+    quoteFollowUpPrefix: translateDynamic(locale, 'chat.defaults.aiPrompts.quoteFollowUpPrefix'),
+  }
+}
+
 export const CLIENT_DEFAULT_AI_PROMPTS: AiPromptsConfig = {
-  mindMapAutoGenPrompt: `请根据以下《{bookTitle}》{scopeLabel}的内容，生成一个覆盖全面、层级清晰、紧扣原文逻辑结构的中文思维导图。
-
-生成规则：
-1) 顺序与原文章节/段落逻辑一致，包含 5 至 9 个一级分支，每个一级分支包含 2 至 5 个二级子节点（必要时可含第三层）。
-2) 每个节点的 text 凝练有力（不超过 18 字），note 提供一句高信息密度补充说明或核心证据（不超过 48 字）。
-3) 只输出合法 JSON 对象本身，不要输出多余说明文字。
-
-【原文内容】：
-{sourceText}`,
-  reviewQuizPrompt:
-    '请围绕这张旧摘录卡片向我提出 2 个苏格拉底式思考问题，检验我是否真正内化。',
-  mindMapCollabPrompt:
-    '请审阅我的这张知识导图，指出逻辑盲点或可以用 rs_upsert_mindmap 帮我扩充深化分支。',
-  quoteFollowUpPrefix: '追问：',
+  get mindMapAutoGenPrompt() {
+    return translateDynamic(getResolvedLocale(), 'chat.defaults.aiPrompts.mindMapAutoGenPrompt')
+  },
+  get reviewQuizPrompt() {
+    return translateDynamic(getResolvedLocale(), 'chat.defaults.aiPrompts.reviewQuizPrompt')
+  },
+  get mindMapCollabPrompt() {
+    return translateDynamic(getResolvedLocale(), 'chat.defaults.aiPrompts.mindMapCollabPrompt')
+  },
+  get quoteFollowUpPrefix() {
+    return translateDynamic(getResolvedLocale(), 'chat.defaults.aiPrompts.quoteFollowUpPrefix')
+  },
 }
 
 export const CLIENT_DEFAULT_NAV_TAB_ORDER: SpaceId[] = [
@@ -312,108 +471,133 @@ export function normalizeClientHomeWidgets(raw: unknown): HomeWidgetLayoutItem[]
   return out
 }
 
+export function getClientDefaultQuickTemplates(locale: ResolvedLocaleId = getResolvedLocale()): QuickQueryTemplate[] {
+  return [
+    {
+      id: 'quick-explain',
+      label: translate(locale, 'chat.defaults.quickTemplates.quickExplainLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.quickExplainShort'),
+      icon: 'lightbulb',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.quickExplainPrompt'),
+    },
+    {
+      id: 'quick-translate',
+      label: translate(locale, 'chat.defaults.quickTemplates.quickTranslateLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.quickTranslateShort'),
+      icon: 'translate',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.quickTranslatePrompt'),
+    },
+    {
+      id: 'word-detail',
+      label: translate(locale, 'chat.defaults.quickTemplates.wordDetailLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.wordDetailShort'),
+      icon: 'dictionary',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.wordDetailPrompt'),
+    },
+    {
+      id: 'syntax-tree',
+      label: translate(locale, 'chat.defaults.quickTemplates.syntaxTreeLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.syntaxTreeShort'),
+      icon: 'syntax',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.syntaxTreePrompt'),
+    },
+    {
+      id: 'knowledge-link',
+      label: translate(locale, 'chat.defaults.quickTemplates.knowledgeLinkLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.knowledgeLinkShort'),
+      icon: 'puzzle',
+      engine: 'dsh-agent',
+      builtin: true,
+      enabled: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.knowledgeLinkPrompt'),
+    },
+    {
+      id: 'card-explain',
+      label: translate(locale, 'chat.defaults.quickTemplates.cardExplainLabel'),
+      shortLabel: translate(locale, 'chat.defaults.quickTemplates.cardExplainShort'),
+      icon: 'messageSquare',
+      engine: 'fast-llm',
+      builtin: true,
+      enabled: true,
+      hiddenInCapsule: true,
+      prompt: translateDynamic(locale, 'chat.defaults.quickTemplates.cardExplainPrompt'),
+    },
+  ]
+}
+
 export const CLIENT_DEFAULT_QUICK_TEMPLATES: QuickQueryTemplate[] = [
   {
     id: 'quick-explain',
-    label: '快速解释',
-    shortLabel: '快解',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.quickExplainLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.quickExplainShort') },
     icon: 'lightbulb',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
-    prompt: `你是一名严谨的中文写作与知识讲解助手。请对【选中文字】做“10 秒快速解释”，输出言简意赅、信息密度高，不要空话。
-
-工作规则：
-1) 先判断【选中文字】更像“术语/概念”还是“句子/观点”：若为术语以名词解释为主；若为句子以核心主张与逻辑为主。
-2) 严格遵循以下四行 Markdown 列表（缺项写“无”）：
-- **总结**：<不超过 30 字的一句话点破>
-- **解释**：<2-3 句，给出在当前语境中的直观含义与作用>
-- **要点**：<2-3 条关键递进或隐含前提>
-- **例子**：<1 个贴合上下文的具象类比或示例>
-
-【书名/来源】{bookTitle} ({location})
-【选中文字】
-{selectedText}
-
-【邻近上下文】
-{context}`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.quickExplainPrompt') },
   },
   {
     id: 'quick-translate',
-    label: '快捷翻译',
-    shortLabel: '快译',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.quickTranslateLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.quickTranslateShort') },
     icon: 'translate',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
-    prompt: `你是一个专业的学术与出版级双语翻译助手。请按规则翻译【选中文字】：
-1) 英文默认译为地道流畅的中文；中文默认译为自然精准的英文。
-2) 若输入是单个英文单词、复合词或短语：仅输出音标 + 1-3 条最贴合当前上下文的中文释义（按常用度排序）。
-3) 若输入来自 PDF/EPUB 出现断行连字符或疑似粘连词（如 Massmarket），先自动还原（mass market）再给出准确译文。
-4) 直接输出译文结果，不要复述原文，不要输出多余寒暄。
-
-【邻近语境参考】{context}
-【选中文字】
-{selectedText}`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.quickTranslatePrompt') },
   },
   {
     id: 'word-detail',
-    label: '单词详解',
-    shortLabel: '词典',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.wordDetailLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.wordDetailShort') },
     icon: 'dictionary',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
-    prompt: `请作为深度英汉词典助手，结合上下文解析词汇/短语「{selectedText}」（若为中文概念则给出英文对译术语与学术溯源）：
-- **核心释义**：标注词性，按常用度分组列出义项（高亮本句命中的义项）
-- **词源与构词**：50 字内说明词根词缀或演变脉络
-- **高频搭配**：列出 3-4 个典型短语搭配及简译
-- **近反义辨析**：列出 2-3 个近义词并一句话点出微妙差异
-
-【所在原句/上下文】{context}`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.wordDetailPrompt') },
   },
   {
     id: 'syntax-tree',
-    label: '句法拆解',
-    shortLabel: '句法',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.syntaxTreeLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.syntaxTreeShort') },
     icon: 'syntax',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
-    prompt: `请对下面的长难句进行精炼中文直译与句法成分拆解，并使用纵向对齐的 ASCII 树形图呈现主干与修饰链：
-1) 先给出一句地道流畅的参考译文。
-2) 用代码块输出 ASCII 句法树（使用 ├─、└─、│ 标注【主/谓/宾/定语从句/状语/插入语】及修饰指向）。
-3) 提炼 1-2 个值得积累的句式或固定搭配。
-
-【目标句子】
-{selectedText}`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.syntaxTreePrompt') },
   },
   {
     id: 'knowledge-link',
-    label: '全库关联',
-    shortLabel: '关联',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.knowledgeLinkLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.knowledgeLinkShort') },
     icon: 'puzzle',
     engine: 'dsh-agent',
     builtin: true,
     enabled: true,
-    prompt: `请围绕选段“{selectedText}”，结合我知识库中的相关摘录卡片与闪念速记进行交叉印证、对比与批判性延伸。`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.knowledgeLinkPrompt') },
   },
   {
     id: 'card-explain',
-    label: '批注解释',
-    shortLabel: '批注解释',
+    get label() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.cardExplainLabel') },
+    get shortLabel() { return translate(getResolvedLocale(), 'chat.defaults.quickTemplates.cardExplainShort') },
     icon: 'messageSquare',
     engine: 'fast-llm',
     builtin: true,
     enabled: true,
     hiddenInCapsule: true,
-    prompt: `你是一名深度阅读批注导师。请针对下面这张阅读器页边批注卡的原句给出精炼、有洞察力的解读（用于直接保存为卡片 AI 批注）：
-- **核心论点**：用一句话提炼该标注句的关键命题或隐含前提
-- **深度阐释**：结合书籍语境补充机制解释、反例边界或实践启示（2-3 句，直接输出干货）
-
-【所属文献】《{bookTitle}》({location})
-【标注原句】
-{selectedText}`,
+    get prompt() { return translateDynamic(getResolvedLocale(), 'chat.defaults.quickTemplates.cardExplainPrompt') },
   },
 ]
 
@@ -491,10 +675,10 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
               icon: upgradedIcon,
               ...(t.hiddenInCapsule || t.id === 'card-explain' ? { hiddenInCapsule: true } : {}),
               shortLabel:
-                t.id === 'quick-translate' && t.shortLabel === '翻译'
-                  ? '快译'
-                  : t.id === 'knowledge-link' && t.shortLabel === '关联(Agent)'
-                    ? '关联'
+                t.id === 'quick-translate' && t.shortLabel === '翻译' // i18n-ignore: legacy config shortLabel migration
+                  ? translate(getResolvedLocale(), 'chat.defaults.quickTemplates.quickTranslateShort')
+                  : t.id === 'knowledge-link' && t.shortLabel === '关联(Agent)' // i18n-ignore: legacy config shortLabel migration
+                    ? translate(getResolvedLocale(), 'chat.defaults.quickTemplates.knowledgeLinkShort')
                     : t.shortLabel,
               modelOverride: migratedOverride,
             }
@@ -514,6 +698,10 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
     chatPrompts: normalizeChatPrompts(r.chatPrompts),
     chatIntegration: normalizeChatIntegration(r.chatIntegration),
     defaultPresentation: r.defaultPresentation === 'companion' ? 'companion' : 'workspace',
+    language:
+      r.language === 'zh-CN' || r.language === 'en' || r.language === 'ja' || r.language === 'auto'
+        ? r.language
+        : 'auto',
     uiSkin: r.uiSkin === 'nebula' || r.uiSkin === 'feather' ? r.uiSkin : 'classic',
     theme:
       r.theme === 'linear-slate' ||
@@ -650,8 +838,10 @@ export function normalizePluginConfig(raw: Partial<ReadingSpacePluginConfig> | u
       quoteFollowUpPrefix:
         typeof rawPrompts.quoteFollowUpPrefix === 'string'
           ? rawPrompts.quoteFollowUpPrefix
-          : CLIENT_DEFAULT_AI_PROMPTS.quoteFollowUpPrefix ?? '追问：',
+          : CLIENT_DEFAULT_AI_PROMPTS.quoteFollowUpPrefix ??
+            translate(getResolvedLocale(), 'chat.defaults.aiPrompts.quoteFollowUpPrefix'),
     },
+    noteOrganizer: normalizeNoteOrganizerSettings(r.noteOrganizer, DEFAULT_NOTE_ORGANIZER_SETTINGS),
     integrations: {
       obsidianEnabled: Boolean(rawInt.obsidianEnabled),
       obsidianMode: rawInt.obsidianMode === 'mount' ? 'mount' : 'sync',
@@ -730,20 +920,37 @@ export async function callReadingSpaceApi<T>(
 ): Promise<T> {
   const res = await fetch(resolveHostApiUrl(method), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      'X-RS-Locale': resolveApiLocale(),
+    },
     body: JSON.stringify(payload),
     signal,
   })
   return readingSpaceApiValue<T>(res, method)
 }
 
+function resolveApiLocale(): LocaleId {
+  const r = getResolvedLocale()
+  return r === 'pseudo' ? 'en' : r
+}
+
 async function readingSpaceApiValue<T>(res: Response, method: string): Promise<T> {
   const json = (await res.json()) as {
     ok?: boolean
     value?: T
-    error?: { code?: string; message?: string }
+    error?: { code?: string; errorCode?: string; params?: Record<string, string | number>; message?: string }
   }
   if (!res.ok || !json.ok) {
+    const rawCode = json?.error?.errorCode ?? json?.error?.code
+    if (isRsErrorCode(rawCode)) {
+      const localized = tError(getResolvedLocale(), {
+        errorCode: rawCode,
+        errorParams: json?.error?.params,
+        message: json?.error?.message || `ReadingSpace API "${method}" failed (${res.status})`,
+      })
+      throw new RsApiError(rawCode, localized, json?.error?.params)
+    }
     throw new Error(json?.error?.message || `ReadingSpace API "${method}" failed (${res.status})`)
   }
   return json.value as T
@@ -798,10 +1005,10 @@ export async function streamReadingSpaceQuery(
     signal,
   })
   if (res.status === 404) {
-    throw new Error('新版流式查询服务已安装就绪，请重启一次 DeepSeek Harness 以激活后端路由')
+    throw new Error(translate(getResolvedLocale(), 'chat.api.streamServiceNeedRestart'))
   }
   if (!res.ok || !res.body) {
-    throw new Error(`流式查询请求失败 (HTTP ${res.status})`)
+    throw new Error(translate(getResolvedLocale(), 'chat.api.streamRequestFailed', { status: res.status }))
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder('utf-8')
@@ -834,7 +1041,7 @@ export async function streamReadingSpaceQuery(
         } else if (evName === 'done') {
           handlers.onDone?.(parsed as { fullText: string; engineMode: QuickQueryEngineMode; model: string })
         } else if (evName === 'error') {
-          handlers.onError?.(String(parsed.message || '查询异常'))
+          handlers.onError?.(String(parsed.message || translate(getResolvedLocale(), 'chat.api.queryError')))
         }
       } catch {
         // Ignore malformed frame
@@ -1015,13 +1222,17 @@ export const rsApi = {
       updatedAt?: number
       highlights?: OptimizedHighlight[]
       lookupMarks?: LookupMarkRecord[]
+      isEssenceDoc?: boolean
+      sourceArchiveId?: string
+      sourceArchiveTitle?: string
+      sourceEssenceVisualChartId?: string
     }>('documents.read', { target, ...(options ?? {}) }, signal)
 
     const notePath = String(raw?.notePath || target)
     return {
       archive: raw?.archive,
       notePath,
-      title: String(raw?.title || raw?.archive?.title || notePath.split('/').pop() || '未命名文献'),
+      title: String(raw?.title || raw?.archive?.title || notePath.split('/').pop() || translate(getResolvedLocale(), 'chat.api.untitledDoc')),
       itemType: inferItemTypeFromPath(notePath, raw?.itemType ?? raw?.archive?.itemType),
       content: typeof raw?.content === 'string' ? raw.content : '',
       fileSize: typeof raw?.fileSize === 'number' ? raw.fileSize : 0,
@@ -1029,6 +1240,10 @@ export const rsApi = {
       updatedAt: typeof raw?.updatedAt === 'number' ? raw.updatedAt : Date.now(),
       highlights: Array.isArray(raw?.highlights) ? raw.highlights : [],
       lookupMarks: Array.isArray(raw?.lookupMarks) ? raw.lookupMarks : [],
+      isEssenceDoc: Boolean(raw?.isEssenceDoc),
+      sourceArchiveId: raw?.sourceArchiveId,
+      sourceArchiveTitle: raw?.sourceArchiveTitle,
+      sourceEssenceVisualChartId: raw?.sourceEssenceVisualChartId,
     }
   },
 
@@ -1066,9 +1281,15 @@ export const rsApi = {
     sentence?: string
     chapterIndex?: number
     pageNumber?: number
+    inVocabBook?: boolean
     mastery?: VocabMasteryLevel
     attachFusionToHighlight?: boolean
-  }) => callReadingSpaceApi<{ mark: LookupMarkRecord; marks: LookupMarkRecord[] }>('lookupMarks.upsert', params),
+  }) =>
+    callReadingSpaceApi<{
+      mark: LookupMarkRecord
+      marks: LookupMarkRecord[]
+      syncedComments?: Array<{ highlightId: string; commentId: string }>
+    }>('lookupMarks.upsert', params),
 
   reviewLookupMark: (id: string, mastery: VocabMasteryLevel) =>
     callReadingSpaceApi<{ mark: LookupMarkRecord | null; marks: LookupMarkRecord[] }>('lookupMarks.review', {
@@ -1077,7 +1298,13 @@ export const rsApi = {
     }),
 
   deleteLookupMark: (id: string, filePath?: string) =>
-    callReadingSpaceApi<{ marks: LookupMarkRecord[] }>('lookupMarks.delete', { id, filePath }),
+    callReadingSpaceApi<{ removed?: LookupMarkRecord[]; marks: LookupMarkRecord[] }>('lookupMarks.delete', { id, filePath }),
+
+  batchDeleteLookupMarks: (ids: string[], filePath?: string) =>
+    callReadingSpaceApi<{ removed: LookupMarkRecord[]; marks: LookupMarkRecord[] }>('lookupMarks.batchDelete', { ids, filePath }),
+
+  restoreLookupMarks: (records: LookupMarkRecord[], filePath?: string) =>
+    callReadingSpaceApi<{ restored: number; marks: LookupMarkRecord[] }>('lookupMarks.restore', { records, filePath }),
 
   enrollHighlightAsFlashcard: (highlightId: string) =>
     callReadingSpaceApi<{
@@ -1663,7 +1890,7 @@ export const rsApi = {
   downloadFullLibraryZip: async (): Promise<Blob> => {
     const res = await fetch(resolvePluginSubUrl('raw/backup-zip'), { method: 'GET' })
     if (!res.ok) {
-      let msg = `完整知识库打包下载失败 (HTTP ${res.status})`
+      let msg = translate(getResolvedLocale(), 'chat.api.backupZipDownloadFailed', { status: res.status })
       try {
         const errJson = (await res.json()) as { error?: { message?: string } }
         if (errJson?.error?.message) msg = errJson.error.message
@@ -1689,7 +1916,7 @@ export const rsApi = {
       error?: { message?: string }
     }
     if (!res.ok || !json.ok || !json.value) {
-      throw new Error(json?.error?.message || `备份恢复请求失败 (HTTP ${res.status})`)
+      throw new Error(json?.error?.message || translate(getResolvedLocale(), 'chat.api.backupRestoreFailed', { status: res.status }))
     }
     return json.value.result
   },
@@ -1708,7 +1935,7 @@ export const rsApi = {
       error?: { message?: string }
     }
     if (!res.ok || !json.ok || !json.value) {
-      throw new Error(json?.error?.message || `备份恢复请求失败 (HTTP ${res.status})`)
+      throw new Error(json?.error?.message || translate(getResolvedLocale(), 'chat.api.backupRestoreFailed', { status: res.status }))
     }
     return json.value
   },
@@ -1725,6 +1952,7 @@ export const rsApi = {
     chatIntegration?: ReadingSpacePluginConfig['chatIntegration']
     standaloneLibraryPath?: string
     defaultPresentation?: 'workspace' | 'companion'
+    language?: LanguagePreference
     uiSkin?: RsSkinId
     theme?: RsThemeId
     colorMode?: RsColorMode
@@ -1768,6 +1996,7 @@ export const rsApi = {
     quickQueryModelOverride?: DshModelRoute | null
     mindMapModelOverride?: DshModelRoute | null
     aiPrompts?: Partial<AiPromptsConfig>
+    noteOrganizer?: Partial<NoteOrganizerSettings>
     integrations?: Partial<IntegrationsConfig>
   }) => {
     const raw = await callReadingSpaceApi<{
@@ -1840,4 +2069,32 @@ export const rsApi = {
     ),
 
   stopEdgeCompanion: () => callReadingSpaceApi<{ ok: boolean }>('tts.edgeCompanionStop'),
+
+  getNoteOrganizerEnvStatus: () =>
+    callReadingSpaceApi<{ envStatus: NoteOrganizerEnvStatus }>('noteOrganizer.envStatus'),
+
+  getNoteOrganizeBundle: (params: {
+    archiveId?: string
+    highlightIds?: string[]
+    modeId?: string
+    runLocalOcr?: boolean
+  }) => callReadingSpaceApi<{ bundle: NoteOrganizeBundle }>('noteOrganizer.bundle', params),
+
+  applyNoteOrganization: (payload: NoteOrganizeApplyRequest) =>
+    callReadingSpaceApi<{ result: NoteOrganizeApplyResult; overview: ReadingSpaceOverview }>(
+      'noteOrganizer.apply',
+      payload as unknown as Record<string, unknown>,
+    ),
+
+  deleteEssenceDoc: (archiveId: string) =>
+    callReadingSpaceApi<{ deleted: boolean; overview: ReadingSpaceOverview }>('noteOrganizer.deleteEssenceDoc', {
+      archiveId,
+    }),
+
+  applyNoteOrganizerConfigPatch: (patch: NoteOrganizerConfigPatch) =>
+    callReadingSpaceApi<{
+      config: ReadingSpacePluginConfig
+      noteOrganizer: NoteOrganizerSettings
+      diffItems: string[]
+    }>('noteOrganizer.applyConfigPatch', { patch }),
 }

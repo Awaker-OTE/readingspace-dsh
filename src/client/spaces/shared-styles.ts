@@ -12,12 +12,20 @@ import type {
 import { DEFAULT_READING_STATUS_STYLES, normalizeReadingStatusStyles } from '../../core/types.ts'
 import type { RsIconName } from '../icons.tsx'
 
-import { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE, normalizeHighlightPalette } from '../../core/highlight-palette.ts'
+import {
+  BUILTIN_HIGHLIGHT_COLORS,
+  DEFAULT_COLOR_LABELS,
+  DEFAULT_HIGHLIGHT_PALETTE,
+  normalizeHighlightPalette,
+  resolveHighlightColorLabel,
+} from '../../core/highlight-palette.ts'
+import { getResolvedLocale, toIntlLocale, translate, useI18n } from '../../i18n/index.ts'
 
 export { BUILTIN_HIGHLIGHT_COLORS, DEFAULT_COLOR_LABELS, DEFAULT_HIGHLIGHT_PALETTE }
 
 /** Leave the upstream retry deadline visible until the connection can be checked again. */
 export function useWeReadRetryTime(retryAfterAt?: number): string {
+  const { locale } = useI18n()
   const [, refresh] = useState(0)
   useEffect(() => {
     if (!retryAfterAt || !Number.isFinite(retryAfterAt) || retryAfterAt <= Date.now()) return
@@ -31,19 +39,19 @@ export function useWeReadRetryTime(retryAfterAt?: number): string {
     return () => clearTimeout(timer)
   }, [retryAfterAt])
   return retryAfterAt && retryAfterAt > Date.now() && Number.isFinite(retryAfterAt)
-    ? new Date(retryAfterAt).toLocaleString(undefined, { hour12: false })
+    ? new Date(retryAfterAt).toLocaleString(toIntlLocale(locale), { hour12: false })
     : ''
 }
 
 export const PRESET_CUSTOM_PALETTE_SWATCHES: ReadonlyArray<{ hex: string; suggestedLabel: string }> = [
-  { hex: '#0d9488', suggestedLabel: '金句摘抄' },
-  { hex: '#ea580c', suggestedLabel: '行动启发' },
-  { hex: '#db2777', suggestedLabel: '反驳案例' },
-  { hex: '#4f46e5', suggestedLabel: '学术定义' },
-  { hex: '#65a30d', suggestedLabel: '实证数据' },
-  { hex: '#0284c7', suggestedLabel: '背景脉络' },
-  { hex: '#c026d3', suggestedLabel: '跨界联想' },
-  { hex: '#64748b', suggestedLabel: '待查文献' },
+  { hex: '#0d9488', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.quote') } },
+  { hex: '#ea580c', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.action') } },
+  { hex: '#db2777', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.counterexample') } },
+  { hex: '#4f46e5', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.definition') } },
+  { hex: '#65a30d', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.data') } },
+  { hex: '#0284c7', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.context') } },
+  { hex: '#c026d3', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.crossLink') } },
+  { hex: '#64748b', get suggestedLabel() { return translate(getResolvedLocale(), 'archive.styles.presetSwatches.reference') } },
 ]
 
 export const COLOR_TOKENS: Record<
@@ -107,9 +115,15 @@ export function getRuntimeHighlightPalette(): HighlightPaletteItem[] {
 }
 
 export const STYLE_LABELS: Record<AnnotationStyle, string> = {
-  highlight: '高亮',
-  underline: '下划线',
-  wavy: '波浪线',
+  get highlight() {
+    return translate(getResolvedLocale(), 'reader.style.highlight')
+  },
+  get underline() {
+    return translate(getResolvedLocale(), 'reader.style.underline')
+  },
+  get wavy() {
+    return translate(getResolvedLocale(), 'reader.style.wavy')
+  },
 }
 
 export function resolveStyleLabel(style?: string | null): string {
@@ -129,11 +143,12 @@ export function resolveColorToken(
   rawColor?: string | null,
   customLabels?: Partial<ColorLabelsConfig> | null,
 ): { label: string; hex: string; softBg: string } {
+  const locale = getResolvedLocale()
   if (rawColor && rawColor in COLOR_TOKENS) {
     const key = rawColor as BuiltinHighlightColor
     const base = COLOR_TOKENS[key]
     const overrideLabel = customLabels?.[key]?.trim()
-    return overrideLabel ? { ...base, label: overrideLabel } : base
+    return { ...base, label: resolveHighlightColorLabel(key, overrideLabel || base.label, locale) }
   }
 
   if (typeof rawColor === 'string') {
@@ -143,7 +158,7 @@ export function resolveColorToken(
       const hex = customMatch[1]
       const inPalette = runtimePalette.find((p) => p.id === s)
       return {
-        label: inPalette?.label || '自定义标注',
+        label: resolveHighlightColorLabel(s as HighlightColor, inPalette?.label, locale),
         hex,
         softBg: hexToRgba(hex, 0.21),
       }
@@ -175,12 +190,12 @@ export function resolveColorToken(
     }
     const base = COLOR_TOKENS[canonical]
     const overrideLabel = customLabels?.[canonical]?.trim()
-    return overrideLabel ? { ...base, label: overrideLabel } : base
+    return { ...base, label: resolveHighlightColorLabel(canonical, overrideLabel || base.label, locale) }
   }
 
   const base = COLOR_TOKENS.yellow
   const overrideLabel = customLabels?.yellow?.trim()
-  return overrideLabel ? { ...base, label: overrideLabel } : base
+  return { ...base, label: resolveHighlightColorLabel('yellow', overrideLabel || base.label, locale) }
 }
 
 export function resolveSwatchDisplayColor(colorId: HighlightColor | string, fallbackHex?: string): string {
@@ -296,16 +311,16 @@ export function primaryModifierLabel(): '⌘' | 'Ctrl' {
 }
 
 export const READING_STATUS_ICON_OPTIONS: ReadonlyArray<{ icon: RsIconName; label: string }> = [
-  { icon: 'reader', label: '书本' },
-  { icon: 'clock', label: '时钟' },
-  { icon: 'check', label: '对勾' },
-  { icon: 'bookMarked', label: '书签' },
-  { icon: 'star', label: '星标' },
-  { icon: 'flame', label: '热读' },
-  { icon: 'target', label: '目标' },
-  { icon: 'lightbulb', label: '灵感' },
-  { icon: 'sparkles', label: '精读' },
-  { icon: 'heart', label: '心选' },
+  { icon: 'reader', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.reader') } },
+  { icon: 'clock', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.clock') } },
+  { icon: 'check', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.check') } },
+  { icon: 'bookMarked', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.bookMarked') } },
+  { icon: 'star', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.star') } },
+  { icon: 'flame', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.flame') } },
+  { icon: 'target', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.target') } },
+  { icon: 'lightbulb', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.lightbulb') } },
+  { icon: 'sparkles', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.sparkles') } },
+  { icon: 'heart', get label() { return translate(getResolvedLocale(), 'archive.styles.statusIcons.heart') } },
 ]
 
 export const READING_STATUS_COLOR_SWATCHES: ReadonlyArray<string> = [
@@ -342,10 +357,21 @@ export function resolveReadingStatusVisual(
   const validOptionIcons = new Set<string>(READING_STATUS_ICON_OPTIONS.map((o) => o.icon))
   const icon: RsIconName = validOptionIcons.has(entry.icon) ? (entry.icon as RsIconName) : fallbackIcon
   const color = entry.color
+  const locale = getResolvedLocale()
   return {
     status,
-    label: status === 'finished' ? '已读' : status === 'reading' ? '在读' : '待读',
-    fullLabel: status === 'finished' ? '已读完' : status === 'reading' ? '在读' : '待读',
+    label:
+      status === 'finished'
+        ? translate(locale, 'archive.styles.readingStatus.finished')
+        : status === 'reading'
+          ? translate(locale, 'archive.styles.readingStatus.reading')
+          : translate(locale, 'archive.styles.readingStatus.unread'),
+    fullLabel:
+      status === 'finished'
+        ? translate(locale, 'archive.styles.readingStatus.finishedFull')
+        : status === 'reading'
+          ? translate(locale, 'archive.styles.readingStatus.reading')
+          : translate(locale, 'archive.styles.readingStatus.unread'),
     color,
     softBg: hexToRgba(color, 0.13),
     borderColor: hexToRgba(color, 0.34),

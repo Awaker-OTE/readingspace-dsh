@@ -22,6 +22,7 @@ import type {
 } from '../core/types.ts'
 import { ReadingSpaceVaultStore } from '../core/vault-store.ts'
 import { inferChapterOrderFromTitle, parseWeReadRangeOffsets } from '../core/book-order.ts'
+import { LOCALES, LOCALE_IDS, translate, type LocaleId } from '../i18n/engine.ts'
 
 const WEREAD_AUTH_REL = '.reading-space/metadata/weread-auth.json'
 const WEREAD_SYNC_REL = '.reading-space/metadata/weread-sync.json'
@@ -33,8 +34,12 @@ const MANUAL_RAPID_GAP_MS = 45_000
 const MANUAL_MAX_BURST_10M = 4
 const FULL_SYNC_LARGE_BOOK_THRESHOLD = 20
 const FULL_SYNC_COOLDOWN_MS = 24 * 3_600_000
-const LOGIN_EXPIRED = '微信读书登录已过期，自动同步已暂停；可点击「检测并续期连接」恢复或重新扫码。'
-const LOGIN_MISSING = '尚未绑定微信读书账号，请先扫码或粘贴 Cookie 登录。'
+const LOGIN_EXPIRED_SET = new Set<string>(LOCALE_IDS.map((loc) => LOCALES[loc].host.weread.loginExpired))
+function isLoginExpiredPauseReason(reason?: string): boolean {
+  return Boolean(reason && LOGIN_EXPIRED_SET.has(reason))
+}
+const loginExpiredMsg = (locale: LocaleId = 'zh-CN'): string => translate(locale, 'host.weread.loginExpired')
+const loginMissingMsg = (locale: LocaleId = 'zh-CN'): string => translate(locale, 'host.weread.loginMissing')
 const SYNC_HOURS = { '6h': 6, '12h': 12, daily: 24 } as const
 const DEFAULT_SYNC: WeReadSyncOptions = {
   schedule: 'off',
@@ -65,9 +70,13 @@ type WeReadJobRecord = WeReadSyncJob & { ownerPid: number; plan?: WeReadJobPlan 
 
 class WeReadPauseError extends Error {
   retryAfterAt?: number
+  readonly errorCode = 'weread_sync_failed' as const
 }
 export class WeReadLeaseBusy extends Error {
-  constructor() { super('微信读书正在同步，请稍候') }
+  readonly errorCode = 'weread_sync_failed' as const
+  constructor(locale: LocaleId = 'zh-CN') {
+    super(translate(locale, 'host.weread.leaseBusy'))
+  }
 }
 
 function obj(value: unknown): JsonObject {
@@ -198,14 +207,15 @@ async function writeJobRecord(file: string, data: WeReadJobRecord): Promise<void
   }
 }
 
-function checkAccess(status: number, body: JsonObject, retryAfter: string | null): void {
+function checkAccess(status: number, body: JsonObject, retryAfter: string | null, locale: LocaleId = 'zh-CN'): void {
   const message = String(body.errmsg ?? body.errMsg ?? body.message ?? '')
+  // i18n-ignore: weread platform anti-abuse response parser
   if (status === 403 || status === 429 || retryAfter || /风控|频繁|rate limit|too many|captcha/i.test(message)) {
     const now = Date.now()
     const value = retryAfter?.trim() ?? ''
     const until = /^\d+$/.test(value) ? now + Number(value) * 1000
       : /^[a-z]{3}/i.test(value) ? Date.parse(value) : NaN
-    const error = new WeReadPauseError(`微信读书限制了请求（HTTP ${status}），自动同步已暂停。冷却结束后可重新检测连接。`)
+    const error = new WeReadPauseError(translate(locale, 'host.weread.rateLimited', { status }))
     error.retryAfterAt = Number.isNaN(until) ? now + MIN_SYNC_GAP : Math.max(now, Math.min(until, 8.64e15))
     throw error
   }
@@ -613,9 +623,9 @@ export class WeReadSyncService {
     }
   }
 
-  private async saveAuth(standaloneLibraryPath: string, auth: PersistedWeReadAuth): Promise<void> {
+  private async saveAuth(standaloneLibraryPath: string, auth: PersistedWeReadAuth, locale: LocaleId = 'zh-CN'): Promise<void> {
     if (existsSync(join(standaloneLibraryPath, '.obsidian'))) {
-      throw new Error('外部 Obsidian 库保护模式：微信读书授权仅保存在 DSH 独立空间内')
+      throw new Error(translate(locale, 'host.weread.obsidianAuthGuard'))
     }
     const file = this.resolveAuthFilePath(standaloneLibraryPath)
     await mkdir(dirname(file), { recursive: true })
@@ -625,11 +635,11 @@ export class WeReadSyncService {
     await chmod(file, 0o600).catch(() => {})
   }
 
-  private async withAuthLease<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  private async withAuthLease<T>(path: string, operation: () => Promise<T>, locale: LocaleId = 'zh-CN'): Promise<T> {
     const deadline = Date.now() + 15_000
     for (;;) {
       try {
-        return await this.withSyncLease(path, operation, undefined, WEREAD_AUTH_REL)
+        return await this.withSyncLease(path, operation, undefined, WEREAD_AUTH_REL, locale)
       } catch (error) {
         if (!(error instanceof WeReadLeaseBusy) || Date.now() >= deadline) throw error
         await wait(40)
@@ -637,30 +647,35 @@ export class WeReadSyncService {
     }
   }
 
-  private async boundAccount(store: ReadingSpaceVaultStore): Promise<string> {
-    const path = store.getLibraryPath()
+  private async boundAccount(store: ReadingSpaceVaultStore, locale: LocaleId = 'zh-CN'): Promise<string> {
+    const path = store.getLibraryPath(locale)
     const auth = await this.loadAuth(path)
-    if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
+    if (!auth) throw new WeReadPauseError(loginMissingMsg(locale))
     if (auth.ownershipRecorded) return auth.cookies.wr_vid
     return this.withAuthLease(path, async () => {
       const current = await this.loadAuth(path)
-      if (!current) throw new WeReadPauseError(LOGIN_MISSING)
+      if (!current) throw new WeReadPauseError(loginMissingMsg(locale))
       if (!current.ownershipRecorded) {
-        await store.claimLegacyWeReadArchives(current.cookies.wr_vid)
-        await this.saveAuth(path, { ...current, ownershipRecorded: true })
+        await store.claimLegacyWeReadArchives(current.cookies.wr_vid, locale)
+        await this.saveAuth(path, { ...current, ownershipRecorded: true }, locale)
       }
       return current.cookies.wr_vid
-    })
+    }, locale)
   }
 
-  private async changeBinding(path: string, next: PersistedWeReadAuth | null, qrUid?: string): Promise<void> {
+  private async changeBinding(
+    path: string,
+    next: PersistedWeReadAuth | null,
+    qrUid?: string,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<void> {
     await this.withSyncLease(path, () => this.withAuthLease(path, async () => {
       const pendingQr = qrUid ? this.pendingSessions.get(qrUid) : undefined
       if (qrUid && (!pendingQr || pendingQr.bindingId !== (await this.readSyncState(path)).bindingId)) {
-        throw new Error('该扫码会话已失效，请刷新二维码')
+        throw new Error(translate(locale, 'host.weread.qrSessionInvalid'))
       }
       const old = await this.loadAuth(path)
-      if (old && !old.ownershipRecorded) await new ReadingSpaceVaultStore(path).claimLegacyWeReadArchives(old.cookies.wr_vid)
+      if (old && !old.ownershipRecorded) await new ReadingSpaceVaultStore(path).claimLegacyWeReadArchives(old.cookies.wr_vid, locale)
       // Clear account-specific state before the credential change. A failed write cannot expose another account's pending deletes.
       await this.updateSyncState(path, (state) => {
         const switching = !next || old?.cookies.wr_vid !== next.cookies.wr_vid
@@ -671,17 +686,17 @@ export class WeReadSyncService {
           pauseReason: cooling ? state.pauseReason : undefined, retryAfterAt: cooling ? state.retryAfterAt : undefined,
           nextRunAt: next && !cooling ? nextSyncTime(state.schedule, Date.now()) : undefined,
         }
-      })
-      if (next) await this.saveAuth(path, { ...next, ownershipRecorded: true })
+      }, locale)
+      if (next) await this.saveAuth(path, { ...next, ownershipRecorded: true }, locale)
       else await rm(this.resolveAuthFilePath(path), { force: true })
       this.notebooksCache.delete(path)
       for (const [id, pending] of this.pendingSessions) {
         if (pending.libraryPath === path) this.pendingSessions.delete(id)
       }
-    }))
+    }, locale), undefined, WEREAD_SYNC_REL, locale)
   }
 
-  async getSessionStatus(standaloneLibraryPath: string): Promise<WeReadAuthSessionInfo> {
+  async getSessionStatus(standaloneLibraryPath: string, locale: LocaleId = 'zh-CN'): Promise<WeReadAuthSessionInfo> {
     const auth = await this.loadAuth(standaloneLibraryPath)
     if (!auth || (!auth.cookies.wr_skey || !auth.cookies.wr_vid)) {
       return { loggedIn: false }
@@ -689,37 +704,38 @@ export class WeReadSyncService {
     return {
       loggedIn: true,
       vid: auth.vid || auth.cookies.wr_vid,
-      userName: auth.userName || decodeURIComponent(auth.cookies.wr_name || '') || '微信读书用户',
+      userName: auth.userName || decodeURIComponent(auth.cookies.wr_name || '') || translate(locale, 'host.weread.defaultUserName'),
       avatar: auth.avatar || decodeURIComponent(auth.cookies.wr_avatar || '') || undefined,
       updatedAt: auth.updatedAt,
     }
   }
 
-  async logout(standaloneLibraryPath: string): Promise<{ loggedOut: true }> {
-    await this.changeBinding(standaloneLibraryPath, null)
+  async logout(standaloneLibraryPath: string, locale: LocaleId = 'zh-CN'): Promise<{ loggedOut: true }> {
+    await this.changeBinding(standaloneLibraryPath, null, undefined, locale)
     return { loggedOut: true }
   }
 
   async saveManualCookie(
     standaloneLibraryPath: string,
     rawCookie: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<WeReadAuthSessionInfo> {
     const cookies = parseRawCookieString(rawCookie)
     if (!cookies.wr_skey || !cookies.wr_vid) {
-      throw new Error('未在输入中检测到有效的微信读书登录凭据（需包含 wr_vid 与 wr_skey）')
+      throw new Error(translate(locale, 'host.weread.invalidManualCookie'))
     }
     const auth: PersistedWeReadAuth = {
       cookies,
       vid: cookies.wr_vid,
-      userName: decodeURIComponent(cookies.wr_name || '') || '微信读书用户',
+      userName: decodeURIComponent(cookies.wr_name || '') || translate(locale, 'host.weread.defaultUserName'),
       avatar: decodeURIComponent(cookies.wr_avatar || '') || undefined,
       updatedAt: Date.now(),
     }
-    await this.changeBinding(standaloneLibraryPath, auth)
-    return this.getSessionStatus(standaloneLibraryPath)
+    await this.changeBinding(standaloneLibraryPath, auth, undefined, locale)
+    return this.getSessionStatus(standaloneLibraryPath, locale)
   }
 
-  async startQrLogin(standaloneLibraryPath: string): Promise<WeReadQrLoginState> {
+  async startQrLogin(standaloneLibraryPath: string, locale: LocaleId = 'zh-CN'): Promise<WeReadQrLoginState> {
     const state = await this.readSyncState(standaloneLibraryPath)
     if ((state.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(state.pauseReason)
     const ctrl = new AbortController()
@@ -731,7 +747,7 @@ export class WeReadSyncService {
           headers: { 'user-agent': DEFAULT_WEREAD_UA },
           signal: ctrl.signal,
         })
-        checkAccess(homeRes.status, {}, homeRes.headers.get('retry-after'))
+        checkAccess(homeRes.status, {}, homeRes.headers.get('retry-after'), locale)
         webCookies = parseSetCookieHeaders(homeRes)
       } catch (error) {
         if (error instanceof WeReadPauseError) throw error
@@ -752,13 +768,13 @@ export class WeReadSyncService {
       })
       webCookies = { ...webCookies, ...parseSetCookieHeaders(uidRes) }
       const data = obj(await uidRes.json().catch(() => ({})))
-      checkAccess(uidRes.status, data, uidRes.headers.get('retry-after'))
+      checkAccess(uidRes.status, data, uidRes.headers.get('retry-after'), locale)
       if (!uidRes.ok) {
-        throw new Error(`获取微信读书登录码失败 (HTTP ${uidRes.status})`)
+        throw new Error(translate(locale, 'host.weread.qrFetchFailedHttp', { status: uidRes.status }))
       }
       const uid = String(data?.uid || '').trim()
       if (!uid) {
-        throw new Error('微信读书未返回有效的扫码会话 UID，可使用下方浏览器 Cookie 授权方式登录')
+        throw new Error(translate(locale, 'host.weread.qrNoUid'))
       }
 
       const qrUrl = `${WEREAD_WEB_ORIGIN}/web/confirm?pf=2&uid=${encodeURIComponent(uid)}`
@@ -784,10 +800,10 @@ export class WeReadSyncService {
         qrUrl,
         qrSvgDataUrl,
         status: 'waiting',
-        message: '请使用手机微信扫描二维码，并在手机上点击确认登录微信读书',
+        message: translate(locale, 'host.weread.qrWaitingScan'),
       }
     } catch (error) {
-      if (error instanceof WeReadPauseError) await this.pause(standaloneLibraryPath, error)
+      if (error instanceof WeReadPauseError) await this.pause(standaloneLibraryPath, error, locale)
       throw error
     } finally {
       clearTimeout(timer)
@@ -797,6 +813,7 @@ export class WeReadSyncService {
   async pollQrLogin(
     standaloneLibraryPath: string,
     uid: string,
+    locale: LocaleId = 'zh-CN',
   ): Promise<WeReadQrLoginState> {
     const cleanUid = uid.trim()
     const pending = this.pendingSessions.get(cleanUid)
@@ -810,7 +827,7 @@ export class WeReadSyncService {
         qrUrl,
         qrSvgDataUrl,
         status: 'expired',
-        message: '二维码已过期，请点击「刷新二维码」重新生成',
+        message: translate(locale, 'host.weread.qrExpiredRefresh'),
       }
     }
 
@@ -839,8 +856,16 @@ export class WeReadSyncService {
       }
 
       const info = obj(await infoRes.json().catch(() => null))
-      checkAccess(infoRes.status, info, infoRes.headers.get('retry-after'))
-      if (!infoRes.ok) return { uid: cleanUid, qrUrl, qrSvgDataUrl, status: 'error', message: `扫码验证失败（HTTP ${infoRes.status}），请稍后重新生成二维码` }
+      checkAccess(infoRes.status, info, infoRes.headers.get('retry-after'), locale)
+      if (!infoRes.ok) {
+        return {
+          uid: cleanUid,
+          qrUrl,
+          qrSvgDataUrl,
+          status: 'error',
+          message: translate(locale, 'host.weread.qrVerifyFailedHttp', { status: infoRes.status }),
+        }
+      }
       const redirectUri = String(info.redirect_uri || '')
       const code = String(info.code || '')
       const vid = info.vid !== undefined ? String(info.vid) : ''
@@ -854,7 +879,7 @@ export class WeReadSyncService {
           qrUrl,
           qrSvgDataUrl,
           status: 'expired',
-          message: '二维码已过期，请点击刷新重新扫码',
+          message: translate(locale, 'host.weread.qrExpiredRescan'),
         }
       }
 
@@ -886,7 +911,7 @@ export class WeReadSyncService {
             })
             mergedCookies = { ...mergedCookies, ...parseSetCookieHeaders(loginRes) }
             const loginJson = obj(await loginRes.json().catch(() => ({})))
-            checkAccess(loginRes.status, loginJson, loginRes.headers.get('retry-after'))
+            checkAccess(loginRes.status, loginJson, loginRes.headers.get('retry-after'), locale)
             if (loginJson.vid) mergedCookies.wr_vid = String(loginJson.vid)
             if (typeof loginJson.accessToken === 'string' && loginJson.accessToken) {
               mergedCookies.wr_skey = loginJson.accessToken
@@ -912,20 +937,20 @@ export class WeReadSyncService {
             userName:
               (typeof info.name === 'string' && info.name) ||
               decodeURIComponent(mergedCookies.wr_name || '') ||
-              `微信读书用户 (${mergedCookies.wr_vid})`,
+              translate(locale, 'host.weread.defaultUserNameWithVid', { vid: mergedCookies.wr_vid }),
             avatar:
               (typeof info.avatar === 'string' && info.avatar) ||
               decodeURIComponent(mergedCookies.wr_avatar || '') ||
               undefined,
             updatedAt: Date.now(),
-          }, cleanUid)
-          const session = await this.getSessionStatus(standaloneLibraryPath)
+          }, cleanUid, locale)
+          const session = await this.getSessionStatus(standaloneLibraryPath, locale)
           return {
             uid: cleanUid,
             qrUrl,
             qrSvgDataUrl,
             status: 'confirmed',
-            message: '微信读书扫码授权成功！正在加载您的笔记书架…',
+            message: translate(locale, 'host.weread.qrConfirmed'),
             session,
           }
         }
@@ -937,7 +962,7 @@ export class WeReadSyncService {
           qrUrl,
           qrSvgDataUrl,
           status: 'scanned',
-          message: '已扫码，请在手机微信上点击「确认登录」',
+          message: translate(locale, 'host.weread.qrScanned'),
         }
       }
 
@@ -946,12 +971,12 @@ export class WeReadSyncService {
         qrUrl,
         qrSvgDataUrl,
         status: 'waiting',
-        message: '等待手机微信扫码确认…',
+        message: translate(locale, 'host.weread.qrWaitingConfirm'),
       }
     } catch (err) {
       if (err instanceof WeReadPauseError) {
         this.pendingSessions.delete(cleanUid)
-        await this.pause(standaloneLibraryPath, err)
+        await this.pause(standaloneLibraryPath, err, locale)
         return { uid: cleanUid, qrUrl, qrSvgDataUrl, status: 'error', message: err.message }
       }
       return {
@@ -959,14 +984,22 @@ export class WeReadSyncService {
         qrUrl,
         qrSvgDataUrl,
         status: 'waiting',
-        message: err instanceof Error ? `正在等待扫码 (${err.message.slice(0, 24)})` : '等待扫码…',
+        message:
+          err instanceof Error
+            ? translate(locale, 'host.weread.qrWaitingWithError', { detail: err.message.slice(0, 24) })
+            : translate(locale, 'host.weread.qrWaitingFallback'),
       }
     } finally {
       clearTimeout(timer)
     }
   }
 
-  private async renewSession(libraryPath: string, staleAuth: PersistedWeReadAuth, budget?: RenewalBudget): Promise<boolean> {
+  private async renewSession(
+    libraryPath: string,
+    staleAuth: PersistedWeReadAuth,
+    budget?: RenewalBudget,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<boolean> {
     const existingFlight = this.renewalInFlight.get(libraryPath)
     if (existingFlight) {
       return existingFlight
@@ -998,7 +1031,7 @@ export class WeReadSyncService {
         redirect: 'error',
       })
       const data = obj(await response.json().catch(() => ({})))
-      checkAccess(response.status, data, response.headers.get('retry-after'))
+      checkAccess(response.status, data, response.headers.get('retry-after'), locale)
       if (!response.ok) return false
 
       const nextCookies: Record<string, string> = {
@@ -1029,9 +1062,9 @@ export class WeReadSyncService {
         vid: nextCookies.wr_vid || recheckDisk.vid,
         cookies: nextCookies,
         updatedAt: Date.now(),
-      })
+      }, locale)
       return true
-    })
+    }, locale)
 
     this.renewalInFlight.set(libraryPath, task)
     try {
@@ -1046,13 +1079,16 @@ export class WeReadSyncService {
   private async requestWeReadJson(
     libraryPath: string,
     url: string,
-    options: { body?: unknown; optional?: boolean; budget?: RenewalBudget } = {},
+    options: { body?: unknown; optional?: boolean; budget?: RenewalBudget; locale?: LocaleId } = {},
   ): Promise<JsonObject> {
+    const locale: LocaleId = options.locale ?? 'zh-CN'
     const auth = await this.loadAuth(libraryPath)
-    if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
+    if (!auth) throw new WeReadPauseError(loginMissingMsg(locale))
     if (options.budget) {
       options.budget.accountVid ??= auth.cookies.wr_vid
-      if (options.budget.accountVid !== auth.cookies.wr_vid) throw new Error('微信读书绑定账号已变更，请刷新书架')
+      if (options.budget.accountVid !== auth.cookies.wr_vid) {
+        throw new Error(translate(locale, 'host.weread.accountChanged'))
+      }
     }
     const state = await this.readSyncState(libraryPath)
     if ((state.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(state.pauseReason)
@@ -1075,18 +1111,21 @@ export class WeReadSyncService {
       redirect: 'error',
     }).catch((error: unknown) => {
       options.budget?.signal?.throwIfAborted()
-      const reason = error instanceof Error && error.name === 'TimeoutError' ? '请求超时' : '网络请求失败'
-      throw new Error(`微信读书 ${route} ${reason}`)
+      const reason =
+        error instanceof Error && error.name === 'TimeoutError'
+          ? translate(locale, 'host.weread.reasonTimeout')
+          : translate(locale, 'host.weread.reasonNetwork')
+      throw new Error(translate(locale, 'host.weread.routeRequestError', { route, reason }))
     })
     const raw = await response.json().catch(() => undefined)
     const json = obj(raw)
     if ((await this.loadAuth(libraryPath))?.cookies.wr_vid !== auth.cookies.wr_vid) {
-      throw new Error('微信读书绑定账号已变更，请刷新书架')
+      throw new Error(translate(locale, 'host.weread.accountChanged'))
     }
     try {
-      checkAccess(response.status, json, response.headers.get('retry-after'))
+      checkAccess(response.status, json, response.headers.get('retry-after'), locale)
     } catch (error) {
-      if (error instanceof WeReadPauseError) await this.pause(libraryPath, error)
+      if (error instanceof WeReadPauseError) await this.pause(libraryPath, error, locale)
       throw error
     }
     const code = number(json.errcode ?? json.errCode)
@@ -1095,31 +1134,35 @@ export class WeReadSyncService {
       if (!budget.used) {
         budget.used = true
         try {
-          if (await this.renewSession(libraryPath, auth, budget)) return this.requestWeReadJson(libraryPath, url, { ...options, budget })
+          if (await this.renewSession(libraryPath, auth, budget, locale)) {
+            return this.requestWeReadJson(libraryPath, url, { ...options, budget, locale })
+          }
         } catch (error) {
-          if (error instanceof WeReadPauseError) await this.pause(libraryPath, error)
+          if (error instanceof WeReadPauseError) await this.pause(libraryPath, error, locale)
           throw error
         }
       }
-      await this.pause(libraryPath, LOGIN_EXPIRED)
-      throw new WeReadPauseError(LOGIN_EXPIRED)
+      const expired = loginExpiredMsg(locale)
+      await this.pause(libraryPath, expired, locale)
+      throw new WeReadPauseError(expired)
     }
     if (options.optional && (response.status === 404 || response.status === 405)) return {}
     if (!response.ok || (code !== undefined && code !== 0) || !raw || typeof raw !== 'object') {
-      throw new Error(`微信读书 ${route} 接口暂不可用（${code || response.status}）`)
+      throw new Error(translate(locale, 'host.weread.routeUnavailable', { route, code: code || response.status }))
     }
     return json
   }
 
   async fetchNotebooks(
     store: ReadingSpaceVaultStore,
-    options: { full?: boolean; forceRefresh?: boolean; useCache?: boolean; budget?: RenewalBudget } = {},
+    options: { full?: boolean; forceRefresh?: boolean; useCache?: boolean; budget?: RenewalBudget; locale?: LocaleId } = {},
   ): Promise<WeReadRemoteBookItem[]> {
-    const path = store.getLibraryPath()
+    const locale: LocaleId = options.locale ?? 'zh-CN'
+    const path = store.getLibraryPath(locale)
     const budget = options.budget ?? { used: false }
     const settings = await this.readSyncState(path)
     if (settings.pauseReason) throw new WeReadPauseError(settings.pauseReason)
-    const accountVid = await this.boundAccount(store)
+    const accountVid = await this.boundAccount(store, locale)
     budget.accountVid ??= accountVid
 
     const includeShelf = Boolean(options.full || settings.includeShelf)
@@ -1137,8 +1180,8 @@ export class WeReadSyncService {
     ) {
       books = new Map(cached.rawBooks.map((b) => [b.bookId, { ...b }]))
     } else {
-      const json = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget })
-      if (!Array.isArray(json.books)) throw new Error('微信读书未返回完整的笔记书架')
+      const json = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget, locale })
+      if (!Array.isArray(json.books)) throw new Error(translate(locale, 'host.weread.incompleteNotebooks'))
       books = new Map<string, WeReadRemoteBookItem>()
       for (const row of rows(json.books)) {
         const book = parseBookRow({ ...row, refMpInfos: row.refMpInfos ?? json.refMpInfos })
@@ -1147,8 +1190,12 @@ export class WeReadSyncService {
       if (includeShelf) {
         const auth = await this.loadAuth(path)
         const vid = auth?.vid ?? auth?.cookies.wr_vid ?? ''
-        const shelf = await this.requestWeReadJson(path, `${WEREAD_WEB_ORIGIN}/web/shelf/sync?userVid=${encodeURIComponent(vid)}`, { optional: !options.full, budget })
-        if (options.full && !Array.isArray(shelf.books)) throw new Error('微信读书未返回完整的个人书架')
+        const shelf = await this.requestWeReadJson(
+          path,
+          `${WEREAD_WEB_ORIGIN}/web/shelf/sync?userVid=${encodeURIComponent(vid)}`,
+          { optional: !options.full, budget, locale },
+        )
+        if (options.full && !Array.isArray(shelf.books)) throw new Error(translate(locale, 'host.weread.incompleteShelf'))
         const progressById = new Map(rows(shelf.bookProgress).map((progress) => [String(progress.bookId), progress]))
         for (const row of [...rows(shelf.books), ...rows(shelf.updated)]) {
           const id = row.bookId ?? obj(row.bookInfo ?? row.book).bookId
@@ -1189,26 +1236,26 @@ export class WeReadSyncService {
     return [...books.values()].sort((a, b) => (b.readUpdateTime ?? 0) - (a.readUpdateTime ?? 0))
   }
 
-  private async fetchBookProgress(libraryPath: string, bookId: string, budget: RenewalBudget): Promise<JsonObject> {
+  private async fetchBookProgress(libraryPath: string, bookId: string, budget: RenewalBudget, locale: LocaleId = 'zh-CN'): Promise<JsonObject> {
     const response = await this.requestWeReadJson(
       libraryPath,
       `${WEREAD_WEB_ORIGIN}/web/book/getProgress?bookId=${encodeURIComponent(bookId)}`,
-      { optional: true, budget },
+      { optional: true, budget, locale },
     )
     return { ...response, ...obj(response.book) }
   }
 
-  private async fetchAccountAvatar(libraryPath: string, bookId: string, budget: RenewalBudget): Promise<string | null> {
+  private async fetchAccountAvatar(libraryPath: string, bookId: string, budget: RenewalBudget, locale: LocaleId = 'zh-CN'): Promise<string | null> {
     const response = await this.requestWeReadJson(
       libraryPath, `${WEREAD_WEB_ORIGIN}/web/mp/cover?bookId=${encodeURIComponent(bookId)}`,
-      { optional: true, budget },
+      { optional: true, budget, locale },
     )
     return str(obj(response.coverBoxInfo ?? obj(response.data).coverBoxInfo).mp_avatar) ?? null
   }
 
-  private async fetchBookReviews(libraryPath: string, encodedBookId: string, budget: RenewalBudget): Promise<JsonObject[]> {
+  private async fetchBookReviews(libraryPath: string, encodedBookId: string, budget: RenewalBudget, locale: LocaleId = 'zh-CN'): Promise<JsonObject[]> {
     const url = `${WEREAD_API_ORIGIN}/review/list?bookId=${encodedBookId}&listType=11&mine=1&synckey=0`
-    const first = await this.requestWeReadJson(libraryPath, url, { budget })
+    const first = await this.requestWeReadJson(libraryPath, url, { budget, locale })
 
     const reviews: JsonObject[] = []
     const reviewIds = new Set<string>()
@@ -1216,10 +1263,10 @@ export class WeReadSyncService {
     let page = first
     for (;;) {
       const raw = page.reviews ?? page.updated
-      if (!Array.isArray(raw)) throw new Error('微信读书未返回完整的想法列表，已保留本地记录')
+      if (!Array.isArray(raw)) throw new Error(translate(locale, 'host.weread.incompleteReviewsList'))
       const pageRows = rows(raw)
       if (pageRows.length !== raw.length || pageRows.some((row) => !Object.keys(row).length)) {
-        throw new Error('微信读书返回的想法记录不完整，已保留本地记录')
+        throw new Error(translate(locale, 'host.weread.incompleteReviewRow'))
       }
       for (const review of pageRows) {
         const id = String(review.reviewId ?? obj(review.review).reviewId ?? '')
@@ -1229,18 +1276,18 @@ export class WeReadSyncService {
       }
       if (!(page.hasMore === true || number(page.hasMore) === 1)) {
         if ((number(first.totalCount) ?? 0) > reviews.length) {
-          throw new Error('微信读书想法数量不完整，已保留本地记录')
+          throw new Error(translate(locale, 'host.weread.incompleteReviewCount'))
         }
         return reviews
       }
       const last = pageRows.at(-1)
       const cursor = number(page.maxIdx ?? last?.reviewIdx ?? obj(last?.review).reviewIdx)
       if (cursor === undefined || cursors.has(cursor) || cursors.size >= 30) {
-        throw new Error('微信读书想法分页未读完，已保留本地记录')
+        throw new Error(translate(locale, 'host.weread.incompleteReviewPagination'))
       }
       cursors.add(cursor)
       await wait(1200, undefined, { signal: budget.signal })
-      page = await this.requestWeReadJson(libraryPath, `${url}&maxIdx=${cursor}&count=20`, { budget })
+      page = await this.requestWeReadJson(libraryPath, `${url}&maxIdx=${cursor}&count=20`, { budget, locale })
     }
   }
 
@@ -1250,9 +1297,10 @@ export class WeReadSyncService {
     fallbackMeta?: Partial<WeReadRemoteBookItem>,
     budget: RenewalBudget = { used: false },
     full = false,
+    locale: LocaleId = 'zh-CN',
   ): Promise<WeReadRemoteBookPreview> {
     const cleanId = bookId.trim()
-    if (!/^[\w-]{1,128}$/.test(cleanId)) throw new Error('微信读书书籍编号无效')
+    if (!/^[\w-]{1,128}$/.test(cleanId)) throw new Error(translate(locale, 'host.weread.invalidBookId'))
     const state = await this.readSyncState(libraryPath)
     if (state.pauseReason) throw new WeReadPauseError(state.pauseReason)
     const encoded = encodeURIComponent(cleanId)
@@ -1260,11 +1308,11 @@ export class WeReadSyncService {
     // The book-information route returns a session error for some official-account IDs.
     // Their article metadata comes from the notebook and bookmark responses.
     const info = kind === 'book' ? await this.requestWeReadJson(
-      libraryPath, `${WEREAD_WEB_ORIGIN}/web/book/readInfo?bookId=${encoded}`, { optional: true, budget },
+      libraryPath, `${WEREAD_WEB_ORIGIN}/web/book/readInfo?bookId=${encoded}`, { optional: true, budget, locale },
     ) : {}
     const hasNotes = full || fallbackMeta?.noteCount !== 0
     const bmJson = hasNotes ? await this.requestWeReadJson(
-      libraryPath, `${WEREAD_API_ORIGIN}/book/bookmarklist?bookId=${encoded}`, { budget },
+      libraryPath, `${WEREAD_API_ORIGIN}/book/bookmarklist?bookId=${encoded}`, { budget, locale },
     ) : {}
     const bookmarkList = bmJson.updated ?? bmJson.bookmarks
     const rawBookmarks = rows(bookmarkList)
@@ -1272,22 +1320,22 @@ export class WeReadSyncService {
       bmJson.hasMore === true || number(bmJson.hasMore) === 1 ||
       (number(bmJson.totalCount) ?? 0) > rawBookmarks.length ||
       rawBookmarks.some((bookmark) => !str(bookmark.markText)))) {
-      throw new Error('微信读书未返回完整的划线列表，已保留本地记录')
+      throw new Error(translate(locale, 'host.weread.incompleteBookmarks'))
     }
-    const rawReviews = hasNotes ? await this.fetchBookReviews(libraryPath, encoded, budget) : []
+    const rawReviews = hasNotes ? await this.fetchBookReviews(libraryPath, encoded, budget, locale) : []
     if (hasNotes && (fallbackMeta?.noteCount ?? 0) > 0 && !rawBookmarks.length && !rawReviews.length) {
-      throw new Error('微信读书书架有笔记，但详情列表为空，已保留本地文稿')
+      throw new Error(translate(locale, 'host.weread.emptyBookDetail'))
     }
     const chJson: JsonObject = kind === 'book' && (rawBookmarks.length > 0 || rawReviews.length > 0)
       ? await this.requestWeReadJson(libraryPath, `${WEREAD_API_ORIGIN}/book/chapterInfos`, {
-        budget, optional: true, body: { bookIds: [cleanId], synckeys: [0], teenmode: 0 },
+        budget, optional: true, locale, body: { bookIds: [cleanId], synckeys: [0], teenmode: 0 },
       }).catch((error: unknown) => {
         if (error instanceof WeReadPauseError) throw error
         return {}
       })
       : {}
     const bookMeta = { ...obj(info.bookInfo ?? info.book), ...obj(bmJson.book) }
-    const liveProgress = kind === 'book' ? await this.fetchBookProgress(libraryPath, cleanId, budget) : {}
+    const liveProgress = kind === 'book' ? await this.fetchBookProgress(libraryPath, cleanId, budget, locale) : {}
     const progressInfo: JsonObject = {
       ...info,
       ...obj(info.readInfo ?? info.bookReadInfo ?? info.readingStat),
@@ -1296,7 +1344,7 @@ export class WeReadSyncService {
       ...(liveProgress.progress !== undefined ? { readingProgress: liveProgress.progress } : {}),
     }
     const article = findArticle(bmJson.refMpInfos ?? info.refMpInfos ?? bookMeta.refMpInfos, cleanId)
-    const title = str(article.title ?? article.articleTitle ?? bookMeta.title) ?? fallbackMeta?.title ?? '微信读书书籍'
+    const title = str(article.title ?? article.articleTitle ?? bookMeta.title) ?? fallbackMeta?.title ?? translate(locale, 'host.weread.defaultBookTitle')
     const author = str(article.author ?? article.mpName ?? bookMeta.author) ?? fallbackMeta?.author
     const cover = str(article.cover ?? article.avatar ?? bookMeta.cover) ?? fallbackMeta?.cover
     const category = str(bookMeta.categoryTitle ?? bookMeta.category ?? rows(bookMeta.categories)[0]?.title)
@@ -1448,7 +1496,12 @@ export class WeReadSyncService {
       if (pencilImageUrl) {
         doodleCount++
         if (thought) reviewCount++
-        const fallbackQuote = abstractText || contextText || (chapter ? `${chapter}（涂鸦手写笔记）` : '涂鸦手写笔记')
+        const fallbackQuote =
+          abstractText ||
+          contextText ||
+          (chapter
+            ? translate(locale, 'host.weread.doodleQuoteWithChapter', { chapter })
+            : translate(locale, 'host.weread.doodleQuoteDefault'))
         entries.push({
           reviewId,
           quote: fallbackQuote,
@@ -1549,9 +1602,15 @@ export class WeReadSyncService {
     }
   }
 
-  private updateSyncState(path: string, update: (state: WeReadSyncState) => WeReadSyncState): Promise<WeReadSyncState> {
+  private updateSyncState(
+    path: string,
+    update: (state: WeReadSyncState) => WeReadSyncState,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<WeReadSyncState> {
     const pending = this.syncStateWrite.then(async () => {
-      if (existsSync(join(path, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
+      if (existsSync(join(path, '.obsidian'))) {
+        throw new Error(translate(locale, 'host.weread.standaloneOnlyError'))
+      }
       const state = update(await this.readSyncState(path))
       const file = join(path, WEREAD_SYNC_REL)
       await mkdir(dirname(file), { recursive: true })
@@ -1564,13 +1623,13 @@ export class WeReadSyncService {
     return pending
   }
 
-  private async clearSyncPause(path: string): Promise<void> {
+  private async clearSyncPause(path: string, locale: LocaleId = 'zh-CN'): Promise<void> {
     await this.updateSyncState(path, (state) => (state.retryAfterAt ?? 0) > Date.now() ? state : ({
       ...state,
       pauseReason: undefined,
       retryAfterAt: undefined,
       nextRunAt: nextSyncTime(state.schedule, Date.now()),
-    }))
+    }), locale)
   }
 
   async getSyncStatus(path: string): Promise<WeReadSyncStatus> {
@@ -1582,21 +1641,26 @@ export class WeReadSyncService {
       ...state,
       remoteDeletePolicy: state.remoteDeletePolicy ?? 'ask',
       hasSavedCredentials: Boolean(auth),
-      canRecheckAuthorization: state.pauseReason === LOGIN_EXPIRED && Boolean(auth),
+      canRecheckAuthorization: isLoginExpiredPauseReason(state.pauseReason) && Boolean(auth),
       dailyReadingAvailable: Boolean(readingSecondsByDay && Object.keys(readingSecondsByDay).length),
       recentManualCount10m: recent10m.length,
     }
   }
 
-  async recheckAuthorization(path: string): Promise<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }> {
+  async recheckAuthorization(
+    path: string,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }> {
     return this.withSyncLease(path, async () => {
       const state = await this.getSyncStatus(path)
-      if (!state.canRecheckAuthorization) throw new Error(state.pauseReason ?? '当前无需检查微信读书登录')
-      const catalog = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget: { used: true } })
-      if (!Array.isArray(catalog.books)) throw new Error('微信读书书架未返回可验证的登录结果')
-      await this.clearSyncPause(path)
-      return { session: await this.getSessionStatus(path), sync: await this.getSyncStatus(path) }
-    })
+      if (!state.canRecheckAuthorization) {
+        throw new Error(state.pauseReason ?? translate(locale, 'host.weread.noNeedRecheck'))
+      }
+      const catalog = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, { budget: { used: true }, locale })
+      if (!Array.isArray(catalog.books)) throw new Error(translate(locale, 'host.weread.unverifiableLoginResult'))
+      await this.clearSyncPause(path, locale)
+      return { session: await this.getSessionStatus(path, locale), sync: await this.getSyncStatus(path) }
+    }, undefined, WEREAD_SYNC_REL, locale)
   }
 
   /**
@@ -1605,29 +1669,32 @@ export class WeReadSyncService {
    */
   async verifyAndRenewSession(
     path: string,
-    options?: { forceResume?: boolean },
+    options?: { forceResume?: boolean; locale?: LocaleId },
   ): Promise<{ session: WeReadAuthSessionInfo; sync: WeReadSyncStatus }> {
+    const locale: LocaleId = options?.locale ?? 'zh-CN'
     return this.withSyncLease(path, async () => {
       const auth = await this.loadAuth(path)
-      if (!auth) throw new Error(LOGIN_MISSING)
+      if (!auth) throw new Error(loginMissingMsg(locale))
       const currentSync = await this.readSyncState(path)
       if ((currentSync.retryAfterAt ?? 0) > Date.now()) throw new WeReadPauseError(currentSync.pauseReason)
-      if (currentSync.pauseReason && currentSync.pauseReason !== LOGIN_EXPIRED && !options?.forceResume) {
+      if (currentSync.pauseReason && !isLoginExpiredPauseReason(currentSync.pauseReason) && !options?.forceResume) {
         throw new Error(currentSync.pauseReason)
       }
       const catalog = await this.requestWeReadJson(path, `${WEREAD_API_ORIGIN}/user/notebooks`, {
         budget: { used: false },
+        locale,
       })
-      if (!Array.isArray(catalog.books)) throw new Error('微信读书书架未返回可验证的登录结果')
-      await this.clearSyncPause(path)
-      return { session: await this.getSessionStatus(path), sync: await this.getSyncStatus(path) }
-    })
+      if (!Array.isArray(catalog.books)) throw new Error(translate(locale, 'host.weread.unverifiableLoginResult'))
+      await this.clearSyncPause(path, locale)
+      return { session: await this.getSessionStatus(path, locale), sync: await this.getSyncStatus(path) }
+    }, undefined, WEREAD_SYNC_REL, locale)
   }
 
   async evaluateRateGuard(
     path: string,
-    options: { mode: WeReadSyncMode; targetBookCount?: number; wholeShelf?: boolean },
+    options: { mode: WeReadSyncMode; targetBookCount?: number; wholeShelf?: boolean; locale?: LocaleId },
   ): Promise<WeReadRateGuardWarning> {
+    const locale: LocaleId = options.locale ?? 'zh-CN'
     const state = await this.readSyncState(path)
     const now = Date.now()
     const recent10m = (state.recentManualTimestamps ?? []).filter((ts) => now - ts <= MANUAL_GUARD_WINDOW_MS)
@@ -1635,21 +1702,21 @@ export class WeReadSyncService {
 
     if (state.lastManualSyncAt && now - state.lastManualSyncAt < MANUAL_RAPID_GAP_MS) {
       const secAgo = Math.max(1, Math.round((now - state.lastManualSyncAt) / 1000))
-      reasons.push(`距离上次手动同步仅 ${secAgo} 秒`)
+      reasons.push(translate(locale, 'host.weread.guardRapidGap', { seconds: secAgo }))
     }
     if (recent10m.length >= MANUAL_MAX_BURST_10M) {
-      reasons.push(`近 10 分钟内已手动请求 ${recent10m.length} 次`)
+      reasons.push(translate(locale, 'host.weread.guardRecentBurst', { count: recent10m.length }))
     }
     if (options.mode === 'full') {
       if ((options.targetBookCount ?? 0) >= FULL_SYNC_LARGE_BOOK_THRESHOLD) {
-        reasons.push(`本次将全量重拉 ${options.targetBookCount} 本书目`)
+        reasons.push(translate(locale, 'host.weread.guardLargeFullSync', { count: options.targetBookCount ?? 0 }))
       }
       if (
         (options.wholeShelf ?? options.targetBookCount === undefined) &&
         state.lastFullSyncAt &&
         now - state.lastFullSyncAt < FULL_SYNC_COOLDOWN_MS
       ) {
-        reasons.push('24 小时内已执行过整架覆盖重拉')
+        reasons.push(translate(locale, 'host.weread.guardFullSyncCooldown'))
       }
     }
 
@@ -1657,7 +1724,9 @@ export class WeReadSyncService {
       triggered: reasons.length > 0,
       reason:
         reasons.length > 0
-          ? `${reasons.join('，')}。短时高频访问微信读书接口可能触发临时限流或掉线，建议优先使用增量同步或稍后再试；如确需执行可点击「已知晓风险，继续操作」。`
+          ? translate(locale, 'host.weread.guardWarningBody', {
+              reasons: reasons.join(translate(locale, 'host.weread.guardWarningJoiner')),
+            })
           : '',
       recentManualCount10m: recent10m.length,
       lastManualSyncAt: state.lastManualSyncAt,
@@ -1735,11 +1804,19 @@ export class WeReadSyncService {
     return state.includeDailyReading ? state.readingSecondsByDay ?? {} : {}
   }
 
-  private async withSyncLease<T>(path: string, run: () => Promise<T>, jobId?: string, lockKey = WEREAD_SYNC_REL): Promise<T> {
-    if (existsSync(join(path, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
+  private async withSyncLease<T>(
+    path: string,
+    run: () => Promise<T>,
+    jobId?: string,
+    lockKey = WEREAD_SYNC_REL,
+    locale: LocaleId = 'zh-CN',
+  ): Promise<T> {
+    if (existsSync(join(path, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.weread.standaloneOnlyError'))
+    }
     const file = join(path, lockKey + '.lock')
     const claims = file + '.claims'
-    if ((await readSyncLease(file)).busy) throw new WeReadLeaseBusy()
+    if ((await readSyncLease(file)).busy) throw new WeReadLeaseBusy(locale)
     await mkdir(claims, { recursive: true, mode: 0o700 })
     const name = process.pid + '-' + randomUUID()
     const claim = join(claims, name)
@@ -1750,16 +1827,16 @@ export class WeReadSyncService {
       for (const entry of await readdir(claims)) {
         if (entry === name) continue
         const owner = /^(\d+)-[a-f0-9-]{36}$/.exec(entry)
-        if (!owner || isSyncOwnerAlive(Number(owner[1]))) throw new WeReadLeaseBusy()
+        if (!owner || isSyncOwnerAlive(Number(owner[1]))) throw new WeReadLeaseBusy(locale)
         await rmdir(join(claims, entry)).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error
         })
       }
       const previous = await readSyncLease(file)
-      if (previous.busy) throw new WeReadLeaseBusy()
+      if (previous.busy) throw new WeReadLeaseBusy(locale)
       if (previous.exists) await rm(file, { force: true })
       const lease = await open(file, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'EEXIST') throw new WeReadLeaseBusy()
+        if (error.code === 'EEXIST') throw new WeReadLeaseBusy(locale)
         throw error
       })
       try {
@@ -1787,14 +1864,23 @@ export class WeReadSyncService {
     return join(path, WEREAD_JOB_REL + '.stop-' + id)
   }
 
-  async getSyncJob(path: string): Promise<WeReadSyncJobStatus> {
+  async getSyncJob(path: string, locale: LocaleId = 'zh-CN'): Promise<WeReadSyncJobStatus> {
     const [record, lease] = await Promise.all([this.readJob(path), readSyncLease(join(path, WEREAD_SYNC_REL + '.lock'))])
     if (!record) return { busy: lease.busy }
     const { ownerPid, plan, ...job } = record
     if (plan?.bindingId && plan.bindingId !== (await this.readSyncState(path)).bindingId && !lease.busy) return { busy: false }
     const active = job.state === 'running' || job.state === 'stopping'
     if (active && (!lease.busy || lease.pid !== ownerPid || lease.jobId !== job.id)) {
-      return { busy: lease.busy, job: { ...job, canResume: !!plan, state: 'interrupted', currentTitle: undefined, message: '宿主已结束此批同步，已入库的书籍可继续使用。' } }
+      return {
+        busy: lease.busy,
+        job: {
+          ...job,
+          canResume: !!plan,
+          state: 'interrupted',
+          currentTitle: undefined,
+          message: translate(locale, 'host.weread.jobInterruptedMessage'),
+        },
+      }
     }
     if (active && /^[0-9a-f-]{36}$/i.test(job.id) && existsSync(this.stopFile(path, job.id))) {
       return { busy: true, job: { ...job, state: 'stopping' } }
@@ -1802,17 +1888,19 @@ export class WeReadSyncService {
     return { busy: lease.busy, job }
   }
 
-  async cancelSync(path: string, id: string): Promise<WeReadSyncJobStatus> {
-    if (existsSync(join(path, '.obsidian'))) throw new Error('微信读书同步只能写入 DSH 独立空间')
-    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('无效的同步批次')
-    const current = await this.getSyncJob(path)
+  async cancelSync(path: string, id: string, locale: LocaleId = 'zh-CN'): Promise<WeReadSyncJobStatus> {
+    if (existsSync(join(path, '.obsidian'))) {
+      throw new Error(translate(locale, 'host.weread.standaloneOnlyError'))
+    }
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error(translate(locale, 'host.weread.invalidJobId'))
+    const current = await this.getSyncJob(path, locale)
     if (current.job?.id !== id || !current.busy || current.job.state !== 'running') return current
     const stop = this.stopFile(path, id)
     await writeFile(stop, '', { flag: 'wx', mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error
     })
     this.activeJobs.get(id)?.controller.abort('stopped')
-    const latest = await this.getSyncJob(path)
+    const latest = await this.getSyncJob(path, locale)
     if (latest.job?.id !== id || latest.job.state !== 'stopping') await rm(stop, { force: true })
     return latest
   }
@@ -1835,9 +1923,11 @@ export class WeReadSyncService {
       resumeJobId?: string
       scheduled?: { startup: boolean }
       recordManual?: boolean
+      locale?: LocaleId
     },
   ): Promise<WeReadSyncJob> {
-    const path = store.getLibraryPath()
+    const locale: LocaleId = options.locale ?? 'zh-CN'
+    const path = store.getLibraryPath(locale)
     const id = randomUUID()
     const controller = new AbortController()
     const signal = controller.signal
@@ -1850,19 +1940,21 @@ export class WeReadSyncService {
         checkStop()
         const settings = await this.readSyncState(path)
         if (settings.pauseReason || (settings.retryAfterAt ?? 0) > Date.now()) {
-          throw new WeReadPauseError(settings.pauseReason ?? '微信读书连接仍在冷却中')
+          throw new WeReadPauseError(settings.pauseReason ?? translate(locale, 'host.weread.coolingDown'))
         }
         const auth = await this.loadAuth(path)
-        if (!auth) throw new WeReadPauseError(LOGIN_MISSING)
+        if (!auth) throw new WeReadPauseError(loginMissingMsg(locale))
         const now = Date.now()
         if (options.scheduled && (settings.schedule === 'off' || now - (settings.lastAttemptAt ?? 0) < MIN_SYNC_GAP ||
-          (settings.schedule === 'startup' ? !options.scheduled.startup : now < (settings.nextRunAt ?? 0)))) throw new WeReadLeaseBusy()
+          (settings.schedule === 'startup' ? !options.scheduled.startup : now < (settings.nextRunAt ?? 0)))) {
+          throw new WeReadLeaseBusy(locale)
+        }
         const previous = options.resumeJobId ? await this.readJob(path) : undefined
         const previousPlan = previous?.plan
         if (options.resumeJobId && (!previous || previous.id !== options.resumeJobId || !previousPlan ||
           previousPlan.accountVid !== auth.cookies.wr_vid || previousPlan.bindingId !== settings.bindingId ||
           (!previous.canResume && previous.state !== 'running' && previous.state !== 'stopping'))) {
-          throw new Error('此批次无法继续，请重新发起增量同步')
+          throw new Error(translate(locale, 'host.weread.cannotResumeJob'))
         }
 
         const mode = previous?.mode ?? options.mode
@@ -1894,14 +1986,14 @@ export class WeReadSyncService {
           await this.updateSyncState(path, (state) => ({
             ...state, lastAttemptAt: now,
             ...(options.scheduled ? { nextRunAt: nextSyncTime(state.schedule, now) } : {}),
-          }))
+          }), locale)
           if (options.recordManual) await this.recordManualRequestStamp(path, mode === 'full' && !plan.selection?.length)
           resolve(job)
           const full = mode === 'full'
           const budget: RenewalBudget = { used: false, accountVid: plan.accountVid, signal, checkStop }
           if (!plan.books) {
             const selection = plan.selection?.length ? new Set(plan.selection) : undefined
-            const catalog = await this.fetchNotebooks(store, { full: full && !selection, forceRefresh: !plan.scheduled, budget })
+            const catalog = await this.fetchNotebooks(store, { full: full && !selection, forceRefresh: !plan.scheduled, budget, locale })
             await this.addMissingNotebookBooks(store, catalog, budget.accountVid, selection)
             checkStop()
             const selected = selection ? catalog.filter((book) => selection.has(book.bookId)) : catalog
@@ -1920,6 +2012,7 @@ export class WeReadSyncService {
             remoteDeletePolicy: plan.remoteDeletePolicy,
             autoScheduled: !!options.scheduled,
             signal,
+            locale,
             report: (patch) => report(patch.updatedBooks ? {
               ...patch,
               updated: already.length + (patch.updated ?? 0),
@@ -1942,7 +2035,11 @@ export class WeReadSyncService {
             state: stopped ? signal.reason === 'stopped' ? 'stopped' : 'interrupted'
               : error instanceof WeReadPauseError ? 'paused' : 'failed',
             canResume: !plan.books || job.updated < plan.books.length,
-            message: stopped ? undefined : error instanceof Error ? error.message : '微信读书同步未完成',
+            message: stopped
+              ? undefined
+              : error instanceof Error
+                ? error.message
+                : translate(locale, 'host.weread.syncIncomplete'),
             currentTitle: undefined,
             finishedAt: Date.now(),
           })
@@ -1951,7 +2048,7 @@ export class WeReadSyncService {
           clearInterval(poll)
           await rm(stop, { force: true }).catch(() => {})
         }
-      }, id).then(() => {}).catch(reject).finally(() => { this.activeJobs.delete(id) })
+      }, id, WEREAD_SYNC_REL, locale).then(() => {}).catch(reject).finally(() => { this.activeJobs.delete(id) })
       this.activeJobs.set(id, { controller, work })
     })
   }
@@ -1985,15 +2082,17 @@ export class WeReadSyncService {
     store: ReadingSpaceVaultStore,
     books: Array<Partial<WeReadRemoteBookItem> & Pick<WeReadRemoteBookItem, 'bookId'>>,
     tags: string[] = [],
+    locale: LocaleId = 'zh-CN',
   ): Promise<WeReadSyncBatchResult> {
-    const path = store.getLibraryPath()
+    const path = store.getLibraryPath(locale)
     return this.withSyncLease(path, async () => {
       const state = await this.readSyncState(path)
       if (state.pauseReason) throw new WeReadPauseError(state.pauseReason)
       return this.runSync(store, books, tags, { used: false }, {
         remoteDeletePolicy: state.remoteDeletePolicy ?? 'ask',
+        locale,
       })
-    })
+    }, undefined, WEREAD_SYNC_REL, locale)
   }
 
   private async runSync(
@@ -2008,11 +2107,13 @@ export class WeReadSyncService {
       autoScheduled?: boolean
       remoteDeletePolicy?: WeReadRemoteDeletePolicy
       signal?: AbortSignal
+      locale?: LocaleId
       report?: (patch: Partial<WeReadSyncJob>) => Promise<void>
     } = {},
   ): Promise<WeReadSyncBatchResult> {
     const { signal, full, forceLiveFetch, restoreDismissed, autoScheduled, report } = options
-    const path = store.getLibraryPath()
+    const locale: LocaleId = options.locale ?? 'zh-CN'
+    const path = store.getLibraryPath(locale)
     const results: WeReadImportResult[] = []
     const failures: WeReadSyncBatchResult['failures'] = []
     const newlyDetectedDeletes: WeReadPendingRemoteDeleteGroup[] = []
@@ -2020,16 +2121,16 @@ export class WeReadSyncService {
     let pausedReason: string | undefined
     const daySeconds: Record<string, number> = {}
     const byId = [...new Map(books.map((book) => [book.bookId, book])).values()]
-    const accountVid = await this.boundAccount(store)
+    const accountVid = await this.boundAccount(store, locale)
     budget.accountVid ??= accountVid
     const existing = new Map((await store.listArchives()).filter((a) => a.wereadMeta?.accountVid === accountVid)
       .map((archive) => [archive.sourceUrl, archive]))
-    if (byId.length && !report) await this.updateSyncState(path, (state) => ({ ...state, lastAttemptAt: Date.now() }))
+    if (byId.length && !report) await this.updateSyncState(path, (state) => ({ ...state, lastAttemptAt: Date.now() }), locale)
     let previousRemoteFinishedAt = 0
     for (const book of byId) {
       signal?.throwIfAborted()
       if (autoScheduled && (await this.readSyncState(path)).schedule === 'off') {
-        pausedReason = '定时同步已关闭'
+        pausedReason = translate(locale, 'host.weread.scheduledDisabled')
         break
       }
 
@@ -2059,8 +2160,8 @@ export class WeReadSyncService {
       await report?.({ currentTitle: book.title })
       try {
         if (archive && metadataOnly) {
-          const metrics = useProgress && !progressFromShelf ? await this.fetchBookProgress(path, book.bookId, budget) : {}
-          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget) : undefined
+          const metrics = useProgress && !progressFromShelf ? await this.fetchBookProgress(path, book.bookId, budget, locale) : {}
+          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget, locale) : undefined
           signal?.throwIfAborted()
           let updated = archive
           if (emptyNotes || useProgress || tags.length > 0) {
@@ -2069,15 +2170,15 @@ export class WeReadSyncService {
               ...(book.category ? { category: book.category } : {}),
               ...(watermark !== undefined ? { watermark } : {}),
               ...(useProgress ? { progressCheckedAt: Date.now() } : {}),
-            }, tags, { title: book.title ?? archive.title, author: book.author })
+            }, tags, { title: book.title ?? archive.title, author: book.author, locale })
           }
-          if (avatar !== undefined) updated = await store.refreshWeReadAccountAvatar(updated, book.bookId, avatar, signal)
+          if (avatar !== undefined) updated = await store.refreshWeReadAccountAvatar(updated, book.bookId, avatar, signal, locale)
           results.push({ archive: updated, importedHighlights: 0, thoughtCount: 0, chapterCount: updated.wereadMeta?.chapterCount ?? 0 })
         } else {
           const requiresNotes = Boolean(full || forceLiveFetch || (archive && !hasEmptySyncedNotes(archive.wereadMeta)))
-          const preview = await this.fetchBookPreview(path, book.bookId, book, budget, requiresNotes)
+          const preview = await this.fetchBookPreview(path, book.bookId, book, budget, requiresNotes, locale)
           if (preview.metadata && watermark !== undefined) preview.metadata.watermark = watermark
-          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget).catch((error: unknown) => {
+          const avatar = avatarNeeded ? await this.fetchAccountAvatar(path, book.bookId, budget, locale).catch((error: unknown) => {
             if (error instanceof WeReadPauseError) throw error
             return undefined
           }) : undefined
@@ -2092,6 +2193,7 @@ export class WeReadSyncService {
             restoreDismissed: Boolean(restoreDismissed),
             remoteDeletePolicy: effectivePolicy,
             signal,
+            locale,
           })
           incompleteDoodle = imported.archive.wereadMeta?.doodleChecked === false &&
             preview.entries.some(({ pencilImageUrl }) => Boolean(pencilImageUrl))
@@ -2108,7 +2210,7 @@ export class WeReadSyncService {
           }
           if (avatar !== undefined) {
             try {
-              imported.archive = await store.refreshWeReadAccountAvatar(imported.archive, book.bookId, avatar, signal)
+              imported.archive = await store.refreshWeReadAccountAvatar(imported.archive, book.bookId, avatar, signal, locale)
             } catch {
               // The next incremental sync can retry a temporary avatar download failure.
             }
@@ -2121,15 +2223,15 @@ export class WeReadSyncService {
       } catch (error) {
         signal?.throwIfAborted()
         if (error instanceof WeReadPauseError) {
-          await this.pause(path, error)
+          await this.pause(path, error, locale)
           if (!results.length) throw error
           pausedReason = error.message
           break
         }
         failures.push({
           bookId: book.bookId,
-          title: book.title || '微信读书书目',
-          message: error instanceof Error ? error.message : '同步失败',
+          title: book.title || translate(locale, 'host.weread.defaultBookTitleFailure'),
+          message: error instanceof Error ? error.message : translate(locale, 'host.weread.syncFailedFallback'),
         })
       } finally {
         if (usesNetwork) previousRemoteFinishedAt = Date.now()
@@ -2176,12 +2278,12 @@ export class WeReadSyncService {
     }
   }
 
-  private async pause(path: string, error: string | WeReadPauseError): Promise<void> {
+  private async pause(path: string, error: string | WeReadPauseError, locale: LocaleId = 'zh-CN'): Promise<void> {
     const retryAfterAt = typeof error === 'string' ? undefined : error.retryAfterAt
     await this.updateSyncState(path, (state) => {
       if ((state.retryAfterAt ?? 0) > Math.max(Date.now(), retryAfterAt ?? 0)) return state
       return { ...state, pauseReason: typeof error === 'string' ? error : error.message, retryAfterAt, nextRunAt: undefined }
-    })
+    }, locale)
   }
 
   startAutoSync(getStore: () => ReadingSpaceVaultStore | null): () => void {

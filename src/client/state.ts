@@ -30,9 +30,13 @@ import {
   type HighlightSortBy,
   type HomeWidgetLayoutItem,
   type IconStyle,
+  type LanguagePreference,
+  type LookupMarkRecord,
   type MindCardStyle,
   type MiniDockChatCorner,
   type MiniDockPanelId,
+  type NoteOrganizerEnvStatus,
+  type NoteOrganizerSettings,
   type QuickNoteRecord,
   type QuickQueryEngineMode,
   type QuickQueryTemplate,
@@ -57,6 +61,7 @@ import {
   type VisualChartSubTab,
 } from '../core/types.ts'
 import { moveListItem } from '../core/list-order.ts'
+import { DEFAULT_NOTE_ORGANIZER_SETTINGS, normalizeNoteOrganizerSettings } from '../core/note-organizer.ts'
 import { normalizeChatIntegration, type ChatIntegrationSettings } from '../core/chat-shortcuts.ts'
 import type { VisualReplyTurnPayload } from '../core/visual-widget.ts'
 import type { MiniPanelLayout } from './mini-panel-geometry.ts'
@@ -84,6 +89,7 @@ import {
   setRuntimeColorLabels,
   setRuntimeHighlightPalette,
 } from './spaces/shared-styles.ts'
+import { getResolvedLocale, i18nStore, translate } from '../i18n/index.ts'
 
 export type PresentationMode = 'workspace' | 'companion'
 
@@ -145,6 +151,8 @@ export const DEFAULT_READER_TYPOGRAPHY_PREFS: ReaderTypographyPrefs = {
   paperTone: 'theme',
   pagingMode: 'scroll',
   fusionCardEnabled: true,
+  autoUnderlineOnLookup: true,
+  autoAddLookupToVocabBook: false,
 }
 
 export const DEFAULT_READING_GOALS: ReadingGoalsConfig = {
@@ -201,6 +209,8 @@ function readCachedReaderPrefs(): ReaderTypographyPrefs {
           paperTone,
           pagingMode,
           fusionCardEnabled: p.fusionCardEnabled !== false,
+          autoUnderlineOnLookup: p.autoUnderlineOnLookup !== false,
+          autoAddLookupToVocabBook: p.autoAddLookupToVocabBook === true,
         }
       }
     }
@@ -580,11 +590,18 @@ export interface QuickQueryLaunchContext {
   meta?: HighlightAnchorMeta
   templateId?: string
   preferredEngine?: QuickQueryEngineMode
+  existingLookupMarkId?: string
+}
+
+export interface LookupUndoBannerState {
+  label: string
+  records: LookupMarkRecord[]
+  filePath?: string
 }
 
 export function splitTextIntoReadableSentences(rawText: string): string[] {
   const cleaned = rawText
-    .replace(/```[\s\S]*?```/g, ' （代码片段已略过） ')
+    .replace(/```[\s\S]*?```/g, translate(getResolvedLocale(), 'about.runtime.codeBlockSkipped'))
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[#>*_`~]/g, ' ')
@@ -627,6 +644,7 @@ export interface SettingsDeepLinkTarget {
     | 'web-mn'
     | 'chat-integration'
     | 'chat-prompts'
+    | 'note-organizer'
     | 'ai-models'
     | 'selection-toolbar'
     | 'highlight-palette'
@@ -668,6 +686,7 @@ export interface ReadingSpaceUiState {
   heatmapPalette: HeatmapPaletteId
   iconStyle: IconStyle
   buttonDisplayMode: ButtonDisplayMode
+  language: LanguagePreference
   chatIntegration: ChatIntegrationSettings | null
   selectionToolbarRows: SelectionToolbarRows
   navTabOrder: SpaceId[]
@@ -739,6 +758,8 @@ export interface ReadingSpaceUiState {
   miniDockOrder: MiniDockPanelId[]
 
   quickQuery: QuickQueryLaunchContext | null
+  activeQueryLookupMark: LookupMarkRecord | null
+  lookupUndoBanner: LookupUndoBannerState | null
   quickTemplates: QuickQueryTemplate[]
 
   // DSH Configured AI Models & Global Prompts (4 Independent Routes + Unified Toggle)
@@ -750,6 +771,8 @@ export interface ReadingSpaceUiState {
   quickQueryModelOverride: DshModelRoute | null
   mindMapModelOverride: DshModelRoute | null
   aiPrompts: AiPromptsConfig
+  noteOrganizer: NoteOrganizerSettings
+  noteOrganizerEnv: NoteOrganizerEnvStatus | null
 
   // Generic Todo Reminders & Opt-in Connector Status
   didaEnabled: boolean
@@ -773,7 +796,7 @@ export interface ReadingSpaceUiState {
 
   // Global Neural & Cloud Audio Player State + Microsoft Edge Voice Companion Status
   ttsConfig: TtsEngineConfig
-  ttsVoices: Array<{ id: string; name: string; lang: 'zh' | 'en'; gender: 'female' | 'male'; natural?: boolean }>
+  ttsVoices: Array<{ id: string; name: string; lang: 'zh' | 'en' | 'ja'; gender: 'female' | 'male'; natural?: boolean }>
   edgeCompanion: EdgeCompanionStatus | null
   edgeDisconnectedNotice: boolean
   audioQueueAutoContinue: boolean
@@ -807,6 +830,7 @@ export class ReadingSpaceUiStore {
     heatmapPalette: readCachedHeatmapPalette(),
     iconStyle: readCachedIconStyle(),
     buttonDisplayMode: readCachedButtonDisplayMode(),
+    language: i18nStore.getPreference(),
     chatIntegration: null,
     selectionToolbarRows: 'auto',
     navTabOrder: readCachedNavOrder(),
@@ -967,6 +991,8 @@ export class ReadingSpaceUiStore {
     quickQueryModelOverride: null,
     mindMapModelOverride: null,
     aiPrompts: { ...CLIENT_DEFAULT_AI_PROMPTS },
+    noteOrganizer: normalizeNoteOrganizerSettings(undefined, DEFAULT_NOTE_ORGANIZER_SETTINGS),
+    noteOrganizerEnv: null,
     didaEnabled: false,
     didaAutoSync: false,
     didaSyncUpdates: true,
@@ -980,6 +1006,8 @@ export class ReadingSpaceUiStore {
     synapseStagingBadge: 0,
     refreshTick: 0,
     toastMessage: null,
+    activeQueryLookupMark: null,
+    lookupUndoBanner: null,
     ttsConfig: { ...CLIENT_DEFAULT_TTS_CONFIG },
     ttsVoices: CLIENT_DEFAULT_TTS_VOICES.map((v) => ({ ...v })),
     edgeCompanion: null,
@@ -996,6 +1024,7 @@ export class ReadingSpaceUiStore {
   }
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null
+  private lookupUndoTimer: ReturnType<typeof setTimeout> | null = null
   private pomodoroInterval: ReturnType<typeof setInterval> | null = null
   private readonly listeners = new Set<() => void>()
 
@@ -1038,7 +1067,7 @@ export class ReadingSpaceUiStore {
     if (this.onJumpToDshSessionHandler) {
       this.onJumpToDshSessionHandler(sessionId, turn)
     } else {
-      this.showToast(`请切回左侧会话列表查看会话 ${sessionId.slice(0, 8)}`)
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.switchSessionToast', { id: sessionId.slice(0, 8) }))
     }
   }
 
@@ -1138,10 +1167,12 @@ export class ReadingSpaceUiStore {
           : await rsApi.batchDeleteVisualCharts(targets)
       this.syncVisualChartCatalogMeta(res.visualCharts, res.dismissedVisualWidgetIds ?? targets)
       this.bumpRefresh()
-      this.showToast('已删除图表')
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.chartDeleted'))
       return true
     } catch (error) {
-      this.showToast(error instanceof Error ? error.message : '删除图表失败')
+      this.showToast(
+        error instanceof Error ? error.message : translate(getResolvedLocale(), 'about.runtime.chartDeleteFailed'),
+      )
       return false
     }
   }
@@ -1417,6 +1448,16 @@ export class ReadingSpaceUiStore {
     if (this.state.buttonDisplayMode !== valid) this.emit({ buttonDisplayMode: valid })
   }
 
+  setLanguage = (language: LanguagePreference, persist = true): void => {
+    const valid: LanguagePreference =
+      language === 'zh-CN' || language === 'en' || language === 'ja' ? language : 'auto'
+    i18nStore.setPreference(valid)
+    if (this.state.language !== valid) this.emit({ language: valid })
+    if (persist) {
+      void rsApi.updateConfig({ language: valid }).catch(() => {})
+    }
+  }
+
   setSelectionToolbarRows = (selectionToolbarRows: SelectionToolbarRows = 'auto'): void => {
     if (this.state.selectionToolbarRows !== selectionToolbarRows) this.emit({ selectionToolbarRows })
   }
@@ -1426,7 +1467,9 @@ export class ReadingSpaceUiStore {
       const { config } = await rsApi.updateConfig({ selectionToolbarRows: rows })
       this.setSelectionToolbarRows(config.selectionToolbarRows)
     }).catch((error: unknown) => {
-      this.showToast(error instanceof Error ? error.message : '划词工具栏设置保存失败')
+      this.showToast(
+        error instanceof Error ? error.message : translate(getResolvedLocale(), 'about.runtime.selectionRowsSaveFailed'),
+      )
     })
   }
 
@@ -1493,6 +1536,19 @@ export class ReadingSpaceUiStore {
     }
     this.emit({ toolbarHiddenItems: curMap })
     void rsApi.updateConfig({ toolbarHiddenItems: curMap }).catch(() => {})
+  }
+
+  resetAllToolbars = (): void => {
+    const empty: Partial<Record<ToolbarId, string[]>> = {}
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(TOOLBAR_HIDDEN_STORAGE_KEY, JSON.stringify(empty))
+      }
+    } catch {
+      /* ignore */
+    }
+    this.emit({ toolbarHiddenItems: empty, selectionToolbarRows: 'auto' })
+    void rsApi.updateConfig({ toolbarHiddenItems: empty, selectionToolbarRows: 'auto' }).catch(() => {})
   }
 
   setDefaultMindCardStyle = (style: MindCardStyle, persist = true): void => {
@@ -1751,7 +1807,7 @@ export class ReadingSpaceUiStore {
         edgeCompanion: status,
         edgeDisconnectedNotice: true,
       })
-      this.showToast('Edge 神经语音服务已断开连接（可能关闭了 Edge 浏览器或服务标签页），请点击重连恢复')
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.edgeDisconnectedToast'))
       return
     }
     this.emit({
@@ -1778,7 +1834,7 @@ export class ReadingSpaceUiStore {
 
   openEdgeCompanionInBrowser = async (): Promise<EdgeCompanionStatus | null> => {
     if (!canUseLocalEdgeCompanion()) {
-      this.showToast('当前 Web 端无法打开本机 Edge 伴随页，可切换为系统本地语音或 AI 语音 API')
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.webEdgeUnsupportedToast'))
       return null
     }
     try {
@@ -1803,7 +1859,7 @@ export class ReadingSpaceUiStore {
     tts?: Partial<TtsEngineConfig> | null,
     ttsRate?: number | null,
     quickTemplates?: QuickQueryTemplate[] | null,
-    ttsVoices?: Array<{ id: string; name: string; lang: 'zh' | 'en'; gender: 'female' | 'male' }> | null,
+    ttsVoices?: Array<{ id: string; name: string; lang: 'zh' | 'en' | 'ja'; gender: 'female' | 'male' }> | null,
     extras?: {
       dshModels?: DshConfiguredModelOption[]
       dshDefaultRoute?: DshModelRoute | null
@@ -1813,6 +1869,7 @@ export class ReadingSpaceUiStore {
       quickQueryModelOverride?: DshModelRoute | null
       mindMapModelOverride?: DshModelRoute | null
       aiPrompts?: Partial<AiPromptsConfig> | null
+      noteOrganizer?: Partial<NoteOrganizerSettings> | null
       audioQueueAutoContinue?: boolean
       didaEnabled?: boolean
       didaAutoSync?: boolean
@@ -1844,8 +1901,12 @@ export class ReadingSpaceUiStore {
       pomodoroSoundEnabled?: boolean
       uiSkin?: RsSkinId
       heatmapPalette?: HeatmapPaletteId
+      language?: LanguagePreference
     },
   ): void => {
+    if (extras?.language) {
+      i18nStore.setPreference(extras.language)
+    }
     const mergedTts: TtsEngineConfig = {
       ...(this.state.ttsConfig ?? CLIENT_DEFAULT_TTS_CONFIG),
       ...(tts && typeof tts === 'object' ? tts : {}),
@@ -1884,6 +1945,9 @@ export class ReadingSpaceUiStore {
       ...(extras?.aiPrompts
         ? { aiPrompts: { ...this.state.aiPrompts, ...extras.aiPrompts } }
         : {}),
+      ...(extras?.noteOrganizer
+        ? { noteOrganizer: normalizeNoteOrganizerSettings(extras.noteOrganizer, this.state.noteOrganizer) }
+        : {}),
       ...(extras?.audioQueueAutoContinue !== undefined
         ? { audioQueueAutoContinue: Boolean(extras.audioQueueAutoContinue) }
         : {}),
@@ -1921,6 +1985,7 @@ export class ReadingSpaceUiStore {
         : {}),
       ...(extras?.uiSkin ? { uiSkin: extras.uiSkin } : {}),
       ...(extras?.heatmapPalette ? { heatmapPalette: extras.heatmapPalette } : {}),
+      ...(extras?.language ? { language: extras.language } : {}),
     })
   }
 
@@ -1937,7 +2002,11 @@ export class ReadingSpaceUiStore {
 
   setHighlightViewMode = (mode: ArchiveViewMode, persist = true): void => {
     if (this.state.highlightViewMode !== mode) this.emit({ highlightViewMode: mode })
-    if (persist) void rsApi.updateConfig({ highlightViewMode: mode }).catch(() => this.showToast('未能保存摘录视图设置'))
+    if (persist) {
+      void rsApi
+        .updateConfig({ highlightViewMode: mode })
+        .catch(() => this.showToast(translate(getResolvedLocale(), 'about.runtime.highlightViewSaveFailed')))
+    }
   }
 
   setArchiveCardStyle = (style: ArchiveCardStyle, persist = true): void => {
@@ -2141,6 +2210,20 @@ export class ReadingSpaceUiStore {
       readerFocusQuote: focusQuote ?? null,
       readerPageTarget: null,
     })
+  }
+
+  navigateToEssenceDoc = (archiveId: string, focusQuote?: string): void => {
+    const clean = archiveId.trim()
+    if (!clean) return
+    this.navigateToReader(`essence:${clean}`, focusQuote)
+  }
+
+  setNoteOrganizer = (settings: NoteOrganizerSettings): void => {
+    this.emit({ noteOrganizer: normalizeNoteOrganizerSettings(settings, this.state.noteOrganizer) })
+  }
+
+  setNoteOrganizerEnv = (env: NoteOrganizerEnvStatus | null): void => {
+    this.emit({ noteOrganizerEnv: env })
   }
 
   navigateToBookHighlights = (archiveId: string | null): void => {
@@ -2436,6 +2519,36 @@ export class ReadingSpaceUiStore {
     this.emit({ toastMessage: null })
   }
 
+  setActiveQueryLookupMark = (mark: LookupMarkRecord | null): void => {
+    const prev = this.state.activeQueryLookupMark
+    if (
+      prev?.id === mark?.id &&
+      prev?.inVocabBook === mark?.inVocabBook &&
+      prev?.updatedAt === mark?.updatedAt
+    ) {
+      return
+    }
+    this.emit({ activeQueryLookupMark: mark })
+  }
+
+  showLookupUndoBanner = (label: string, records: LookupMarkRecord[], filePath?: string): void => {
+    if (!records.length) return
+    if (this.lookupUndoTimer) clearTimeout(this.lookupUndoTimer)
+    this.emit({ lookupUndoBanner: { label, records, filePath } })
+    this.lookupUndoTimer = setTimeout(() => {
+      this.lookupUndoTimer = null
+      this.emit({ lookupUndoBanner: null })
+    }, 5000)
+  }
+
+  dismissLookupUndoBanner = (): void => {
+    if (this.lookupUndoTimer) clearTimeout(this.lookupUndoTimer)
+    this.lookupUndoTimer = null
+    if (this.state.lookupUndoBanner) {
+      this.emit({ lookupUndoBanner: null })
+    }
+  }
+
   // ── Pomodoro Focus Timer (Runs persistently across Home, Reader, and Chat!) ──
 
   private clearPomodoroTimer(): void {
@@ -2510,7 +2623,9 @@ export class ReadingSpaceUiStore {
         ])
           .then(() => this.bumpRefresh())
           .catch(() => {})
-        this.showToast(`已完成 1 个番茄专注（+${goals.focusMinutes} 分钟）！休息一下吧`)
+        this.showToast(
+          translate(getResolvedLocale(), 'about.runtime.pomodoroFocusDone', { minutes: goals.focusMinutes }),
+        )
       } else {
         if (this.state.pomodoroSoundEnabled) {
           playGentlePomodoroChime()
@@ -2524,7 +2639,7 @@ export class ReadingSpaceUiStore {
             running: false,
           },
         })
-        this.showToast('休息结束，随时开启下一轮专注阅读')
+        this.showToast(translate(getResolvedLocale(), 'about.runtime.pomodoroBreakDone'))
       }
     }, 1000)
   }
@@ -2580,7 +2695,7 @@ export class ReadingSpaceUiStore {
       ? rawTrack.sentences
       : splitTextIntoReadableSentences(rawTrack.text)
     if (sentences.length === 0 && !rawTrack.directAudioUrl) {
-      this.showToast('暂无可试听的文本')
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.noSampleAudioText'))
       return
     }
     const oneShotTrack: AudioTrack = {
@@ -2638,7 +2753,7 @@ export class ReadingSpaceUiStore {
       ? rawTrack.sentences
       : splitTextIntoReadableSentences(rawTrack.text)
     if (sentences.length === 0) {
-      this.showToast('当前内容暂无可朗读的正文语句')
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.noReadableSentences'))
       return
     }
     const track: AudioTrack = { ...rawTrack, sentences }
@@ -2680,11 +2795,11 @@ export class ReadingSpaceUiStore {
     if (sentences.length === 0) return
     const track: AudioTrack = { ...rawTrack, sentences }
     if (this.state.audioQueue.some((t) => t.id === track.id)) {
-      this.showToast(`已在朗读队列中：${track.title}`)
+      this.showToast(translate(getResolvedLocale(), 'about.runtime.alreadyInAudioQueue', { title: track.title }))
       return
     }
     this.emit({ audioQueue: [...this.state.audioQueue, track] })
-    this.showToast(`已加入朗读队列：《${track.title}》`)
+    this.showToast(translate(getResolvedLocale(), 'about.runtime.addedToAudioQueue', { title: track.title }))
   }
 
   togglePlayPause = (): void => {
@@ -2978,7 +3093,14 @@ export class ReadingSpaceUiStore {
       }
       audio.onerror = () => {
         if (token === this.playbackToken && this.state.isPlaying) {
-          this.notifyAndPlayFallback(track, sentences, index, token, '音频流解码异常', effectiveCfg.edgeVoice)
+          this.notifyAndPlayFallback(
+            track,
+            sentences,
+            index,
+            token,
+            translate(getResolvedLocale(), 'about.runtime.audioDecodeError'),
+            effectiveCfg.edgeVoice,
+          )
         }
       }
       await audio.play()
@@ -2987,7 +3109,7 @@ export class ReadingSpaceUiStore {
       const errMsg = err instanceof Error ? err.message : String(err)
       if (track.ttsConfigOverride) {
         this.emit({ isPlaying: false, isLoadingAudio: false })
-        this.showToast(`云端语音连接失败：${errMsg}`)
+        this.showToast(translate(getResolvedLocale(), 'about.runtime.cloudTtsFailed', { reason: errMsg }))
         return
       }
       this.notifyAndPlayFallback(track, sentences, index, token, errMsg, effectiveCfg.edgeVoice)
@@ -3015,7 +3137,9 @@ export class ReadingSpaceUiStore {
     const wasAlreadyFallback = this.state.ttsFallbackActive
     this.emit({ isLoadingAudio: false, ttsFallbackActive: true })
     if (!wasAlreadyFallback) {
-      this.showToast(`云端语音暂不可用（${reason.slice(0, 28)}），已无缝切换系统自然语音`)
+      this.showToast(
+        translate(getResolvedLocale(), 'about.runtime.cloudTtsFallback', { reason: reason.slice(0, 28) }),
+      )
     }
     this.playViaBrowserSpeechFallback(track, sentences, index, token, preferredEdgeVoice)
   }
@@ -3032,18 +3156,20 @@ export class ReadingSpaceUiStore {
       return
     }
     const sentence = sentences[index]
+    const kanaCount = (sentence.match(/[\u3040-\u30FF]/g) || []).length
     const cjkCount = (sentence.match(/[\u4e00-\u9fa5]/g) || []).length
     const latinWords = (sentence.match(/[A-Za-z]{2,}/g) || []).length
-    const isZh = cjkCount > 0 && !(cjkCount <= 2 && latinWords >= 6)
+    const isJa = kanaCount > 0
+    const isZh = !isJa && cjkCount > 0 && !(cjkCount <= 2 && latinWords >= 6)
     const utter = new SpeechSynthesisUtterance(sentence)
     utter.rate = Math.min(2.0, this.state.speechRate)
-    utter.lang = isZh ? 'zh-CN' : 'en-US'
+    utter.lang = isJa ? 'ja-JP' : isZh ? 'zh-CN' : 'en-US'
     try {
       const voices = window.speechSynthesis.getVoices?.() ?? []
-      const langPrefix = isZh ? 'zh' : 'en'
+      const langPrefix = isJa ? 'ja' : isZh ? 'zh' : 'en'
       const candidates = voices.filter((v) => v.lang?.toLowerCase().startsWith(langPrefix))
       const shortPreferred = (preferredEdgeVoice || '')
-        .replace(/^zh-CN-|^en-US-|Neural$/gi, '')
+        .replace(/^zh-CN-|^en-US-|^ja-JP-|Neural$/gi, '')
         .toLowerCase()
       if (candidates.length > 0) {
         const scoreVoice = (v: SpeechSynthesisVoice): number => {

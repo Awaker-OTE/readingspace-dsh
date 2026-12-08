@@ -17,6 +17,7 @@ import {
   type VisualReplyPlacement,
 } from '../../core/chat-shortcuts.ts'
 import type { ReadingSpacePluginConfig } from '../../core/types.ts'
+import { useI18n } from '../../i18n/index.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from '../icons.tsx'
 import type { ReadingSpaceUiState, ReadingSpaceUiStore } from '../state.ts'
 import { copyTextToClipboard } from './AboutAndContactSection.tsx'
@@ -34,60 +35,53 @@ const actionsStyle = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', 
 const fieldStyle = { boxSizing: 'border-box', width: '100%', minWidth: 0 } as const
 
 const INTEGRATION_SWITCHES = [
-  ['aliasesEnabled', '识别对话简写', '识别 RS、#rs 和自定义简写。'],
-  ['slashCommandEnabled', '显示 /rs 指令', '在 DSH 原生命令菜单显示 ReadingSpace。'],
-  ['panelsEnabled', '显示回答内操作面板', '显示当前和历史回答中的操作清单、表单和快捷操作。'],
-  ['toolsEnabled', '允许 AI 调用 ReadingSpace 工具', '允许模型查询或处理 ReadingSpace 中的资料。'],
+  ['aliasesEnabled', 'settings.chat.switchAliasesLabel', 'settings.chat.switchAliasesDesc'],
+  ['slashCommandEnabled', 'settings.chat.switchSlashLabel', 'settings.chat.switchSlashDesc'],
+  ['panelsEnabled', 'settings.chat.switchPanelsLabel', 'settings.chat.switchPanelsDesc'],
+  ['toolsEnabled', 'settings.chat.switchToolsLabel', 'settings.chat.switchToolsDesc'],
 ] as const
 
-const VISUAL_MODE_OPTIONS: ReadonlyArray<{
-  value: VisualReplyMode
-  label: string
-  icon: RsIconName
-  hint: string
-  tokenNotice: string
-}> = [
+const VISUAL_MODE_OPTIONS = [
   {
-    value: 'off',
-    label: '关闭',
-    icon: 'eyeOff',
-    hint: '停用可视化工具与系统指令，零额外 Token 开销。',
-    tokenNotice: '已移除可视化指令与工具定义，额外 Token 消耗为 0。',
+    value: 'off' as VisualReplyMode,
+    labelKey: 'settings.chat.visualModeOffLabel',
+    icon: 'eyeOff' as RsIconName,
+    hintKey: 'settings.chat.visualModeOffHint',
+    tokenNoticeKey: 'settings.chat.visualModeOffTokenNotice',
   },
   {
-    value: 'on_demand',
-    label: '按需生成',
-    icon: 'sparkles',
-    hint: '讲解概念、流程架构、对比分析或数据归纳时自动生成图表。',
-    tokenNotice:
-      'Token 用量参考：未画图的普通回答不产生额外输出（仅占约 950 输入 Tokens 且多命中前缀缓存）；触发绘图时，每张图表预计额外消耗约 600～2,500 输出 Tokens 并增加 1 次工具往返。',
+    value: 'on_demand' as VisualReplyMode,
+    labelKey: 'settings.chat.visualModeOnDemandLabel',
+    icon: 'sparkles' as RsIconName,
+    hintKey: 'settings.chat.visualModeOnDemandHint',
+    tokenNoticeKey: 'settings.chat.visualModeOnDemandTokenNotice',
   },
   {
-    value: 'always',
-    label: '每轮必带',
-    icon: 'charts',
-    hint: '每轮回答末尾均生成一张呼应正文的总结或结构图表。',
-    tokenNotice:
-      'Token 用量提醒：「每轮必带」会在每次回答末尾均调用工具绘图，每轮预计额外消耗约 600～2,500 输出 Tokens（开启思考模型时可能更高）并多 1 次请求往返；高频简短问答建议切回「按需生成」或按需关闭。',
+    value: 'always' as VisualReplyMode,
+    labelKey: 'settings.chat.visualModeAlwaysLabel',
+    icon: 'charts' as RsIconName,
+    hintKey: 'settings.chat.visualModeAlwaysHint',
+    tokenNoticeKey: 'settings.chat.visualModeAlwaysTokenNotice',
   },
-]
+] as const
 
-const VISUAL_PLACEMENT_OPTIONS: ReadonlyArray<{ value: VisualReplyPlacement; label: string; icon: RsIconName }> = [
-  { value: 'turn_tail', label: '对话回答末端', icon: 'messageSquare' },
-  { value: 'rs_panel', label: 'ReadingSpace 回答面板内', icon: 'layout' },
-  { value: 'sidebar_tab', label: '右侧栏「可视画布」Tab', icon: 'sidebar' },
-  { value: 'quick_hub', label: '顶栏「RS 快捷台」', icon: 'synapse' },
-]
+const VISUAL_PLACEMENT_OPTIONS = [
+  { value: 'turn_tail' as VisualReplyPlacement, labelKey: 'settings.chat.visualPlacementTurnTail', icon: 'messageSquare' as RsIconName },
+  { value: 'rs_panel' as VisualReplyPlacement, labelKey: 'settings.chat.visualPlacementRsPanel', icon: 'layout' as RsIconName },
+  { value: 'sidebar_tab' as VisualReplyPlacement, labelKey: 'settings.chat.visualPlacementSidebarTab', icon: 'sidebar' as RsIconName },
+  { value: 'quick_hub' as VisualReplyPlacement, labelKey: 'settings.chat.visualPlacementQuickHub', icon: 'synapse' as RsIconName },
+] as const
 
 const VISUAL_SWITCHES = [
-  ['visualAutoSaveHistory', '自动保存历史对话图表', '开启后，对话中生成的每张可视化卡片均自动归档至「全部历史」，重启或切换对话不丢失；关闭则仅保留手动收藏的图表。'],
-  ['visualAutoOpenSidebar', '新图表生成时自动弹开右侧边栏', '当主展示位置选为右侧栏时，新产出图表自动展开右侧「可视画布」Tab。'],
-  ['visualAutoOpenQuickHub', '新图表生成时自动打开 RS 快捷台', '当主展示位置选为快捷台时，新产出图表自动展开顶栏 RS 快捷台画布页。'],
-  ['visualShowHistory', '显示对话内已生成图表', '暂停后续生成时仍保留历史已画出的图表；关闭此项则隐藏对话内图表。'],
+  ['visualAutoSaveHistory', 'settings.chat.visualSwitchAutoSaveLabel', 'settings.chat.visualSwitchAutoSaveDesc'],
+  ['visualAutoOpenSidebar', 'settings.chat.visualSwitchAutoSidebarLabel', 'settings.chat.visualSwitchAutoSidebarDesc'],
+  ['visualAutoOpenQuickHub', 'settings.chat.visualSwitchAutoQuickHubLabel', 'settings.chat.visualSwitchAutoQuickHubDesc'],
+  ['visualShowHistory', 'settings.chat.visualSwitchShowHistoryLabel', 'settings.chat.visualSwitchShowHistoryDesc'],
 ] as const
 
 export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const current = ui.chatIntegration
   const settings = current ?? normalizeChatIntegration(config.chatIntegration)
   const descriptionId = useId()
@@ -99,9 +93,9 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
     setSaving(true)
     setError('')
     try {
-      await save({ chatIntegration: patch }, '已保存 DSH 对话集成设置')
+      await save({ chatIntegration: patch }, t('settings.chat.integrationSavedToast'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存对话集成设置失败')
+      setError(err instanceof Error ? err.message : t('settings.chat.integrationSaveFailed'))
     } finally {
       setSaving(false)
     }
@@ -109,19 +103,35 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
 
   const activeModeMeta =
     VISUAL_MODE_OPTIONS.find((m) => m.value === settings.visualReplyMode) ?? VISUAL_MODE_OPTIONS[1]
-  const activeModeHint = activeModeMeta.hint
+  const activeModeHint = t(activeModeMeta.hintKey)
   const isHighTokenMode = settings.visualReplyMode === 'always'
 
   return (
-    <section className="rs-card rs-chat-integration-settings" data-rs-settings-section="chat-integration" aria-label="DSH 对话集成" aria-busy={saving}>
-      <h3>DSH 对话集成</h3>
-      {INTEGRATION_SWITCHES.map(([key, label, description]) => (
-        <label className="rs-chat-integration-switch" key={key}>
-          <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
-          <input type="checkbox" role="switch" aria-label={label} aria-describedby={`${descriptionId}-${key}`}
-            checked={settings[key]} disabled={saving} onChange={(event) => void updatePatch({ [key]: event.target.checked })} />
-        </label>
-      ))}
+    <section
+      className="rs-card rs-chat-integration-settings"
+      data-rs-settings-section="chat-integration"
+      aria-label={t('settings.chat.integrationHeading')}
+      aria-busy={saving}
+    >
+      <h3>{t('settings.chat.integrationHeading')}</h3>
+      {INTEGRATION_SWITCHES.map(([key, labelKey, descKey]) => {
+        const label = t(labelKey)
+        const description = t(descKey)
+        return (
+          <label className="rs-chat-integration-switch" key={key}>
+            <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={label}
+              aria-describedby={`${descriptionId}-${key}`}
+              checked={settings[key]}
+              disabled={saving}
+              onChange={(event) => void updatePatch({ [key]: event.target.checked })}
+            />
+          </label>
+        )
+      })}
 
       <div
         style={{
@@ -134,32 +144,36 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <strong style={{ fontSize: 13.5 }}>可视化回复与图表</strong>
+            <strong style={{ fontSize: 13.5 }}>{t('settings.chat.visualHeading')}</strong>
             <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 2 }}>{activeModeHint}</div>
           </div>
-          <div className="rs-segmented" role="radiogroup" aria-label="可视化回复生成模式">
-            {VISUAL_MODE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                role="radio"
-                aria-checked={settings.visualReplyMode === opt.value}
-                aria-label={`可视化回复生成：${opt.label}`}
-                title={opt.hint}
-                disabled={saving}
-                className="rs-segmented-item"
-                data-active={settings.visualReplyMode === opt.value}
-                onClick={() => void updatePatch({ visualReplyMode: opt.value })}
-              >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={opt.label} size={12} />
-              </button>
-            ))}
+          <div className="rs-segmented" role="radiogroup" aria-label={t('settings.chat.visualModeGroupAria')}>
+            {VISUAL_MODE_OPTIONS.map((opt) => {
+              const optLabel = t(opt.labelKey)
+              const optHint = t(opt.hintKey)
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={settings.visualReplyMode === opt.value}
+                  aria-label={t('settings.chat.visualModeOptionAria', { label: optLabel })}
+                  title={optHint}
+                  disabled={saving}
+                  className="rs-segmented-item"
+                  data-active={settings.visualReplyMode === opt.value}
+                  onClick={() => void updatePatch({ visualReplyMode: opt.value })}
+                >
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={optLabel} size={12} />
+                </button>
+              )
+            })}
           </div>
         </div>
 
         <div
           role="note"
-          aria-label="可视化回复 Token 用量提示"
+          aria-label={t('settings.chat.visualTokenNoticeAria')}
           data-rs-visual-token-notice={settings.visualReplyMode}
           style={{
             display: 'flex',
@@ -186,64 +200,69 @@ export function ChatIntegrationSettingsView({ config, uiStore, save }: SettingsP
           >
             <RsIcon name="info" mode={ui.iconStyle} size={13.5} />
           </span>
-          <span>{activeModeMeta.tokenNotice}</span>
+          <span>{t(activeModeMeta.tokenNoticeKey)}</span>
         </div>
 
         <div style={{ display: 'grid', gap: 6 }}>
-          <span style={{ fontSize: 12.5, fontWeight: 600 }}>主展示位置（即时切换）</span>
-          <div style={actionsStyle} role="radiogroup" aria-label="可视化回复主展示位置">
+          <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('settings.chat.visualPlacementHeading')}</span>
+          <div style={actionsStyle} role="radiogroup" aria-label={t('settings.chat.visualPlacementGroupAria')}>
             {VISUAL_PLACEMENT_OPTIONS.map((opt) => {
               const active = settings.visualReplyPlacement === opt.value
+              const optLabel = t(opt.labelKey)
               return (
                 <button
                   key={opt.value}
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  aria-label={`主展示位置：${opt.label}`}
-                  title={`将可视化回复展示在：${opt.label}`}
+                  aria-label={t('settings.chat.visualPlacementOptionAria', { label: optLabel })}
+                  title={t('settings.chat.visualPlacementOptionTitle', { label: optLabel })}
                   disabled={saving}
                   className={`rs-btn ${active ? 'rs-btn-primary' : 'rs-btn-secondary'}`}
                   onClick={() => void updatePatch({ visualReplyPlacement: opt.value })}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={opt.label} size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={opt.icon} label={optLabel} size={12} />
                 </button>
               )
             })}
           </div>
         </div>
 
-        {VISUAL_SWITCHES.map(([key, label, description]) => (
-          <label className="rs-chat-integration-switch" key={key}>
-            <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={label}
-              aria-describedby={`${descriptionId}-${key}`}
-              checked={settings[key]}
-              disabled={saving}
-              onChange={(event) => void updatePatch({ [key]: event.target.checked })}
-            />
-          </label>
-        ))}
+        {VISUAL_SWITCHES.map(([key, labelKey, descKey]) => {
+          const label = t(labelKey)
+          const description = t(descKey)
+          return (
+            <label className="rs-chat-integration-switch" key={key}>
+              <span><strong>{label}</strong><span id={`${descriptionId}-${key}`}>{description}</span></span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={label}
+                aria-describedby={`${descriptionId}-${key}`}
+                checked={settings[key]}
+                disabled={saving}
+                onChange={(event) => void updatePatch({ [key]: event.target.checked })}
+              />
+            </label>
+          )
+        })}
 
         <div style={actionsStyle}>
           <SettingButton
             ui={ui}
-            label="打开右侧「可视画布」Tab"
+            label={t('settings.chat.openVisualSidebarBtn')}
             icon="sidebar"
             onClick={() => uiStore.openVisualChartsSidebar({ subTab: 'session' })}
           />
           <SettingButton
             ui={ui}
-            label="查看全部历史图表"
+            label={t('settings.chat.viewAllHistoryChartsBtn')}
             icon="clock"
             onClick={() => uiStore.navigateToVisualCharts({ subTab: 'history' })}
           />
           <SettingButton
             ui={ui}
-            label="管理收藏图表库"
+            label={t('settings.chat.manageSavedChartsBtn')}
             icon="charts"
             onClick={() => uiStore.navigateToVisualCharts({ subTab: 'saved' })}
           />
@@ -280,14 +299,15 @@ function SettingButton({ ui, label, icon, onClick, disabled, submit, name }: {
 
 export function ChatAliasSettings({ config, uiStore, save }: SettingsProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [draft, setDraft] = useState(() => normalizeChatAliases(config.chatAliases).join('\n'))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const entries = draft.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   const invalid = entries.find((entry) => !normalizeChatAlias(entry))
   const validation = invalid
-    ? '每个简写可用汉字、字母、数字、下划线或连字符，开头可加 #。'
-    : entries.length > MAX_CHAT_ALIASES ? `最多可保存 ${MAX_CHAT_ALIASES} 个简写。` : ''
+    ? t('settings.chat.aliasInvalidMsg')
+    : entries.length > MAX_CHAT_ALIASES ? t('settings.chat.aliasMaxMsg', { max: MAX_CHAT_ALIASES }) : ''
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -296,22 +316,22 @@ export function ChatAliasSettings({ config, uiStore, save }: SettingsProps) {
     setSaving(true)
     setError('')
     try {
-      await save({ chatAliases }, '已保存对话简写')
+      await save({ chatAliases }, t('settings.chat.aliasSavedToast'))
       setDraft(chatAliases.join('\n'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存对话简写失败')
+      setError(err instanceof Error ? err.message : t('settings.chat.aliasSaveFailed'))
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <form className="rs-card" aria-label="对话简写设置" onSubmit={(event) => void submit(event)} style={{ display: 'grid', gap: 8 }}>
-      <h3 style={{ fontSize: 14, margin: 0 }}>对话简写</h3>
-      <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>一行一个，大小写通用。可单独发送简写，也可以追加请求，例如「#rs 导入 PDF」。</div>
+    <form className="rs-card" aria-label={t('settings.chat.aliasSectionAria')} onSubmit={(event) => void submit(event)} style={{ display: 'grid', gap: 8 }}>
+      <h3 style={{ fontSize: 14, margin: 0 }}>{t('settings.chat.aliasHeading')}</h3>
+      <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>{t('settings.chat.aliasHint')}</div>
       <textarea
         className="rs-input"
-        aria-label="对话简写"
+        aria-label={t('settings.chat.aliasHeading')}
         value={draft}
         rows={3}
         maxLength={1600}
@@ -322,8 +342,8 @@ export function ChatAliasSettings({ config, uiStore, save }: SettingsProps) {
       />
       {(validation || error) && <div role="alert" style={{ color: 'var(--rs-danger)' }}>{validation || error}</div>}
       <div style={actionsStyle}>
-        <SettingButton ui={ui} label="保存对话简写" icon="save" submit disabled={Boolean(validation) || saving} />
-        <SettingButton ui={ui} label="恢复默认简写" icon="refresh" disabled={saving} onClick={() => setDraft(DEFAULT_CHAT_ALIASES.join('\n'))} />
+        <SettingButton ui={ui} label={t('settings.chat.aliasSaveBtn')} icon="save" submit disabled={Boolean(validation) || saving} />
+        <SettingButton ui={ui} label={t('settings.chat.aliasResetBtn')} icon="refresh" disabled={saving} onClick={() => setDraft(DEFAULT_CHAT_ALIASES.join('\n'))} />
       </div>
     </form>
   )
@@ -331,6 +351,7 @@ export function ChatAliasSettings({ config, uiStore, save }: SettingsProps) {
 
 export function ChatPromptDirectorySettings({ config, uiStore, save }: SettingsProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [entries, setEntries] = useState(() => normalizeChatPrompts(config.chatPrompts))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -357,10 +378,10 @@ export function ChatPromptDirectorySettings({ config, uiStore, save }: SettingsP
     setSaving(true)
     setError('')
     try {
-      await save({ chatPrompts }, '已保存对话提示词目录')
+      await save({ chatPrompts }, t('settings.chat.promptsSavedToast'))
       setEntries(chatPrompts)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存提示词失败')
+      setError(err instanceof Error ? err.message : t('settings.chat.promptsSaveFailed'))
     } finally {
       setSaving(false)
     }
@@ -369,25 +390,25 @@ export function ChatPromptDirectorySettings({ config, uiStore, save }: SettingsP
   async function copy(text: string) {
     try {
       await copyTextToClipboard(text)
-      uiStore.showToast('已复制提示词')
+      uiStore.showToast(t('settings.chat.promptsCopiedToast'))
     } catch {
-      uiStore.showToast('无法访问剪贴板，请选中正文复制')
+      uiStore.showToast(t('settings.chat.promptsClipboardDeniedToast'))
     }
   }
 
   return (
-    <form className="rs-card" data-rs-settings-section="chat-prompts" aria-label="对话提示词目录设置" onSubmit={(event) => void submit(event)} style={{ display: 'grid', gap: 10 }}>
-      <h3 style={{ fontSize: 14, margin: 0 }}>对话提示词目录</h3>
-      <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>启用的条目保存后会出现在 /rs 和回答里的「提示词」中。</div>
+    <form className="rs-card" data-rs-settings-section="chat-prompts" aria-label={t('settings.chat.promptsSectionAria')} onSubmit={(event) => void submit(event)} style={{ display: 'grid', gap: 10 }}>
+      <h3 style={{ fontSize: 14, margin: 0 }}>{t('settings.chat.promptsHeading')}</h3>
+      <div style={{ fontSize: 12, color: 'var(--rs-ink-3)' }}>{t('settings.chat.promptsHint')}</div>
       <div style={actionsStyle}>
-        <SettingButton ui={ui} label="新增提示词" icon="plus" disabled={saving || !canAdd} onClick={add} />
-        <SettingButton ui={ui} label="恢复默认提示词" icon="refresh" disabled={saving} onClick={() => setEntries(restoreChatPromptDefaults)} />
-        <SettingButton ui={ui} label="保存对话提示词" icon="save" disabled={saving || !valid} submit />
+        <SettingButton ui={ui} label={t('settings.chat.promptsAddBtn')} icon="plus" disabled={saving || !canAdd} onClick={add} />
+        <SettingButton ui={ui} label={t('settings.chat.promptsResetBtn')} icon="refresh" disabled={saving} onClick={() => setEntries(restoreChatPromptDefaults)} />
+        <SettingButton ui={ui} label={t('settings.chat.promptsSaveBtn')} icon="save" disabled={saving || !valid} submit />
       </div>
       {error && <div role="alert" style={{ color: 'var(--rs-danger)' }}>{error}</div>}
-      {entries.length === 0 && <div style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>暂无提示词，可以新增或恢复默认。</div>}
+      {entries.length === 0 && <div style={{ color: 'var(--rs-ink-3)', fontSize: 12 }}>{t('settings.chat.promptsEmptyHint')}</div>}
       {entries.map(({ id, title, text, enabled }) => {
-        const name = title.trim() || '新提示词'
+        const name = title.trim() || t('settings.chat.promptsUntitled')
         return (
           <div
             key={id}
@@ -397,8 +418,8 @@ export function ChatPromptDirectorySettings({ config, uiStore, save }: SettingsP
             <div style={actionsStyle}>
               <input
                 className="rs-input"
-                aria-label="提示词标题"
-                placeholder="标题"
+                aria-label={t('settings.chat.promptsTitleAria')}
+                placeholder={t('settings.chat.promptsTitlePlaceholder')}
                 maxLength={MAX_CHAT_PROMPT_TITLE}
                 required
                 value={title}
@@ -407,17 +428,29 @@ export function ChatPromptDirectorySettings({ config, uiStore, save }: SettingsP
                 style={{ flex: '1 1 180px', minWidth: 0 }}
               />
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <input type="checkbox" aria-label={`启用${name}`} checked={enabled} disabled={saving}
-                  onChange={(event) => edit(id, { enabled: event.target.checked })} />启用
+                <input
+                  type="checkbox"
+                  aria-label={t('settings.chat.promptsEnableAria', { name })}
+                  checked={enabled}
+                  disabled={saving}
+                  onChange={(event) => edit(id, { enabled: event.target.checked })}
+                />
+                {t('common.action.enable')}
               </label>
-              <SettingButton ui={ui} label="复制" name={`复制${name}`} icon="copy" disabled={!text.trim()} onClick={() => void copy(text)} />
-              <SettingButton ui={ui} label="删除" name={`删除${name}`} icon="trash" disabled={saving}
-                onClick={() => setEntries((current) => current.filter((entry) => entry.id !== id))} />
+              <SettingButton ui={ui} label={t('common.action.copy')} name={t('settings.chat.promptsCopyAria', { name })} icon="copy" disabled={!text.trim()} onClick={() => void copy(text)} />
+              <SettingButton
+                ui={ui}
+                label={t('common.action.delete')}
+                name={t('settings.chat.promptsDeleteAria', { name })}
+                icon="trash"
+                disabled={saving}
+                onClick={() => setEntries((current) => current.filter((entry) => entry.id !== id))}
+              />
             </div>
             <textarea
               className="rs-input"
-              aria-label="提示词正文"
-              placeholder="填到对话里的提示词"
+              aria-label={t('settings.chat.promptsBodyAria')}
+              placeholder={t('settings.chat.promptsBodyPlaceholder')}
               rows={2}
               maxLength={MAX_CHAT_PROMPT_TEXT}
               required

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import type { AnnotationStyle, HighlightColor, OptimizedHighlight } from '../../core/types.ts'
+import { resolveHighlightColorLabel } from '../../core/highlight-palette.ts'
+import type { AnnotationStyle, HighlightColor, LookupMarkRecord, OptimizedHighlight } from '../../core/types.ts'
+import { useI18n } from '../../i18n/index.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import {
   DEFAULT_HIGHLIGHT_PALETTE,
@@ -30,12 +32,15 @@ export interface SelectionToolbarProps {
   anchorRect: RectLike | null
   selectedText: string
   existingHighlight?: OptimizedHighlight | null
+  existingLookupMark?: LookupMarkRecord | null
   onCreateHighlight: (color: HighlightColor, style: AnnotationStyle) => Promise<void> | void
   onUpdateHighlight?: (
     hl: OptimizedHighlight,
     patch: { color?: HighlightColor; style?: AnnotationStyle; comment?: string },
   ) => Promise<void> | void
   onDeleteHighlight?: (hl: OptimizedHighlight) => Promise<void> | void
+  onDeleteLookupMark?: (mark: LookupMarkRecord) => Promise<void> | void
+  onDeleteBoth?: (hl: OptimizedHighlight, mark: LookupMarkRecord) => Promise<void> | void
   onQuickQuery: (preset?: { templateId?: string; engine?: 'fast-llm' | 'dsh-agent' }) => void
   onAttachMindMap: (existingHl?: OptimizedHighlight | null) => Promise<void> | void
   onAddToSynapse: (text: string) => Promise<void> | void
@@ -99,9 +104,12 @@ export function SelectionToolbar({
   anchorRect,
   selectedText,
   existingHighlight,
+  existingLookupMark,
   onCreateHighlight,
   onUpdateHighlight,
   onDeleteHighlight,
+  onDeleteLookupMark,
+  onDeleteBoth,
   onQuickQuery,
   onAttachMindMap,
   onAddToSynapse,
@@ -112,6 +120,7 @@ export function SelectionToolbar({
   onClose,
 }: SelectionToolbarProps) {
   ensureRsThemeStyles()
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
 
@@ -123,6 +132,7 @@ export function SelectionToolbar({
   )
   const [commentOpen, setCommentOpen] = useState(false)
   const [commentDraft, setCommentDraft] = useState('')
+  const [deleteAllMenuOpen, setDeleteAllMenuOpen] = useState(false)
   const pillRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number; placement: 'above' | 'below' }>({
     left: -9999,
@@ -137,7 +147,8 @@ export function SelectionToolbar({
     }
     setCommentOpen(false)
     setCommentDraft('')
-  }, [existingHighlight, mode, selectedText])
+    setDeleteAllMenuOpen(false)
+  }, [existingHighlight, existingLookupMark, mode, selectedText])
 
   const computePosition = useCallback(() => {
     if (!anchorRect || typeof window === 'undefined') return
@@ -214,21 +225,50 @@ export function SelectionToolbar({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
-    const handlePointerDown = (e: MouseEvent) => {
-      if (pillRef.current && pillRef.current.contains(e.target as Node)) return
-      if (mode === 'edit') onClose()
+    const handlePointerDown = (e: PointerEvent | MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null
+      if (pillRef.current && targetEl && pillRef.current.contains(targetEl)) return
+      if (targetEl?.closest?.('[data-rs-keep-selection-toolbar="true"]')) return
+      onClose()
+    }
+    const handleSelectionChange = () => {
+      if (mode !== 'create' || commentOpen) return
+      const activeEl = document.activeElement
+      if (activeEl && pillRef.current?.contains(activeEl)) return
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        onClose()
+      }
     }
     document.addEventListener('keydown', handleKey)
-    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    document.addEventListener('mousedown', handlePointerDown, true)
+    document.addEventListener('selectionchange', handleSelectionChange)
     return () => {
       document.removeEventListener('keydown', handleKey)
-      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('pointerdown', handlePointerDown, true)
+      document.removeEventListener('mousedown', handlePointerDown, true)
+      document.removeEventListener('selectionchange', handleSelectionChange)
     }
-  }, [anchorRect, mode, onClose])
+  }, [anchorRect, mode, commentOpen, onClose])
 
   if (!anchorRect || typeof document === 'undefined') return null
-  const effectiveText = (existingHighlight?.content || selectedText || '').trim()
+  const effectiveText = (existingHighlight?.content || existingLookupMark?.term || selectedText || '').trim()
   if (!effectiveText) return null
+  const hasDeletableHighlight = Boolean(existingHighlight && onDeleteHighlight)
+  const hasDeletableLookup = Boolean(existingLookupMark && onDeleteLookupMark)
+  const hasBothDeletable = hasDeletableHighlight && hasDeletableLookup
+
+  const handleDeleteAllOverlap = async () => {
+    setDeleteAllMenuOpen(false)
+    if (!existingHighlight || !existingLookupMark) return
+    if (onDeleteBoth) {
+      await onDeleteBoth(existingHighlight, existingLookupMark)
+    } else {
+      await onDeleteHighlight?.(existingHighlight)
+      await onDeleteLookupMark?.(existingLookupMark)
+    }
+  }
 
   const handleColorDotClick = async (color: HighlightColor) => {
     setActiveColor(color)
@@ -260,7 +300,7 @@ export function SelectionToolbar({
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(effectiveText)
-      uiStore.showToast('已复制选中文本')
+      uiStore.showToast(t('reader.selection.copiedToast'))
     }
     onClose()
   }
@@ -269,11 +309,13 @@ export function SelectionToolbar({
     ? ui.buttonDisplayMode === 'icon' ? 1 : 3
     : ui.selectionToolbarRows
 
+  const maxSwatchChars = locale === 'zh-CN' ? 4 : locale === 'ja' ? 6 : 16
+
   return createPortal(
     <div
       className="rs-root rs-controls-compact rs-mini-panel-card"
       role="toolbar"
-      aria-label="ReadingSpace 划词工具栏"
+      aria-label={t('reader.selection.toolbarAria')}
       data-rs-skin={ui.uiSkin}
       data-rs-theme={ui.theme}
       data-rs-scheme={resolvedScheme}
@@ -302,11 +344,12 @@ export function SelectionToolbar({
         flexDirection: 'column',
         gap: 6,
         maxHeight: 'calc(100dvh - 20px)',
-        overflowY: 'auto',
+        overflowY: deleteAllMenuOpen ? 'visible' : 'auto',
         width: 'max-content',
         boxSizing: 'border-box',
         maxWidth: rows === 1 ? 'calc(100vw - 20px)' : 'min(480px, calc(100vw - 20px))',
         userSelect: 'none',
+        transition: 'left 130ms ease-out, top 130ms ease-out',
       }}
     >
       <div className="rs-selection-layout">
@@ -319,15 +362,23 @@ export function SelectionToolbar({
                   const c = item.id
                   const selected = activeColor === c
                   const cTok = resolveColorToken(c, ui.colorLabels)
-                  const swatchLabel = item.label || cTok.label
+                  const swatchLabel = resolveHighlightColorLabel(c, item.label || cTok.label, locale)
+                  const swatchDisplay =
+                    swatchLabel.length > maxSwatchChars
+                      ? `${swatchLabel.slice(0, maxSwatchChars - 1).trimEnd()}…`
+                      : swatchLabel
+                  const swatchHint =
+                    mode === 'edit'
+                      ? t('reader.selection.colorSwitchTitle', { label: swatchLabel })
+                      : t('reader.selection.colorCreateTitle', { label: swatchLabel })
                   const showDot = ui.buttonDisplayMode !== 'text'
                   const showText = ui.buttonDisplayMode !== 'icon'
                   return (
                     <button
                       key={c}
                       type="button"
-                      aria-label={`${mode === 'edit' ? '切换为' : '一键高亮：'}${swatchLabel}`}
-                      title={`${mode === 'edit' ? '切换为' : '一键高亮：'}${swatchLabel}`}
+                      aria-label={swatchHint}
+                      title={swatchHint}
                       onClick={() => void handleColorDotClick(c)}
                       style={
                         ui.buttonDisplayMode === 'icon'
@@ -372,7 +423,7 @@ export function SelectionToolbar({
                           }}
                         />
                       )}
-                      {showText && <span>{swatchLabel.slice(0, 4)}</span>}
+                      {showText && <span>{swatchDisplay}</span>}
                     </button>
                   )
                 })}
@@ -383,9 +434,9 @@ export function SelectionToolbar({
             {isToolbarItemVisible(ui, 'selection-toolbar', 'styles') &&
               (
                 [
-                  ['highlight', 'highlighter', '高亮'],
-                  ['underline', 'underline', '下划'],
-                  ['wavy', 'wavy', '波浪'],
+                  ['highlight', 'highlighter', t('reader.style.highlightShort')],
+                  ['underline', 'underline', t('reader.style.underlineShort')],
+                  ['wavy', 'wavy', t('reader.style.wavyShort')],
                 ] as const
               ).map(([st, icon, label]) => (
                 <button
@@ -394,28 +445,181 @@ export function SelectionToolbar({
                   className="rs-btn rs-btn-pill"
                   data-active={activeStyle === st ? 'true' : 'false'}
                   aria-label={label}
-                  title={`${mode === 'edit' ? '切换线型：' : '创建'}${label}`}
+                  title={
+                    mode === 'edit' && existingHighlight
+                      ? t('reader.selection.styleSwitchTitle', { label })
+                      : t('reader.selection.styleCreateTitle', { label })
+                  }
                   onClick={() => void handleStyleClick(st)}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
                   <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={icon} label={label} size={12} />
                 </button>
               ))}
+
+            {(hasDeletableHighlight || hasDeletableLookup) && (
+              <div
+                style={{
+                  position: 'relative',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  marginLeft: 3,
+                  paddingLeft: 5,
+                  borderLeft: '1px solid var(--rs-border)',
+                }}
+              >
+                {hasDeletableHighlight && existingHighlight && onDeleteHighlight && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label={t('reader.selection.deleteHighlightAria')}
+                    title={
+                      hasBothDeletable
+                        ? t('reader.selection.deleteHighlightKeepLookupTitle')
+                        : t('reader.selection.deleteHighlightTitle')
+                    }
+                    onClick={() => {
+                      setDeleteAllMenuOpen(false)
+                      void onDeleteHighlight(existingHighlight)
+                    }}
+                    style={{ padding: '4px 6px', fontSize: 11.5, color: 'var(--rs-danger)' }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="highlighterSlash"
+                      label={t('reader.selection.deleteHighlightShort')}
+                      size={13}
+                    />
+                  </button>
+                )}
+
+                {hasDeletableLookup && existingLookupMark && onDeleteLookupMark && (
+                  <button
+                    type="button"
+                    className="rs-btn rs-btn-ghost"
+                    aria-label={t('reader.selection.deleteLookupAria')}
+                    title={
+                      hasBothDeletable
+                        ? t('reader.selection.deleteLookupKeepHighlightTitle')
+                        : t('reader.selection.deleteLookupTitle')
+                    }
+                    onClick={() => {
+                      setDeleteAllMenuOpen(false)
+                      void onDeleteLookupMark(existingLookupMark)
+                    }}
+                    style={{ padding: '4px 6px', fontSize: 11.5, color: 'var(--rs-accent)' }}
+                  >
+                    <RsBtnLabel
+                      mode={ui.buttonDisplayMode}
+                      iconStyle={ui.iconStyle}
+                      icon="dictBookDelete"
+                      label={t('reader.selection.deleteLookupShort')}
+                      size={13.5}
+                    />
+                  </button>
+                )}
+
+                {hasBothDeletable && existingHighlight && existingLookupMark && (
+                  <>
+                    <button
+                      type="button"
+                      className="rs-btn rs-btn-ghost"
+                      aria-label={t('reader.selection.moreDeleteAria')}
+                      aria-expanded={deleteAllMenuOpen}
+                      title={t('reader.selection.moreDeleteTitle')}
+                      onClick={() => setDeleteAllMenuOpen((v) => !v)}
+                      style={{
+                        padding: '4px 3px',
+                        minWidth: 18,
+                        fontSize: 11,
+                        color: deleteAllMenuOpen ? 'var(--rs-danger)' : 'var(--rs-ink-2)',
+                      }}
+                    >
+                      <RsIcon name="chevronDown" mode={ui.iconStyle} size={11.5} />
+                    </button>
+
+                    {deleteAllMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label={t('reader.selection.overlapDeleteMenuAria')}
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 6px)',
+                          right: 0,
+                          minWidth: 214,
+                          padding: 6,
+                          borderRadius: 10,
+                          background: 'var(--rs-surface)',
+                          border: '1px solid var(--rs-border-strong)',
+                          boxShadow: 'var(--rs-shadow-pop, 0 12px 30px rgba(0,0,0,0.2))',
+                          zIndex: 10260,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="rs-btn rs-btn-ghost"
+                          aria-label={t('reader.selection.deleteAllLabel')}
+                          title={t('reader.selection.deleteAllTitle')}
+                          onClick={() => void handleDeleteAllOverlap()}
+                          style={{
+                            justifyContent: 'flex-start',
+                            padding: '6px 8px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: 'var(--rs-danger)',
+                            width: '100%',
+                          }}
+                        >
+                          <RsBtnLabel
+                            mode="both"
+                            iconStyle={ui.iconStyle}
+                            icon="trash"
+                            label={t('reader.selection.deleteAllLabel')}
+                            size={12.5}
+                          />
+                        </button>
+                        <div
+                          style={{
+                            padding: '3px 8px 2px',
+                            borderTop: '1px solid var(--rs-border)',
+                            fontSize: 11,
+                            color: 'var(--rs-ink-3)',
+                            lineHeight: 1.45,
+                            whiteSpace: 'normal',
+                          }}
+                        >
+                          {t('reader.selection.deleteAllPreview', {
+                            highlight: `${existingHighlight.content.slice(0, 14)}${existingHighlight.content.length > 14 ? '…' : ''}`,
+                            term: `${existingLookupMark.term.slice(0, 14)}${existingLookupMark.term.length > 14 ? '…' : ''}`,
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <div className="rs-selection-row rs-selection-analysis">
             <div className="rs-selection-query">
 
-              {/* Deduplicated AI Actions: `[快解]` (`lightbulb`), `[快译]` (`translate`), `[词典]` (`dictionary`) */}
+              {/* Deduplicated AI Actions: Explain (`lightbulb`), Translate (`translate`), Dict (`dictionary`) */}
               {isToolbarItemVisible(ui, 'selection-toolbar', 'explain') && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
-                  aria-label="快解"
-                  title="快速解释（打开 AI 速查浮窗，可切换词典、句法、全库关联）"
+                  aria-label={t('reader.selection.explainLabel')}
+                  title={t('reader.selection.explainTitle')}
                   onClick={() => onQuickQuery({ templateId: 'quick-explain', engine: 'fast-llm' })}
                   style={{ padding: '4px 9px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="快解" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label={t('reader.selection.explainLabel')} size={12} />
                 </button>
               )}
 
@@ -423,12 +627,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="快译"
-                  title="一键双语快译"
+                  aria-label={t('reader.selection.translateLabel')}
+                  title={t('reader.selection.translateTitle')}
                   onClick={() => onQuickQuery({ templateId: 'quick-translate', engine: 'fast-llm' })}
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label="快译" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label={t('reader.selection.translateLabel')} size={12} />
                 </button>
               )}
 
@@ -436,12 +640,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="词典"
-                  title="在线词典与 AI 单词详解（支持有道词典、Bing 词典、AI 词典）"
+                  aria-label={t('reader.selection.dictLabel')}
+                  title={t('reader.selection.dictTitle')}
                   onClick={() => onQuickQuery({ templateId: 'word-detail', engine: 'fast-llm' })}
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label="词典" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label={t('reader.selection.dictLabel')} size={12} />
                 </button>
               )}
 
@@ -449,24 +653,24 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="句法"
-                  title="拆解选中文字的句法结构"
+                  aria-label={t('reader.selection.syntaxLabel')}
+                  title={t('reader.selection.syntaxTitle')}
                   onClick={() => onQuickQuery({ templateId: 'syntax-tree', engine: 'fast-llm' })}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label="句法" />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label={t('reader.selection.syntaxLabel')} />
                 </button>
               )}
             </div>
             <div className="rs-selection-actions">
 
-              {mode === 'edit' && (
+              {mode === 'edit' && existingHighlight && (
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
                   data-active={commentOpen ? 'true' : 'false'}
-                  aria-label="批注"
-                  title="编辑批注并联动展开定位页边批注卡片"
+                  aria-label={t('reader.selection.noteLabel')}
+                  title={t('reader.selection.noteTitle')}
                   onClick={() => {
                     const next = !commentOpen
                     setCommentOpen(next)
@@ -474,7 +678,7 @@ export function SelectionToolbar({
                   }}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="批注" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label={t('reader.selection.noteLabel')} size={11.5} />
                 </button>
               )}
 
@@ -483,12 +687,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="剪藏"
-                  title="将选中片段剪藏为独立文献入库"
+                  aria-label={t('reader.selection.clipLabel')}
+                  title={t('reader.selection.clipTitle')}
                   onClick={() => void onClipSelection(effectiveText)}
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clip" label="剪藏" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="clip" label={t('reader.selection.clipLabel')} size={12} />
                 </button>
               )}
 
@@ -496,12 +700,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="导图"
-                  title="幂等加入思维导图并打开导图浮窗"
+                  aria-label={t('reader.selection.mindLabel')}
+                  title={t('reader.selection.mindTitle')}
                   onClick={() => void onAttachMindMap(existingHighlight)}
                   style={{ padding: '4px 8px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label={t('reader.selection.mindLabel')} size={12} />
                 </button>
               )}
 
@@ -509,8 +713,8 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="定点流转"
-                  title="定点挂入指定导图节点，或流转至文献批注、闪念待办、速记板"
+                  aria-label={t('reader.selection.transferAria')}
+                  title={t('reader.selection.transferTitle')}
                   onClick={() => {
                     uiStore.openTransferModal(
                       {
@@ -532,7 +736,7 @@ export function SelectionToolbar({
                   }}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="流转" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('reader.selection.transferLabel')} size={11.5} />
                 </button>
               )}
 
@@ -540,12 +744,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="加入速记"
-                  title="加入速记"
+                  aria-label={t('reader.selection.synapseAria')}
+                  title={t('reader.selection.synapseTitle')}
                   onClick={() => void onAddToSynapse(effectiveText)}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label={t('reader.selection.synapseLabel')} size={11.5} />
                 </button>
               )}
 
@@ -553,12 +757,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="朗读"
-                  title="流式朗读选段"
+                  aria-label={t('reader.selection.speakLabel')}
+                  title={t('reader.selection.speakTitle')}
                   onClick={() => onSpeakText(effectiveText)}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('reader.selection.speakLabel')} size={12} />
                 </button>
               )}
 
@@ -566,8 +770,8 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="引用"
-                  title="作为引用填入 DeepSeek 对话输入框"
+                  aria-label={t('reader.selection.quoteLabel')}
+                  title={t('reader.selection.quoteTitle')}
                   onClick={() => onInsertReference(effectiveText)}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
@@ -575,7 +779,7 @@ export function SelectionToolbar({
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="quote"
-                    label="引用"
+                    label={t('reader.selection.quoteLabel')}
                     size={12}
                   />
                 </button>
@@ -585,25 +789,12 @@ export function SelectionToolbar({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="复制"
-                  title="复制原文"
+                  aria-label={t('reader.selection.copyLabel')}
+                  title={t('reader.selection.copyTitle')}
                   onClick={handleCopy}
                   style={{ padding: '4px 7px', fontSize: 11.5 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
-                </button>
-              )}
-
-              {mode === 'edit' && existingHighlight && onDeleteHighlight && (
-                <button
-                  type="button"
-                  className="rs-btn rs-btn-ghost"
-                  aria-label="删除"
-                  title="删除此高亮卡片"
-                  onClick={() => void onDeleteHighlight(existingHighlight)}
-                  style={{ padding: '4px 6px', fontSize: 11.5, color: 'var(--rs-danger)' }}
-                >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label={t('reader.selection.copyLabel')} size={11.5} />
                 </button>
               )}
             </div>
@@ -613,22 +804,22 @@ export function SelectionToolbar({
         <ToolbarCustomizer
           uiStore={uiStore}
           toolbarId="selection-toolbar"
-          title="划词工具栏设置"
+          title={t('reader.selection.customizerTitle')}
           compact
           items={[
-            { key: 'palette', label: '颜色圆点栏' },
-            { key: 'styles', label: '线型 (高亮/下划/波浪)' },
-            { key: 'explain', label: '快解' },
-            { key: 'translate', label: '快译' },
-            { key: 'dictionary', label: '词典' },
-            { key: 'syntax', label: '句法' },
-            ...(onClipSelection ? [{ key: 'clip', label: '剪藏' }] : []),
-            { key: 'mind', label: '导图' },
-            { key: 'transfer', label: '定点流转' },
-            { key: 'synapse', label: '速记' },
-            { key: 'speak', label: '朗读' },
-            { key: 'quote', label: '引用' },
-            { key: 'copy', label: '复制' },
+            { key: 'palette', label: t('workbench.toolbars.registry.selectionPalette') },
+            { key: 'styles', label: t('workbench.toolbars.registry.selectionStyles') },
+            { key: 'explain', label: t('workbench.toolbars.registry.selectionExplain') },
+            { key: 'translate', label: t('workbench.toolbars.registry.selectionTranslate') },
+            { key: 'dictionary', label: t('workbench.toolbars.registry.selectionDictionary') },
+            { key: 'syntax', label: t('workbench.toolbars.registry.selectionSyntax') },
+            ...(onClipSelection ? [{ key: 'clip', label: t('workbench.toolbars.registry.selectionClip') }] : []),
+            { key: 'mind', label: t('workbench.toolbars.registry.selectionMind') },
+            { key: 'transfer', label: t('workbench.toolbars.registry.selectionTransfer') },
+            { key: 'synapse', label: t('workbench.toolbars.registry.selectionSynapse') },
+            { key: 'speak', label: t('workbench.toolbars.registry.selectionSpeak') },
+            { key: 'quote', label: t('workbench.toolbars.registry.selectionQuote') },
+            { key: 'copy', label: t('workbench.toolbars.registry.selectionCopy') },
           ]}
         />
       </div>
@@ -648,7 +839,9 @@ export function SelectionToolbar({
         >
           {existingHighlight.comments.map((c) => (
             <div key={c.id} style={{ lineHeight: 1.45 }}>
-              <strong style={{ color: 'var(--rs-ink-1)' }}>{c.type === 'ai' ? 'AI：' : '批注：'}</strong>
+              <strong style={{ color: 'var(--rs-ink-1)' }}>
+                {c.type === 'ai' ? t('reader.selection.commentAuthorAi') : t('reader.selection.commentAuthorManual')}
+              </strong>
               {c.content}
             </div>
           ))}
@@ -665,19 +858,19 @@ export function SelectionToolbar({
             onKeyDown={(e) => {
               if (e.key === 'Enter') void handleSaveInlineComment()
             }}
-            placeholder="输入你的精读批注，回车保存..."
+            placeholder={t('reader.selection.commentPlaceholder')}
             autoFocus
             style={{ flex: 1, fontSize: 12, padding: '5px 9px' }}
           />
           <button
             type="button"
             className="rs-btn rs-btn-primary"
-            aria-label="保存批注"
-            title="保存批注"
+            aria-label={t('reader.selection.commentSaveAria')}
+            title={t('reader.selection.commentSaveAria')}
             onClick={() => void handleSaveInlineComment()}
             style={{ padding: '5px 10px', fontSize: 11.5 }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11.5} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('common.action.save')} size={11.5} />
           </button>
         </div>
       )}

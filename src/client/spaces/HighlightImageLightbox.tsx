@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ButtonDisplayMode, IconStyle, OptimizedHighlight } from '../../core/types.ts'
+import { getResolvedLocale, translate, useI18n } from '../../i18n/index.ts'
 import { resolveRawFileUrl, rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { primaryModifierLabel } from './shared-styles.ts'
@@ -40,7 +41,7 @@ export async function compressImageFileToDataUrl(file: File, maxEdge = 1440): Pr
   const rawUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onerror = () => reject(new Error(translate(getResolvedLocale(), 'highlights.lightbox.readFailed')))
     reader.readAsDataURL(file)
   })
   if (file.type === 'image/svg+xml' || typeof Image === 'undefined' || typeof document === 'undefined') {
@@ -114,6 +115,7 @@ export function HighlightImageLightbox({
   buttonDisplayMode: ButtonDisplayMode
   iconStyle: IconStyle
 }) {
+  const { t } = useI18n()
   useEffect(() => {
     if (!preview) return undefined
     const onKeyDown = (e: KeyboardEvent) => {
@@ -132,7 +134,7 @@ export function HighlightImageLightbox({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={preview.title || '涂鸦与摘录原图预览'}
+      aria-label={preview.title || t('highlights.lightbox.defaultDialogAria')}
       onClick={onClose}
       style={{
         position: 'fixed',
@@ -206,8 +208,8 @@ export function HighlightImageLightbox({
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="定位阅读器原文"
-                title="在阅读器中打开并定位至该页原文"
+                aria-label={t('highlights.lightbox.locateReaderAria')}
+                title={t('highlights.lightbox.locateReaderTitle')}
                 onClick={() => {
                   const fn = preview.onJumpReader
                   onClose()
@@ -215,14 +217,14 @@ export function HighlightImageLightbox({
                 }}
                 style={{ padding: '4px 10px', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={buttonDisplayMode} iconStyle={iconStyle} icon="reader" label="定位原文" size={12} />
+                <RsBtnLabel mode={buttonDisplayMode} iconStyle={iconStyle} icon="reader" label={t('highlights.lightbox.locateReaderLabel')} size={12} />
               </button>
             )}
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="关闭原图预览"
-              title="关闭原图预览 (Esc)"
+              aria-label={t('highlights.lightbox.closePreviewAria')}
+              title={t('highlights.lightbox.closePreviewTitle')}
               onClick={onClose}
               style={{ padding: '5px 6px' }}
             >
@@ -280,6 +282,7 @@ export function MediaAttachmentStrip({
   iconStyle: IconStyle
   onRemoveAt?: (index: number) => void
 }) {
+  const { t } = useI18n()
   const [preview, setPreview] = useState<HighlightImagePreviewData | null>(null)
   if (!images || images.length === 0) return null
 
@@ -310,14 +313,15 @@ export function MediaAttachmentStrip({
             >
               <button
                 type="button"
-                aria-label={`查看附图 ${idx + 1}`}
-                title="点击查看大图"
+                aria-label={t('highlights.lightbox.viewAttachmentAria', { index: idx + 1 })}
+                title={t('highlights.lightbox.clickToZoomTitle')}
                 onClick={(e) => {
                   e.stopPropagation()
+                  const countText = t('highlights.lightbox.imageCountIndex', { current: idx + 1, total: images.length })
                   setPreview({
                     src,
                     title,
-                    subtitle: images.length > 1 ? `${subtitle ? `${subtitle} · ` : ''}第 ${idx + 1}/${images.length} 张` : subtitle,
+                    subtitle: images.length > 1 ? `${subtitle ? `${subtitle} · ` : ''}${countText}` : subtitle,
                   })
                 }}
                 style={{
@@ -331,7 +335,7 @@ export function MediaAttachmentStrip({
               >
                 <img
                   src={src}
-                  alt={`${title} 附图 ${idx + 1}`}
+                  alt={t('highlights.lightbox.attachmentAlt', { title, index: idx + 1 })}
                   loading="lazy"
                   style={{
                     display: 'block',
@@ -345,8 +349,8 @@ export function MediaAttachmentStrip({
               {editable && onRemoveAt && (
                 <button
                   type="button"
-                  aria-label={`移除附图 ${idx + 1}`}
-                  title="移除此附图"
+                  aria-label={t('highlights.lightbox.removeAttachmentAria', { index: idx + 1 })}
+                  title={t('highlights.lightbox.removeAttachmentTitle')}
                   onClick={(e) => {
                     e.stopPropagation()
                     onRemoveAt(idx)
@@ -389,7 +393,7 @@ export function MediaAttachmentStrip({
 export function MediaUploadButton({
   buttonDisplayMode,
   iconStyle,
-  label = '图片',
+  label,
   compact = false,
   onUploaded,
   onError,
@@ -401,8 +405,10 @@ export function MediaUploadButton({
   onUploaded: (assetPaths: string[]) => void
   onError?: (msg: string) => void
 }) {
+  const { t } = useI18n()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [uploading, setUploading] = useState(false)
+  const resolvedLabel = label ?? t('highlights.lightbox.imageDefaultLabel')
 
   return (
     <>
@@ -422,7 +428,7 @@ export function MediaUploadButton({
               onUploaded(paths.filter(Boolean))
             })
             .catch((err) => {
-              onError?.(err instanceof Error ? err.message : '图片上传失败')
+              onError?.(err instanceof Error ? err.message : t('highlights.lightbox.uploadFailed'))
             })
             .finally(() => {
               setUploading(false)
@@ -433,8 +439,8 @@ export function MediaUploadButton({
         type="button"
         className="rs-btn rs-btn-ghost"
         disabled={uploading}
-        aria-label="添加图片"
-        title={`上传本地图片（也支持在输入框内按 ${primaryModifierLabel()}+V 直接粘贴截图）`}
+        aria-label={t('highlights.lightbox.addImageAria')}
+        title={t('highlights.lightbox.uploadTitle', { mod: primaryModifierLabel() })}
         onClick={(e) => {
           e.stopPropagation()
           inputRef.current?.click()
@@ -445,7 +451,7 @@ export function MediaUploadButton({
           mode={buttonDisplayMode}
           iconStyle={iconStyle}
           icon="crop"
-          label={uploading ? '上传中' : label}
+          label={uploading ? t('highlights.lightbox.uploadingLabel') : resolvedLabel}
           size={11.5}
         />
       </button>

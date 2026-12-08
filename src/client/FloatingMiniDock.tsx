@@ -12,6 +12,7 @@ import type {
   SpaceId,
   SynapsePromptItem,
 } from '../core/types.ts'
+import { useI18n } from '../i18n/index.ts'
 import { rsApi } from './api.ts'
 import { RsBtnLabel, RsIcon, type RsIconName } from './icons.tsx'
 import { resizeMiniPanel, type MiniPanelLayout, type MiniPanelResizeEdge } from './mini-panel-geometry.ts'
@@ -29,17 +30,31 @@ import { VisualReplyCard } from './spaces/VisualChartsView.tsx'
 import type { ReadingSpaceUiStore } from './state.ts'
 
 const MINI_PANEL_EDGES = [
-  ['left', '左侧'],
-  ['right', '右侧'],
-  ['bottom-left', '左下角'],
-  ['bottom-right', '右下角'],
+  ['left', 'highlights.dock.edges.left'],
+  ['right', 'highlights.dock.edges.right'],
+  ['bottom-left', 'highlights.dock.edges.bottomLeft'],
+  ['bottom-right', 'highlights.dock.edges.bottomRight'],
 ] as const
 
 const MINI_PANEL_META: Record<
   MiniDockPanelId,
   {
-    title: string
-    shortTitle: string
+    titleKey:
+      | 'highlights.dock.panels.readerTitle'
+      | 'highlights.dock.panels.mindTitle'
+      | 'highlights.dock.panels.queryTitle'
+      | 'highlights.dock.panels.synapseTitle'
+      | 'highlights.dock.panels.chartsTitle'
+      | 'highlights.dock.panels.toolsTitle'
+      | 'highlights.dock.panels.audioTitle'
+    shortTitleKey:
+      | 'highlights.dock.panels.readerShort'
+      | 'highlights.dock.panels.mindShort'
+      | 'highlights.dock.panels.queryShort'
+      | 'highlights.dock.panels.synapseShort'
+      | 'highlights.dock.panels.chartsShort'
+      | 'highlights.dock.panels.toolsShort'
+      | 'highlights.dock.panels.audioShort'
     icon: RsIconName
     matchingSpace?: SpaceId
     defaultWidth: number
@@ -47,54 +62,54 @@ const MINI_PANEL_META: Record<
   }
 > = {
   reader: {
-    title: '原文对照阅读',
-    shortTitle: '原文阅读',
+    titleKey: 'highlights.dock.panels.readerTitle',
+    shortTitleKey: 'highlights.dock.panels.readerShort',
     icon: 'reader',
     matchingSpace: 'reader',
     defaultWidth: 460,
     defaultHeight: 470,
   },
   mind: {
-    title: '思维导图浮窗',
-    shortTitle: '思维导图',
+    titleKey: 'highlights.dock.panels.mindTitle',
+    shortTitleKey: 'highlights.dock.panels.mindShort',
     icon: 'mind',
     matchingSpace: 'mind',
     defaultWidth: 470,
     defaultHeight: 420,
   },
   query: {
-    title: 'AI 速查',
-    shortTitle: 'AI 速查',
+    titleKey: 'highlights.dock.panels.queryTitle',
+    shortTitleKey: 'highlights.dock.panels.queryShort',
     icon: 'search',
     defaultWidth: 425,
     defaultHeight: 455,
   },
   synapse: {
-    title: '速记板',
-    shortTitle: '速记板',
+    titleKey: 'highlights.dock.panels.synapseTitle',
+    shortTitleKey: 'highlights.dock.panels.synapseShort',
     icon: 'synapse',
     matchingSpace: 'synapse',
     defaultWidth: 396,
     defaultHeight: 430,
   },
   charts: {
-    title: '可视画布浮窗',
-    shortTitle: '可视画布',
+    titleKey: 'highlights.dock.panels.chartsTitle',
+    shortTitleKey: 'highlights.dock.panels.chartsShort',
     icon: 'charts',
     matchingSpace: 'charts',
     defaultWidth: 500,
     defaultHeight: 450,
   },
   tools: {
-    title: '快捷工具浮窗',
-    shortTitle: '快捷工具',
+    titleKey: 'highlights.dock.panels.toolsTitle',
+    shortTitleKey: 'highlights.dock.panels.toolsShort',
     icon: 'timer',
     defaultWidth: 372,
     defaultHeight: 340,
   },
   audio: {
-    title: '音频朗读',
-    shortTitle: '音频',
+    titleKey: 'highlights.dock.panels.audioTitle',
+    shortTitleKey: 'highlights.dock.panels.audioShort',
     icon: 'audio',
     matchingSpace: 'audio',
     defaultWidth: 370,
@@ -115,6 +130,7 @@ function MiniReaderBody({
   ) => void
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [doc, setDoc] = useState<{
     archive?: ArchiveItem
     notePath: string
@@ -141,14 +157,14 @@ function MiniReaderBody({
   }, [loadDoc, ui.refreshTick])
 
   if (!doc) {
-    return <div style={{ padding: 14, fontSize: 12, color: 'var(--rs-ink-3)' }}>正在载入原文浮窗...</div>
+    return <div style={{ padding: 14, fontSize: 12, color: 'var(--rs-ink-3)' }}>{t('highlights.dock.reader.loading')}</div>
   }
 
   const handleInsertExcerpt = onInsertToComposer
     ? (text: string) =>
         onInsertToComposer({
           id: `mini-sel:${Date.now()}`,
-          label: `选段 · ${doc.title.slice(0, 12)}`,
+          label: t('highlights.dock.reader.excerptComposerLabel', { title: doc.title.slice(0, 12) }),
           serializedBlock: `<readingspace-excerpt book="${doc.title}">\n“${text}”\n</readingspace-excerpt>`,
         })
     : undefined
@@ -194,7 +210,7 @@ function MiniReaderBody({
       if (ui.activeSpace !== 'mind') {
         uiStore.revealMindMapSmart(attached.mindMap.id, attached.nodeId)
       }
-      uiStore.showToast(`已自动划线并同步至《${attached.mindMap.title}》`)
+      uiStore.showToast(t('highlights.dock.reader.autoCapturedToast', { title: attached.mindMap.title }))
       return attached.highlight
     } catch {
       return null
@@ -215,15 +231,15 @@ function MiniReaderBody({
         }}
       >
         <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          《{doc.title}》
+          {t('highlights.common.bookTitle', { title: doc.title })}
         </span>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <button
             type="button"
             className={ui.readerAutoMindEnabled ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-pill'}
             aria-pressed={ui.readerAutoMindEnabled}
-            aria-label={ui.readerAutoMindEnabled ? '关闭划词入导图' : '划词入导图'}
-            title="开启后在原文浮窗中划选松手即自动高亮并同步写入思维导图"
+            aria-label={ui.readerAutoMindEnabled ? t('highlights.dock.reader.disableAutoMindAria') : t('highlights.dock.reader.enableAutoMindAria')}
+            title={t('highlights.dock.reader.autoMindTitle')}
             onClick={() => uiStore.setReaderAutoMindEnabled(!ui.readerAutoMindEnabled)}
             style={{ padding: '2px 7px', fontSize: 10.5 }}
           >
@@ -231,7 +247,7 @@ function MiniReaderBody({
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="mind"
-              label={ui.readerAutoMindEnabled ? '连划中' : '划词入图'}
+              label={ui.readerAutoMindEnabled ? t('highlights.dock.reader.autoMindActiveShort') : t('highlights.dock.reader.autoMindIdleShort')}
               size={11}
             />
           </button>
@@ -267,6 +283,7 @@ function MiniReaderBody({
             notePath={doc.notePath}
             title={doc.title}
             highlights={doc.highlights}
+            lookupMarks={doc.lookupMarks}
             showToc={false}
             focusQuote={ui.readerFocusQuote}
             onReloadDoc={loadDoc}
@@ -311,6 +328,7 @@ function MiniMindBody({
   ) => void
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [maps, setMaps] = useState<MindMapDoc[]>([])
   const [activeMap, setActiveMap] = useState<MindMapDoc | null>(null)
   const [generating, setGenerating] = useState(false)
@@ -340,7 +358,7 @@ function MiniMindBody({
       uiStore.selectMindMapInPlace(res.mindMap.id)
       await loadMaps()
       await onReloadOverview()
-      uiStore.showToast(`已自动生成导图：《${res.mindMap.title}》`)
+      uiStore.showToast(t('highlights.dock.mind.autoGenToast', { title: res.mindMap.title }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -370,15 +388,15 @@ function MiniMindBody({
             className="rs-btn rs-btn-pill"
             disabled={generating}
             onClick={() => void handleAutoGenFromReader()}
-            aria-label="自动生成导图"
-            title="根据当前阅读文章自动提炼结构导图"
+            aria-label={t('highlights.dock.mind.autoGenAria')}
+            title={t('highlights.dock.mind.autoGenTitle')}
             style={{ padding: '4px 8px', fontSize: 11 }}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon="wand"
-              label={generating ? '生成中…' : '自动生成'}
+              label={generating ? t('highlights.dock.mind.generatingShort') : t('highlights.dock.mind.autoGenShort')}
               size={11.5}
             />
           </button>
@@ -398,8 +416,8 @@ function MiniMindBody({
                 ? (subNode) => {
                     onInsertToComposer({
                       id: `mind-sub:${activeMap.id}:${subNode.id}`,
-                      label: `导图分支 · ${subNode.text.slice(0, 12)}`,
-                      serializedBlock: `<readingspace-mindmap-subtree mapId="${activeMap.id}" nodeId="${subNode.id}" mapTitle="${activeMap.title}">\n\`\`\`mermaid\n${serializeMindSubtreeMermaid(subNode)}\n\`\`\`\n</readingspace-mindmap-subtree>\n请围绕《${activeMap.title}》中的「${subNode.text}」这一局部子分支帮我深入拆解下级论点、补充反例或完善结构。\n（提示：推演定稿后请优先调用 rs_propose_mindmap 传入 targetMindMapId="${activeMap.id}"、targetParentNodeId="${subNode.id}"、suggestedMode="append" 生成三模式授权写回卡片，方便我一键授权直接写回该导图分支，无需手工复制粘贴）`,
+                      label: t('highlights.dock.mind.branchComposerLabel', { text: subNode.text.slice(0, 12) }),
+                      serializedBlock: `<readingspace-mindmap-subtree mapId="${activeMap.id}" nodeId="${subNode.id}" mapTitle="${activeMap.title}">\n\`\`\`mermaid\n${serializeMindSubtreeMermaid(subNode)}\n\`\`\`\n</readingspace-mindmap-subtree>\n${t('highlights.dock.mind.branchCollabPrompt', { mapTitle: activeMap.title, nodeText: subNode.text, mapId: activeMap.id, nodeId: subNode.id })}`,
                     })
                   }
                 : undefined
@@ -412,7 +430,7 @@ function MiniMindBody({
             }}
           />
         ) : (
-          <div style={{ padding: 14, color: 'var(--rs-ink-3)', fontSize: 12 }}>暂无思维导图</div>
+          <div style={{ padding: 14, color: 'var(--rs-ink-3)', fontSize: 12 }}>{t('highlights.dock.mind.empty')}</div>
         )}
       </div>
     </div>
@@ -453,6 +471,7 @@ export function QuickToolsPanelBody({
   onPopOutSynapse?: () => void
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [reminder, setReminder] = useState(DEFAULT_TODO_REMINDER)
   const [quickKind, setQuickKind] = useState<'note' | 'todo'>('note')
   const [quickInput, setQuickInput] = useState('')
@@ -470,13 +489,13 @@ export function QuickToolsPanelBody({
         kind: quickKind,
         title: quickInput.trim().slice(0, 28),
         content: quickInput.trim(),
-        tags: [quickKind === 'todo' ? '待办' : '闪念'],
+        tags: [quickKind === 'todo' ? t('highlights.synapse.tagTodo') : t('highlights.synapse.tagNote')],
         ...(quickKind === 'todo' ? reminder : {}),
       })
       setQuickInput('')
       setReminder(DEFAULT_TODO_REMINDER)
       uiStore.bumpRefresh()
-      uiStore.showToast(quickKind === 'todo' ? '已创建阅读待办' : '已存入灵感闪念')
+      uiStore.showToast(quickKind === 'todo' ? t('highlights.dock.tools.toastTodoCreated') : t('highlights.dock.tools.toastNoteSaved'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -497,12 +516,12 @@ export function QuickToolsPanelBody({
       {/* 1. Pomodoro Focus Timer */}
       <div style={{ display: 'grid', gap: 7, padding: 8, borderRadius: 10, background: 'var(--rs-surface-subtle)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-          <div className="rs-segmented" role="group" aria-label="番茄时钟阶段">
+          <div className="rs-segmented" role="group" aria-label={t('highlights.dock.tools.pomodoroPhaseGroupAria')}>
             {(
               [
-                ['focus', 'target', '专注'],
-                ['shortBreak', 'clock', '小憩'],
-                ['longBreak', 'moon', '长休'],
+                ['focus', 'target', t('highlights.dock.tools.phaseFocus')],
+                ['shortBreak', 'clock', t('highlights.dock.tools.phaseShortBreak')],
+                ['longBreak', 'moon', t('highlights.dock.tools.phaseLongBreak')],
               ] as const
             ).map(([phase, icon, label]) => (
               <button
@@ -528,30 +547,30 @@ export function QuickToolsPanelBody({
             type="button"
             className="rs-btn rs-btn-primary"
             onClick={uiStore.togglePomodoroRunning}
-            aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
-            title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+            aria-label={pom.running ? t('highlights.dock.tools.pausePomodoroAria') : t('highlights.dock.tools.startPomodoroAria')}
+            title={pom.running ? t('highlights.dock.tools.pausePomodoroAria') : t('highlights.dock.tools.startPomodoroAria')}
           >
             <RsBtnLabel
               mode={state.buttonDisplayMode}
               iconStyle={state.iconStyle}
               icon={pom.running ? 'pause' : 'play'}
-              label={pom.running ? '暂停' : pom.phase === 'focus' ? '开始专注' : '开始休息'}
+              label={pom.running ? t('highlights.dock.tools.pauseShort') : pom.phase === 'focus' ? t('highlights.dock.tools.startFocusLabel') : t('highlights.dock.tools.startBreakLabel')}
             />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
             onClick={uiStore.resetPomodoro}
-            aria-label="重置番茄时钟"
-            title="重置番茄时钟"
+            aria-label={t('highlights.dock.tools.resetPomodoroAria')}
+            title={t('highlights.dock.tools.resetPomodoroAria')}
           >
-            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="undo" label="重置" />
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="undo" label={t('common.action.reset')} />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
-            aria-label={state.floatingPomodoroOpen ? '收起悬浮小钟' : '悬浮小钟'}
-            title={state.floatingPomodoroOpen ? '收起悬浮小钟' : '打开独立悬浮番茄小钟'}
+            aria-label={state.floatingPomodoroOpen ? t('highlights.dock.tools.hideFloatingClockAria') : t('highlights.dock.tools.openFloatingClockAria')}
+            title={state.floatingPomodoroOpen ? t('highlights.dock.tools.hideFloatingClockAria') : t('highlights.dock.tools.openFloatingClockTitle')}
             aria-pressed={state.floatingPomodoroOpen}
             style={{ marginLeft: 'auto' }}
             onClick={() => {
@@ -563,7 +582,7 @@ export function QuickToolsPanelBody({
               mode={state.buttonDisplayMode}
               iconStyle={state.iconStyle}
               icon="pin"
-              label={state.floatingPomodoroOpen ? '收起小钟' : '悬浮小钟'}
+              label={state.floatingPomodoroOpen ? t('highlights.dock.tools.hideFloatingClockShort') : t('highlights.dock.tools.openFloatingClockShort')}
             />
           </button>
         </div>
@@ -572,12 +591,12 @@ export function QuickToolsPanelBody({
       {/* 2. Instant QuickNote / Todo Capture */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.85 }}>快速记录</span>
+          <span style={{ fontSize: 11.5, fontWeight: 600, opacity: 0.85 }}>{t('highlights.dock.tools.quickCaptureHeading')}</span>
           <div style={{ display: 'inline-flex', gap: 4 }}>
             {(
               [
-                ['note', 'lightbulb', '灵感闪念'],
-                ['todo', 'checkSquare', '阅读待办'],
+                ['note', 'lightbulb', t('highlights.dock.tools.sparkLabel')],
+                ['todo', 'checkSquare', t('highlights.dock.tools.todoLabel')],
               ] as const
             ).map(([k, ic, lb]) => (
               <button
@@ -602,19 +621,19 @@ export function QuickToolsPanelBody({
             value={quickInput}
             onChange={(e) => setQuickInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && void handleQuickSave()}
-            placeholder={quickKind === 'todo' ? '输入待办事项，回车即存…' : '输入灵感闪念，回车即存…'}
+            placeholder={quickKind === 'todo' ? t('highlights.dock.tools.todoPlaceholder') : t('highlights.dock.tools.sparkPlaceholder')}
             style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '5px 8px' }}
           />
           <button
             type="button"
             className="rs-btn rs-btn-primary"
             disabled={!quickInput.trim() || savingQuick}
-            aria-label="保存记录"
-            title="保存记录"
+            aria-label={t('highlights.dock.tools.saveRecordAria')}
+            title={t('highlights.dock.tools.saveRecordAria')}
             onClick={() => void handleQuickSave()}
             style={{ padding: '5px 9px', fontSize: 11.5 }}
           >
-            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="save" label="保存" size={11} />
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="save" label={t('common.action.save')} size={11} />
           </button>
         </div>
         {quickKind === 'todo' && (
@@ -629,8 +648,8 @@ export function QuickToolsPanelBody({
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="查看速记板页签"
-              title="在快捷台内直接切换到速记板页签"
+              aria-label={t('highlights.dock.tools.switchStagingTabAria')}
+              title={t('highlights.dock.tools.switchStagingTabTitle')}
               onClick={onSwitchToSynapseTab}
               style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
             >
@@ -638,7 +657,7 @@ export function QuickToolsPanelBody({
                 mode={state.buttonDisplayMode}
                 iconStyle={state.iconStyle}
                 icon="synapse"
-                label={`速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+                label={state.synapseStagingBadge > 0 ? t('highlights.dock.tools.stagingWithBadge', { count: state.synapseStagingBadge }) : t('highlights.dock.panels.synapseTitle')}
                 size={12}
               />
             </button>
@@ -646,8 +665,8 @@ export function QuickToolsPanelBody({
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="在停靠角打开速记板"
-                title="在屏幕停靠角打开独立速记板浮窗"
+                aria-label={t('highlights.dock.tools.popOutStagingAria')}
+                title={t('highlights.dock.tools.popOutStagingTitle')}
                 onClick={onPopOutSynapse}
                 style={{ fontSize: 11.5 }}
               >
@@ -655,7 +674,7 @@ export function QuickToolsPanelBody({
                   mode={state.buttonDisplayMode}
                   iconStyle={state.iconStyle}
                   icon="arrowDownLeft"
-                  label="弹出浮窗"
+                  label={t('highlights.dock.tools.popOutLabel')}
                   size={11.5}
                 />
               </button>
@@ -665,8 +684,8 @@ export function QuickToolsPanelBody({
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="打开速记板浮窗"
-            title="在停靠角展开速记板浮窗"
+            aria-label={t('highlights.dock.tools.openStagingPanelAria')}
+            title={t('highlights.dock.tools.openStagingPanelTitle')}
             onClick={() => uiStore.openMiniPanel('synapse', true)}
             style={{ flex: 1, justifyContent: 'center', fontSize: 11.5 }}
           >
@@ -674,7 +693,7 @@ export function QuickToolsPanelBody({
               mode={state.buttonDisplayMode}
               iconStyle={state.iconStyle}
               icon="synapse"
-              label={`打开速记板${state.synapseStagingBadge > 0 ? ` (${state.synapseStagingBadge})` : ''}`}
+              label={state.synapseStagingBadge > 0 ? t('highlights.dock.tools.openStagingWithBadge', { count: state.synapseStagingBadge }) : t('highlights.dock.tools.openStagingLabel')}
               size={12}
             />
           </button>
@@ -684,8 +703,8 @@ export function QuickToolsPanelBody({
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label={state.isPlaying ? '暂停朗读' : '继续朗读'}
-            title="控制当前语音朗读"
+            aria-label={state.isPlaying ? t('highlights.dock.tools.pauseAudioLabel') : t('highlights.dock.tools.resumeAudioLabel')}
+            title={t('highlights.dock.tools.audioControlTitle')}
             onClick={uiStore.togglePlayPause}
             style={{ fontSize: 11.5 }}
           >
@@ -693,7 +712,7 @@ export function QuickToolsPanelBody({
               mode={state.buttonDisplayMode}
               iconStyle={state.iconStyle}
               icon={state.isPlaying ? 'pause' : 'play'}
-              label={state.isPlaying ? '暂停朗读' : '继续朗读'}
+              label={state.isPlaying ? t('highlights.dock.tools.pauseAudioLabel') : t('highlights.dock.tools.resumeAudioLabel')}
               size={12}
             />
           </button>
@@ -715,6 +734,7 @@ export function QuickChartsPanelBody({
   onRequestCloseHub?: () => void
 }) {
   const state = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [chartCursor, setChartCursor] = useState(0)
   const sid = sessionId || state.activeChatSessionId || undefined
   const sessionCharts =
@@ -753,24 +773,24 @@ export function QuickChartsPanelBody({
             type="button"
             className="rs-btn rs-btn-ghost"
             disabled={chartCursor <= 0}
-            aria-label="上一张图表"
-            title="查看更新的一张图表"
+            aria-label={t('highlights.dock.charts.prevChartAria')}
+            title={t('highlights.dock.charts.prevChartTitle')}
             onClick={() => setChartCursor((c) => Math.max(0, c - 1))}
           >
-            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronLeft" label="上一张" size={11.5} />
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronLeft" label={t('highlights.dock.charts.prevShort')} size={11.5} />
           </button>
           <span className="rs-num" style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-            第 {chartCursor + 1} / {sessionCharts.length} 张
+            {t('highlights.dock.charts.chartCounter', { current: chartCursor + 1, total: sessionCharts.length })}
           </span>
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
             disabled={chartCursor >= sessionCharts.length - 1}
-            aria-label="下一张图表"
-            title="查看更早的一张图表"
+            aria-label={t('highlights.dock.charts.nextChartAria')}
+            title={t('highlights.dock.charts.nextChartTitle')}
             onClick={() => setChartCursor((c) => Math.min(sessionCharts.length - 1, c + 1))}
           >
-            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronRight" label="下一张" size={11.5} />
+            <RsBtnLabel mode={state.buttonDisplayMode} iconStyle={state.iconStyle} icon="chevronRight" label={t('highlights.dock.charts.nextShort')} size={11.5} />
           </button>
         </div>
       )}
@@ -797,15 +817,15 @@ export function QuickChartsPanelBody({
           }}
         >
           <RsIcon name="charts" mode={state.iconStyle} size={22} />
-          <div style={{ fontSize: 12.5, fontWeight: 600 }}>本会话暂无可视画布内容</div>
+          <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t('highlights.dock.charts.emptyTitle')}</div>
           <div style={{ fontSize: 11.5, color: 'var(--rs-ink-3)' }}>
-            在对话中触发可视化回复后，最新图表可在此处或停靠角即时查看。
+            {t('highlights.dock.charts.emptyDesc')}
           </div>
           <button
             type="button"
             className="rs-btn rs-btn-secondary"
-            aria-label="打开可视画布侧栏"
-            title="打开右侧栏「可视画布」Tab 查看收藏图表库与设置"
+            aria-label={t('highlights.dock.charts.openSidebarAria')}
+            title={t('highlights.dock.charts.openSidebarTitle')}
             onClick={() => {
               onRequestCloseHub?.()
               uiStore.openVisualChartsSidebar({ subTab: 'saved' })
@@ -815,7 +835,7 @@ export function QuickChartsPanelBody({
               mode={state.buttonDisplayMode}
               iconStyle={state.iconStyle}
               icon="sidebar"
-              label="打开图表库与设置"
+              label={t('highlights.dock.charts.openLibraryLabel')}
               size={11.5}
             />
           </button>
@@ -827,13 +847,14 @@ export function QuickChartsPanelBody({
 
 function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const track = ui.audioQueue[ui.currentTrackIndex]
   const totalSentences = track?.sentences?.length ?? 0
 
   if (!track) {
     return (
       <div style={{ padding: 14, fontSize: 12, color: 'var(--rs-ink-3)' }}>
-        点击阅读器「朗读全文」、划选点击朗读图标或对话底部「朗读本轮回答」即可开启神经网络语音播报。
+        {t('highlights.dock.audio.empty')}
       </div>
     )
   }
@@ -851,18 +872,18 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
     Array.isArray(ui.ttsVoices) && ui.ttsVoices.length > 0
       ? ui.ttsVoices
       : [
-          { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓 · 女声', lang: 'zh' as const, gender: 'female' as const },
-          { id: 'zh-CN-YunxiNeural', name: '云希 · 男声', lang: 'zh' as const, gender: 'male' as const },
+          { id: 'zh-CN-XiaoxiaoNeural', name: t('highlights.dock.audio.voiceXiaoxiao'), lang: 'zh' as const, gender: 'female' as const },
+          { id: 'zh-CN-YunxiNeural', name: t('highlights.dock.audio.voiceYunxi'), lang: 'zh' as const, gender: 'male' as const },
           { id: 'en-US-JennyNeural', name: 'Jenny · EN', lang: 'en' as const, gender: 'female' as const },
         ]
 
   const engineBadge = ui.ttsFallbackActive
-    ? '系统语音降级'
+    ? t('highlights.dock.audio.engineFallback')
     : ttsCfg.provider === 'edge'
-      ? `Edge TTS 语音 · ${(ttsCfg.edgeVoice || 'Xiaoxiao').replace('Neural', '')}`
+      ? t('highlights.dock.audio.engineEdge', { voice: (ttsCfg.edgeVoice || 'Xiaoxiao').replace('Neural', '') })
       : ttsCfg.provider === 'https'
-        ? `云端语音 API · ${ttsCfg.httpsModel || 'TTS'} (${ttsCfg.httpsVoice || 'default'})`
-        : '系统本地语音'
+        ? t('highlights.dock.audio.engineHttps', { model: ttsCfg.httpsModel || 'TTS', voice: ttsCfg.httpsVoice || 'default' })
+        : t('highlights.dock.audio.engineSystem')
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 9, padding: '10px 12px' }}>
@@ -873,8 +894,8 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
           </div>
           <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', marginTop: 2 }}>
             {engineBadge}
-            {ui.audioQueue.length > 1 ? ` · 章节 ${ui.currentTrackIndex + 1}/${ui.audioQueue.length}` : ''}
-            {ui.isLoadingAudio ? ' · 合成中…' : ''}
+            {ui.audioQueue.length > 1 ? t('highlights.dock.audio.chapterSuffix', { current: ui.currentTrackIndex + 1, total: ui.audioQueue.length }) : ''}
+            {ui.isLoadingAudio ? t('highlights.dock.audio.synthesizingSuffix') : ''}
           </div>
         </div>
 
@@ -889,11 +910,11 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               })
             }}
             style={{ fontSize: 11, padding: '3px 6px', maxWidth: 116 }}
-            title="快速切换播报音色"
+            title={t('highlights.dock.audio.voiceSelectTitle')}
           >
             {voiceList.map((v) => (
               <option key={v.id} value={v.id}>
-                {v.name.split('·')[0].trim()}
+                {v.name.split(/[·・]/)[0].trim()}
               </option>
             ))}
           </select>
@@ -945,10 +966,10 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               disabled={ui.currentTrackIndex <= 0}
               onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex - 1)}
               style={{ padding: '4px 6px', fontSize: 10.5 }}
-              aria-label="上一章"
-              title="上一章 / 上一曲"
+              aria-label={t('highlights.dock.audio.prevChapterAria')}
+              title={t('highlights.dock.audio.prevChapterTitle')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label="上章" size={11} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label={t('highlights.dock.audio.prevChapterShort')} size={11} />
             </button>
           )}
           <button
@@ -956,24 +977,24 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
             className="rs-btn rs-btn-pill"
             onClick={() => uiStore.stepSentence(-1)}
             style={{ padding: '4px 7px', fontSize: 11 }}
-            aria-label="上一句"
-            title="上一句"
+            aria-label={t('highlights.dock.audio.prevSentenceAria')}
+            title={t('highlights.dock.audio.prevSentenceAria')}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipBack" label="上句" size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipBack" label={t('highlights.dock.audio.prevSentenceShort')} size={12} />
           </button>
           <button
             type="button"
             className="rs-btn rs-btn-primary"
             onClick={uiStore.togglePlayPause}
-            aria-label={ui.isPlaying ? '暂停' : '播放'}
-            title={ui.isPlaying ? '暂停' : '播放'}
+            aria-label={ui.isPlaying ? t('highlights.dock.tools.pauseShort') : t('highlights.dock.audio.playShort')}
+            title={ui.isPlaying ? t('highlights.dock.tools.pauseShort') : t('highlights.dock.audio.playShort')}
             style={{ padding: '5px 11px', fontSize: 11.5 }}
           >
             <RsBtnLabel
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon={ui.isPlaying ? 'pause' : 'play'}
-              label={ui.isPlaying ? '暂停' : '播放'}
+              label={ui.isPlaying ? t('highlights.dock.tools.pauseShort') : t('highlights.dock.audio.playShort')}
               size={12}
             />
           </button>
@@ -982,10 +1003,10 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
             className="rs-btn rs-btn-pill"
             onClick={() => uiStore.stepSentence(1)}
             style={{ padding: '4px 7px', fontSize: 11 }}
-            aria-label="下一句"
-            title="下一句"
+            aria-label={t('highlights.dock.audio.nextSentenceAria')}
+            title={t('highlights.dock.audio.nextSentenceAria')}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipForward" label="下句" size={12} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipForward" label={t('highlights.dock.audio.nextSentenceShort')} size={12} />
           </button>
           {ui.audioQueue.length > 1 && (
             <button
@@ -994,14 +1015,14 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               disabled={ui.currentTrackIndex + 1 >= ui.audioQueue.length}
               onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex + 1)}
               style={{ padding: '4px 6px', fontSize: 10.5 }}
-              aria-label="下一章"
-              title="下一章 / 下一曲"
+              aria-label={t('highlights.dock.audio.nextChapterAria')}
+              title={t('highlights.dock.audio.nextChapterTitle')}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="chevronRight"
-                label="下章"
+                label={t('highlights.dock.audio.nextChapterShort')}
                 size={11}
                 iconPosition="right"
               />
@@ -1016,8 +1037,8 @@ function MiniAudioBody({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
               type="button"
               className="rs-segmented-item rs-num"
               data-active={ui.speechRate === r ? 'true' : 'false'}
-              aria-label={`倍速 ${r}x`}
-              title={`切换朗读倍速为 ${r}x`}
+              aria-label={t('highlights.dock.audio.rateAria', { rate: r })}
+              title={t('highlights.dock.audio.rateTitle', { rate: r })}
               onClick={() => uiStore.setSpeechRate(r)}
               style={{ padding: '2px 5px', fontSize: 10.5 }}
             >
@@ -1043,11 +1064,17 @@ export interface FloatingMiniDockProps {
 
 export function ReadingSpaceNoticeBanner({ uiStore, openWorkspace }: { uiStore: ReadingSpaceUiStore; openWorkspace: () => void }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const notice = ui.statusNotice
   if (!notice) return null
-  const label = notice.kind === 'flashcards' ? '开始复习' : notice.kind === 'weread' ? '查看并恢复' : '查看藏书'
+  const label =
+    notice.kind === 'flashcards'
+      ? t('highlights.dock.notice.actionFlashcards')
+      : notice.kind === 'weread'
+        ? t('highlights.dock.notice.actionWeRead')
+        : t('highlights.dock.notice.actionArchive')
   return (
-    <aside className="rs-card rs-status-notice" aria-label="ReadingSpace 状态提示">
+    <aside className="rs-card rs-status-notice" aria-label={t('highlights.dock.notice.aria')}>
       <span role="status">{notice.message}</span>
       <button type="button" className="rs-btn rs-btn-secondary" aria-label={label} title={label} onClick={() => {
         uiStore.setStatusNotice(null)
@@ -1059,7 +1086,7 @@ export function ReadingSpaceNoticeBanner({ uiStore, openWorkspace }: { uiStore: 
         <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle}
           icon={notice.kind === 'flashcards' ? 'vocab' : notice.kind === 'weread' ? 'refresh' : 'archive'} label={label} />
       </button>
-      <button type="button" className="rs-btn rs-btn-ghost" aria-label="关闭提示" title="关闭提示" onClick={() => uiStore.setStatusNotice(null)}>
+      <button type="button" className="rs-btn rs-btn-ghost" aria-label={t('highlights.dock.notice.dismissAria')} title={t('highlights.dock.notice.dismissAria')} onClick={() => uiStore.setStatusNotice(null)}>
         <RsIcon name="close" mode={ui.iconStyle} size={14} />
       </button>
     </aside>
@@ -1078,6 +1105,7 @@ export function WorkbenchMiniDockTray({
   compact?: boolean
 }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [trayMenuOpen, setTrayMenuOpen] = useState(false)
   const trayRef = useRef<HTMLDivElement | null>(null)
 
@@ -1115,8 +1143,8 @@ export function WorkbenchMiniDockTray({
         <button
           type="button"
           className="rs-btn rs-btn-secondary"
-          aria-label={`迷你浮窗托盘 (${visibleIds.length})`}
-          title="展开或管理已开启的迷你浮窗"
+          aria-label={t('highlights.dock.tray.aria', { count: visibleIds.length })}
+          title={t('highlights.dock.tray.title')}
           onClick={() => setTrayMenuOpen((v) => !v)}
           style={{ padding: compact ? '5px 7px' : '6px 9px', fontSize: 12 }}
         >
@@ -1124,7 +1152,7 @@ export function WorkbenchMiniDockTray({
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
             icon="layout"
-            label={`浮窗 (${visibleIds.length})`}
+            label={t('highlights.dock.tray.label', { count: visibleIds.length })}
             size={13}
           />
         </button>
@@ -1148,11 +1176,12 @@ export function WorkbenchMiniDockTray({
             }}
           >
             <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', padding: '2px 4px', fontWeight: 600 }}>
-              运行中的迷你浮窗
+              {t('highlights.dock.tray.runningHeading')}
             </div>
             {visibleIds.map((id) => {
               const slot = ui.miniPanels[id]
               const meta = MINI_PANEL_META[id]
+              const shortTitle = t(meta.shortTitleKey)
               return (
                 <div
                   key={id}
@@ -1169,8 +1198,8 @@ export function WorkbenchMiniDockTray({
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label={slot.collapsed ? `展开${meta.shortTitle}` : `折叠${meta.shortTitle}`}
-                    title={slot.collapsed ? '点击展开浮窗' : '点击折叠收起'}
+                    aria-label={slot.collapsed ? t('highlights.dock.tray.expandAria', { name: shortTitle }) : t('highlights.dock.tray.collapseAria', { name: shortTitle })}
+                    title={slot.collapsed ? t('highlights.dock.tray.clickToExpandTitle') : t('highlights.dock.tray.clickToCollapseTitle')}
                     onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
                     style={{
                       display: 'inline-flex',
@@ -1185,13 +1214,13 @@ export function WorkbenchMiniDockTray({
                       padding: 0,
                     }}
                   >
-                    <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon={meta.icon} label={meta.shortTitle} size={12.5} />
+                    <RsBtnLabel mode="both" iconStyle={ui.iconStyle} icon={meta.icon} label={shortTitle} size={12.5} />
                   </button>
                   <button
                     type="button"
                     className="rs-btn rs-btn-ghost"
-                    aria-label={`关闭${meta.shortTitle}`}
-                    title="关闭此浮窗"
+                    aria-label={t('highlights.dock.tray.closeAria', { name: shortTitle })}
+                    title={t('highlights.dock.tray.closeTitle')}
                     onClick={() => uiStore.closeMiniPanel(id)}
                     style={{ padding: '2px 5px', fontSize: 11 }}
                   >
@@ -1211,6 +1240,7 @@ export function WorkbenchMiniDockTray({
       {visibleIds.map((id) => {
         const slot = ui.miniPanels[id]
         const meta = MINI_PANEL_META[id]
+        const shortTitle = t(meta.shortTitleKey)
         return (
           <div
             key={id}
@@ -1223,18 +1253,18 @@ export function WorkbenchMiniDockTray({
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label={slot.collapsed ? `展开${meta.shortTitle}浮窗` : `折叠${meta.shortTitle}浮窗`}
-              title={slot.collapsed ? `展开「${meta.shortTitle}」浮窗` : `折叠「${meta.shortTitle}」到顶栏托盘`}
+              aria-label={slot.collapsed ? t('highlights.dock.tray.expandPanelAria', { name: shortTitle }) : t('highlights.dock.tray.collapsePanelAria', { name: shortTitle })}
+              title={slot.collapsed ? t('highlights.dock.tray.expandPanelTitle', { name: shortTitle }) : t('highlights.dock.tray.collapseToTrayTitle', { name: shortTitle })}
               onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
               style={{ paddingInline: 8, borderColor: slot.collapsed ? undefined : 'var(--rs-accent)' }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={meta.icon} label={meta.shortTitle} size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={meta.icon} label={shortTitle} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={`关闭${meta.shortTitle}浮窗`}
-              title="关闭此浮窗"
+              aria-label={t('highlights.dock.tray.closePanelAria', { name: shortTitle })}
+              title={t('highlights.dock.tray.closeTitle')}
               onClick={() => uiStore.closeMiniPanel(id)}
               style={{ paddingInline: 4 }}
             >
@@ -1253,6 +1283,7 @@ export function WorkbenchMiniDockTray({
  */
 export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceUiStore }) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; bounds: DOMRect } | null>(null)
 
@@ -1284,7 +1315,12 @@ export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceU
   const pom = ui.pomodoro
   const mm = String(Math.floor(Math.max(0, pom.secondsLeft) / 60)).padStart(2, '0')
   const ss = String(Math.max(0, pom.secondsLeft) % 60).padStart(2, '0')
-  const phaseLabel = pom.phase === 'focus' ? '专注' : pom.phase === 'shortBreak' ? '小憩' : '长休'
+  const phaseLabel =
+    pom.phase === 'focus'
+      ? t('highlights.dock.tools.phaseFocus')
+      : pom.phase === 'shortBreak'
+        ? t('highlights.dock.tools.phaseShortBreak')
+        : t('highlights.dock.tools.phaseLongBreak')
 
   return (
     <div
@@ -1316,7 +1352,7 @@ export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceU
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <span style={{ fontSize: 10.5, color: 'var(--rs-ink-3, #9ca3af)', fontWeight: 600 }}>
-          番茄时钟 · {phaseLabel}
+          {t('highlights.dock.pomodoro.header', { phase: phaseLabel })}
         </span>
         <span className="rs-num" style={{ fontSize: 19, fontWeight: 700, letterSpacing: '0.02em' }}>
           {mm}:{ss}
@@ -1327,8 +1363,8 @@ export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceU
         <button
           type="button"
           className="rs-btn rs-btn-primary"
-          aria-label={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
-          title={pom.running ? '暂停番茄时钟' : '开始番茄时钟'}
+          aria-label={pom.running ? t('highlights.dock.tools.pausePomodoroAria') : t('highlights.dock.tools.startPomodoroAria')}
+          title={pom.running ? t('highlights.dock.tools.pausePomodoroAria') : t('highlights.dock.tools.startPomodoroAria')}
           onClick={uiStore.togglePomodoroRunning}
           style={{ padding: '4px 9px', fontSize: 11.5 }}
         >
@@ -1336,25 +1372,25 @@ export function FloatingPomodoroMiniWindow({ uiStore }: { uiStore: ReadingSpaceU
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
             icon={pom.running ? 'pause' : 'play'}
-            label={pom.running ? '暂停' : '开始'}
+            label={pom.running ? t('highlights.dock.tools.pauseShort') : t('highlights.dock.pomodoro.startShort')}
             size={11.5}
           />
         </button>
         <button
           type="button"
           className="rs-btn rs-btn-ghost"
-          aria-label="重置番茄时钟"
-          title="重置当前阶段倒计时"
+          aria-label={t('highlights.dock.tools.resetPomodoroAria')}
+          title={t('highlights.dock.pomodoro.resetPhaseTitle')}
           onClick={uiStore.resetPomodoro}
           style={{ padding: '4px 6px', fontSize: 11 }}
         >
-          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="重置" size={11.5} />
+          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('common.action.reset')} size={11.5} />
         </button>
         <button
           type="button"
           className="rs-btn rs-btn-ghost"
-          aria-label="关闭悬浮番茄小钟"
-          title="收起悬浮小钟（后台继续计时）"
+          aria-label={t('highlights.dock.pomodoro.closeFloatingAria')}
+          title={t('highlights.dock.pomodoro.closeFloatingTitle')}
           onClick={() => uiStore.setFloatingPomodoroOpen(false)}
           style={{ padding: '4px 6px', fontSize: 11 }}
         >
@@ -1373,6 +1409,7 @@ export function FloatingMiniDock({
   onInsertToComposer,
 }: FloatingMiniDockProps) {
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
+  const { t } = useI18n()
   const [draft, setDraft] = useState<{ id: MiniDockPanelId; layout: MiniPanelLayout } | null>(null)
   const [chatSafeTop, setChatSafeTop] = useState<number>(62)
   const [dockMenuOpen, setDockMenuOpen] = useState(false)
@@ -1497,15 +1534,16 @@ export function FloatingMiniDock({
   const pomMm = String(Math.floor(Math.max(0, ui.pomodoro.secondsLeft) / 60)).padStart(2, '0')
   const pomSs = String(Math.max(0, ui.pomodoro.secondsLeft) % 60).padStart(2, '0')
 
+  const cornerLabelMap: Record<MiniDockChatCorner, string> = {
+    'bottom-right': t('highlights.dock.corner.bottomRight'),
+    'top-right': t('highlights.dock.corner.topRight'),
+    'bottom-left': t('highlights.dock.corner.bottomLeft'),
+    'top-left': t('highlights.dock.corner.topLeft'),
+  }
+
   const selectCorner = (next: MiniDockChatCorner) => {
     uiStore.setMiniDockChatCorner(next, true)
-    const labelMap: Record<MiniDockChatCorner, string> = {
-      'bottom-right': '右下角',
-      'top-right': '右上角',
-      'bottom-left': '左下角',
-      'top-left': '左上角',
-    }
-    uiStore.showToast(`迷你浮窗停靠位置已切换至：${labelMap[next]}`)
+    uiStore.showToast(t('highlights.dock.corner.switchedToast', { corner: cornerLabelMap[next] }))
   }
 
   return (
@@ -1546,8 +1584,8 @@ export function FloatingMiniDock({
               className="rs-btn rs-btn-pill"
               data-active={dockMenuOpen ? 'true' : 'false'}
               aria-expanded={dockMenuOpen}
-              aria-label="打开停靠角菜单"
-              title="停靠角：随时唤起速记板、可视画布、快捷工具等模块或切换停靠方位"
+              aria-label={t('highlights.dock.corner.menuButtonAria')}
+              title={t('highlights.dock.corner.menuButtonTitle')}
               onClick={() => setDockMenuOpen((v) => !v)}
               style={{
                 ...noDragRegionStyle,
@@ -1559,7 +1597,7 @@ export function FloatingMiniDock({
                 fontSize: 11.5,
               }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label="停靠角" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={t('highlights.dock.corner.menuButtonLabel')} size={12} />
               {visibleIds.length === 0 && (ui.synapseStagingBadge > 0 || activeSessionChartsCount > 0) && ui.buttonDisplayMode !== 'icon' && (
                 <span
                   className="rs-num"
@@ -1579,7 +1617,7 @@ export function FloatingMiniDock({
             {dockMenuOpen && (
               <div
                 role="menu"
-                aria-label="停靠角模块与方位菜单"
+                aria-label={t('highlights.dock.corner.menuAria')}
                 onMouseDown={(e) => e.stopPropagation()}
                 style={{
                   position: 'absolute',
@@ -1598,12 +1636,13 @@ export function FloatingMiniDock({
                 }}
               >
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)', paddingInline: 4 }}>
-                  停靠模块（点击展开或收起）
+                  {t('highlights.dock.corner.modulesHeading')}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   {(['tools', 'synapse', 'charts', 'mind', 'reader', 'query', 'audio'] as MiniDockPanelId[]).map(
                     (pid) => {
                       const pMeta = MINI_PANEL_META[pid]
+                      const pShortTitle = t(pMeta.shortTitleKey)
                       const pSlot = ui.miniPanels[pid]
                       const isOpen = Boolean(pSlot?.open)
                       const isExpanded = isOpen && !pSlot.collapsed
@@ -1615,7 +1654,7 @@ export function FloatingMiniDock({
                             : pid === 'tools' && ui.pomodoro.running
                               ? `${pomMm}:${pomSs}`
                               : pid === 'audio' && ui.isPlaying
-                                ? '播报'
+                                ? t('highlights.dock.corner.playingBadgeShort')
                                 : null
                       return (
                         <div
@@ -1629,8 +1668,8 @@ export function FloatingMiniDock({
                           <button
                             type="button"
                             className="rs-nav-item"
-                            aria-label={`${isExpanded ? '折叠' : '打开'}${pMeta.shortTitle}`}
-                            title={isExpanded ? `折叠「${pMeta.shortTitle}」` : `在停靠角展开「${pMeta.shortTitle}」`}
+                            aria-label={isExpanded ? t('highlights.dock.tray.collapseAria', { name: pShortTitle }) : t('highlights.dock.corner.openModuleAria', { name: pShortTitle })}
+                            title={isExpanded ? t('highlights.dock.corner.collapseModuleTitle', { name: pShortTitle }) : t('highlights.dock.corner.expandModuleTitle', { name: pShortTitle })}
                             onClick={() => {
                               if (isExpanded) {
                                 uiStore.toggleMiniPanelCollapsed(pid)
@@ -1652,7 +1691,7 @@ export function FloatingMiniDock({
                           >
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                               <RsIcon name={pMeta.icon} mode={ui.iconStyle} size={13} />
-                              <span>{pMeta.shortTitle}</span>
+                              <span>{pShortTitle}</span>
                             </span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                               {itemBadge && (
@@ -1671,7 +1710,7 @@ export function FloatingMiniDock({
                               )}
                               {isOpen && (
                                 <span style={{ fontSize: 10.5, color: isExpanded ? 'var(--rs-accent)' : 'var(--rs-ink-3)' }}>
-                                  {isExpanded ? '展开中' : '胶囊'}
+                                  {isExpanded ? t('highlights.dock.corner.stateExpanded') : t('highlights.dock.corner.stateCapsule')}
                                 </span>
                               )}
                             </span>
@@ -1680,8 +1719,8 @@ export function FloatingMiniDock({
                             <button
                               type="button"
                               className="rs-btn rs-btn-ghost"
-                              aria-label={`关闭${pMeta.shortTitle}`}
-                              title={`关闭${pMeta.shortTitle}浮窗`}
+                              aria-label={t('highlights.dock.tray.closeAria', { name: pShortTitle })}
+                              title={t('highlights.dock.tray.closePanelAria', { name: pShortTitle })}
                               onClick={() => uiStore.closeMiniPanel(pid)}
                               style={{ padding: '4px 5px' }}
                             >
@@ -1696,15 +1735,15 @@ export function FloatingMiniDock({
 
                 <div style={{ borderTop: '1px solid var(--rs-border)', paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 5 }}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--rs-ink-3)', paddingInline: 4 }}>
-                    停靠方位
+                    {t('highlights.dock.corner.positionHeading')}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
                     {(
                       [
-                        ['bottom-right', '右下角'],
-                        ['top-right', '右上角'],
-                        ['bottom-left', '左下角'],
-                        ['top-left', '左上角'],
+                        ['bottom-right', cornerLabelMap['bottom-right']],
+                        ['top-right', cornerLabelMap['top-right']],
+                        ['bottom-left', cornerLabelMap['bottom-left']],
+                        ['top-left', cornerLabelMap['top-left']],
                       ] as Array<[MiniDockChatCorner, string]>
                     ).map(([cKey, cLabel]) => {
                       const active = chatCorner === cKey
@@ -1714,8 +1753,8 @@ export function FloatingMiniDock({
                           type="button"
                           className="rs-btn rs-btn-pill"
                           data-active={active ? 'true' : 'false'}
-                          aria-label={`停靠至${cLabel}`}
-                          title={`将停靠角移至屏幕${cLabel}`}
+                          aria-label={t('highlights.dock.corner.dockToAria', { corner: cLabel })}
+                          title={t('highlights.dock.corner.dockToTitle', { corner: cLabel })}
                           onClick={() => {
                             selectCorner(cKey)
                             setDockMenuOpen(false)
@@ -1735,6 +1774,7 @@ export function FloatingMiniDock({
           {visibleIds.map((id) => {
             const slot = ui.miniPanels[id]
             const meta = MINI_PANEL_META[id]
+            const shortTitle = t(meta.shortTitleKey)
             const badge =
               id === 'synapse' && ui.synapseStagingBadge > 0
                 ? ui.synapseStagingBadge
@@ -1743,7 +1783,7 @@ export function FloatingMiniDock({
                   : id === 'tools' && ui.pomodoro.running
                     ? `${pomMm}:${pomSs}`
                     : id === 'audio' && ui.isPlaying
-                      ? '播报中'
+                      ? t('highlights.dock.corner.playingBadgeFull')
                       : null
 
             return (
@@ -1795,14 +1835,14 @@ export function FloatingMiniDock({
                     fontFamily: 'inherit',
                     pointerEvents: 'auto',
                   }}
-                  aria-label={meta.shortTitle}
-                  title={slot.collapsed ? `展开「${meta.shortTitle}」小浮窗` : `折叠「${meta.shortTitle}」为胶囊`}
+                  aria-label={shortTitle}
+                  title={slot.collapsed ? t('highlights.dock.corner.capsuleExpandTitle', { name: shortTitle }) : t('highlights.dock.corner.capsuleFoldTitle', { name: shortTitle })}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon={meta.icon}
-                    label={meta.shortTitle}
+                    label={shortTitle}
                     size={13}
                   />
                   {badge !== null && ui.buttonDisplayMode !== 'icon' && (
@@ -1835,8 +1875,8 @@ export function FloatingMiniDock({
                     e.stopPropagation()
                     uiStore.closeMiniPanel(id)
                   }}
-                  aria-label={`关闭${meta.shortTitle}小浮窗`}
-                  title="关闭小浮窗"
+                  aria-label={t('highlights.dock.corner.closeMiniAria', { name: shortTitle })}
+                  title={t('highlights.dock.corner.closeMiniTitle')}
                   style={{ ...noDragRegionStyle, padding: '3px 5px', borderRadius: 999, cursor: 'pointer', fontSize: 11 }}
                 >
                   <RsIcon name="close" mode={ui.iconStyle} size={11.5} />
@@ -1863,6 +1903,7 @@ export function FloatingMiniDock({
           {expandedIds.map((id) => {
             const slot = ui.miniPanels[id]
             const meta = MINI_PANEL_META[id]
+            const panelTitle = t(meta.titleKey)
             const layout = (draft?.id === id ? draft.layout : ui.miniPanelPositions[id]) ?? { x: 0, y: 0 }
             const canSwapRole = Boolean(meta.matchingSpace)
 
@@ -1878,7 +1919,8 @@ export function FloatingMiniDock({
               <section
                 className="rs-mini-panel-card"
                 data-rs-mini-panel={id}
-                aria-label={meta.title}
+                data-rs-keep-selection-toolbar={id === 'query' ? 'true' : undefined}
+                aria-label={panelTitle}
                 style={{
                   ...noDragRegionStyle,
                   position: 'relative',
@@ -1925,7 +1967,7 @@ export function FloatingMiniDock({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontWeight: 600, fontSize: 12.5 }}>
                     <RsIcon name={meta.icon} mode={ui.iconStyle} size={13.5} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta.title}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{panelTitle}</span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -1941,11 +1983,11 @@ export function FloatingMiniDock({
                             onPromoteToFullWorkspace(meta.matchingSpace)
                           }
                         }}
-                        aria-label="设为主视图"
+                        aria-label={t('highlights.dock.panelActions.promoteLabel')}
                         title={
                           insideWorkbench
-                            ? '主辅界面互换：将此浮窗设为主视图，原主视图退为顶排小浮窗'
-                            : '在全屏工作台中打开此视图'
+                            ? t('highlights.dock.panelActions.promoteSwapTitle')
+                            : t('highlights.dock.panelActions.promoteWorkspaceTitle')
                         }
                         style={{ padding: '3px 8px', fontSize: 11 }}
                       >
@@ -1953,8 +1995,43 @@ export function FloatingMiniDock({
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon="swap"
-                          label="设为主视图"
+                          label={t('highlights.dock.panelActions.promoteLabel')}
                           size={11.5}
+                        />
+                      </button>
+                    )}
+
+                    {id === 'query' && ui.activeQueryLookupMark && (
+                      <button
+                        type="button"
+                        className="rs-btn rs-btn-ghost"
+                        onClick={async () => {
+                          const mark = ui.activeQueryLookupMark
+                          if (!mark) return
+                          const res = await rsApi.deleteLookupMark(mark.id, mark.filePath)
+                          const removed = res.removed?.length ? res.removed : [mark]
+                          uiStore.setActiveQueryLookupMark(null)
+                          uiStore.showLookupUndoBanner(t('highlights.dock.panelActions.deletedLookupBanner', { term: mark.term }), removed, mark.filePath)
+                          uiStore.bumpRefresh()
+                          void onReloadOverview()
+                          if (!slot.pinned) {
+                            uiStore.closeMiniPanel('query')
+                          }
+                        }}
+                        aria-label={t('highlights.dock.panelActions.deleteLookupAria')}
+                        title={t('highlights.dock.panelActions.deleteLookupTitle')}
+                        style={{
+                          padding: '3px 6px',
+                          fontSize: 11,
+                          color: 'var(--rs-accent)',
+                        }}
+                      >
+                        <RsBtnLabel
+                          mode={ui.buttonDisplayMode}
+                          iconStyle={ui.iconStyle}
+                          icon="dictBookDelete"
+                          label={t('highlights.dock.panelActions.deleteLookupShort')}
+                          size={12.5}
                         />
                       </button>
                     )}
@@ -1965,8 +2042,8 @@ export function FloatingMiniDock({
                         className="rs-btn rs-btn-ghost"
                         data-active={slot.pinned ? 'true' : 'false'}
                         onClick={() => uiStore.toggleMiniPanelPinned('query')}
-                        aria-label={slot.pinned ? '取消钉住速查窗' : '钉住速查窗'}
-                        title={slot.pinned ? '已钉住：划选新词将自动刷新查询' : '钉住速查窗：实现点到哪查到哪'}
+                        aria-label={slot.pinned ? t('highlights.dock.panelActions.unpinQueryAria') : t('highlights.dock.panelActions.pinQueryAria')}
+                        title={slot.pinned ? t('highlights.dock.panelActions.pinnedQueryTitle') : t('highlights.dock.panelActions.unpinnedQueryTitle')}
                         style={{
                           padding: '3px 6px',
                           fontSize: 11,
@@ -1977,7 +2054,7 @@ export function FloatingMiniDock({
                           mode={ui.buttonDisplayMode}
                           iconStyle={ui.iconStyle}
                           icon="pin"
-                          label={slot.pinned ? '已钉住' : '钉住'}
+                          label={slot.pinned ? t('highlights.dock.panelActions.pinnedShort') : t('highlights.dock.panelActions.pinShort')}
                           size={12}
                         />
                       </button>
@@ -1987,19 +2064,19 @@ export function FloatingMiniDock({
                       type="button"
                       className="rs-btn rs-btn-ghost"
                       onClick={() => uiStore.toggleMiniPanelCollapsed(id)}
-                      aria-label="折叠浮窗"
-                      title="折叠回顶排胶囊"
+                      aria-label={t('highlights.dock.panelActions.foldAria')}
+                      title={t('highlights.dock.panelActions.foldTitle')}
                       style={{ padding: '3px 6px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="minus" label="折叠" size={12.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="minus" label={t('highlights.dock.panelActions.foldShort')} size={12.5} />
                     </button>
 
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
                       onClick={() => uiStore.closeMiniPanel(id)}
-                      aria-label="关闭小浮窗"
-                      title="关闭小浮窗"
+                      aria-label={t('highlights.dock.corner.closeMiniTitle')}
+                      title={t('highlights.dock.corner.closeMiniTitle')}
                       style={{ padding: '3px 6px', fontSize: 11 }}
                     >
                       <RsIcon name="close" mode={ui.iconStyle} size={12.5} />
@@ -2051,11 +2128,13 @@ export function FloatingMiniDock({
                   {id === 'audio' && <MiniAudioBody uiStore={uiStore} />}
                 </div>
 
-                {MINI_PANEL_EDGES.map(([edge, description]) => (
+                {MINI_PANEL_EDGES.map(([edge, edgeKey]) => {
+                  const description = t(edgeKey)
+                  return (
                   <button key={edge} type="button" className="rs-mini-resize"
                     data-edge={edge}
-                    aria-label={`从${description}调整${meta.title}大小`}
-                    title={`拖动${description}调整大小，也可用方向键`}
+                    aria-label={t('highlights.dock.panelActions.resizeAria', { edge: description, title: panelTitle })}
+                    title={t('highlights.dock.panelActions.resizeTitle', { edge: description })}
                     onPointerDown={(event) => {
                       if (event.button !== 0 || resizeRef.current) return
                       event.stopPropagation()
@@ -2096,7 +2175,8 @@ export function FloatingMiniDock({
                       uiStore.setMiniPanelPosition(id, createResize(event.currentTarget, edge, layout)(dx, dy))
                     }}
                   />
-                ))}
+                  )
+                })}
               </section>
               </div>
             )

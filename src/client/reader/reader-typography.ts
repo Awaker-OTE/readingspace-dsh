@@ -4,6 +4,7 @@ import type {
   ReaderPaperTone,
   ReaderTypographyPrefs,
 } from '../../core/types.ts'
+import { getResolvedLocale, translate } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 
 export const READER_PAPER_TONE_OPTIONS: Array<{
@@ -14,12 +15,63 @@ export const READER_PAPER_TONE_OPTIONS: Array<{
   fg?: string
   subFg?: string
 }> = [
-  { id: 'theme', label: '跟随主题', swatch: 'linear-gradient(135deg, #ffffff 50%, #27272a 50%)' },
-  { id: 'pure', label: '纯白纸张', swatch: '#ffffff', bg: '#ffffff', fg: '#1c1917', subFg: '#57534e' },
-  { id: 'sepia', label: '暖色羊皮纸', swatch: '#fbf5e6', bg: '#fbf5e6', fg: '#3b2f20', subFg: '#6d5c46' },
-  { id: 'green', label: '护眼豆沙绿', swatch: '#e6f2e8', bg: '#e6f2e8', fg: '#1e3324', subFg: '#46634e' },
-  { id: 'gray', label: '柔和雅灰', swatch: '#f1f3f5', bg: '#f1f3f5', fg: '#212529', subFg: '#495057' },
-  { id: 'night', label: '墨水深色', swatch: '#1b1d21', bg: '#1b1d21', fg: '#e5e7eb', subFg: '#9ca3af' },
+  {
+    id: 'theme',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.theme')
+    },
+    swatch: 'linear-gradient(135deg, #ffffff 50%, #27272a 50%)',
+  },
+  {
+    id: 'pure',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.pure')
+    },
+    swatch: '#ffffff',
+    bg: '#ffffff',
+    fg: '#1c1917',
+    subFg: '#57534e',
+  },
+  {
+    id: 'sepia',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.sepia')
+    },
+    swatch: '#fbf5e6',
+    bg: '#fbf5e6',
+    fg: '#3b2f20',
+    subFg: '#6d5c46',
+  },
+  {
+    id: 'green',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.green')
+    },
+    swatch: '#e6f2e8',
+    bg: '#e6f2e8',
+    fg: '#1e3324',
+    subFg: '#46634e',
+  },
+  {
+    id: 'gray',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.gray')
+    },
+    swatch: '#f1f3f5',
+    bg: '#f1f3f5',
+    fg: '#212529',
+    subFg: '#495057',
+  },
+  {
+    id: 'night',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.paperTone.night')
+    },
+    swatch: '#1b1d21',
+    bg: '#1b1d21',
+    fg: '#e5e7eb',
+    subFg: '#9ca3af',
+  },
 ]
 
 export const READER_FONT_FAMILY_OPTIONS: Array<{
@@ -27,20 +79,32 @@ export const READER_FONT_FAMILY_OPTIONS: Array<{
   label: string
   stack: string
 }> = [
-  { id: 'default', label: '系统默认', stack: 'var(--rs-font-reading, inherit)' },
+  {
+    id: 'default',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.fontFamily.default')
+    },
+    stack: 'var(--rs-font-reading, inherit)',
+  },
   {
     id: 'serif',
-    label: '书卷衬线',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.fontFamily.serif')
+    },
     stack: '"Songti SC", "STSong", "Noto Serif CJK SC", Georgia, "Times New Roman", serif',
   },
   {
     id: 'kai',
-    label: '清秀楷体',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.fontFamily.kai')
+    },
     stack: '"LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", serif',
   },
   {
     id: 'sans',
-    label: '现代黑体',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.fontFamily.sans')
+    },
     stack: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
 ]
@@ -50,10 +114,34 @@ export const READER_PAGE_WIDTH_OPTIONS: Array<{
   label: string
   maxWidth: string
 }> = [
-  { id: 'narrow', label: '窄版', maxWidth: '56ch' },
-  { id: 'standard', label: '标准', maxWidth: '70ch' },
-  { id: 'wide', label: '宽屏', maxWidth: '90ch' },
-  { id: 'full', label: '满幅', maxWidth: '100%' },
+  {
+    id: 'narrow',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.pageWidth.narrow')
+    },
+    maxWidth: '56ch',
+  },
+  {
+    id: 'standard',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.pageWidth.standard')
+    },
+    maxWidth: '70ch',
+  },
+  {
+    id: 'wide',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.pageWidth.wide')
+    },
+    maxWidth: '90ch',
+  },
+  {
+    id: 'full',
+    get label() {
+      return translate(getResolvedLocale(), 'reader.typography.pageWidth.full')
+    },
+    maxWidth: '100%',
+  },
 ]
 
 export function resolveReaderSurfaceStyle(prefs: ReaderTypographyPrefs): {
@@ -123,21 +211,60 @@ function collectParagraphTargets(
   container: HTMLElement,
   maxBlocks = 18,
 ): Array<{ el: HTMLElement; key: string; text: string }> {
-  const candidates = Array.from(container.querySelectorAll<HTMLElement>('p, blockquote, li'))
-  const out: Array<{ el: HTMLElement; key: string; text: string }> = []
+  const BLOCK_CHILD_SEL = 'p, div, blockquote, ul, ol, table, section, article, h1, h2, h3, h4, h5, h6, pre'
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>('p, blockquote, li, div'))
+  const all: Array<{ el: HTMLElement; key: string; text: string }> = []
 
   for (const el of candidates) {
-    if (out.length >= maxBlocks) break
-    if (el.closest('[data-rs-ignore-anchor="true"], pre, code, table')) continue
-    if ((el.tagName === 'BLOCKQUOTE' || el.tagName === 'LI') && el.querySelector('p')) continue
+    if (el.closest('[data-rs-ignore-anchor="true"], pre, code, table, figure, nav')) continue
+    if (el.tagName === 'DIV') {
+      // Support publishing-grade EPUBs that wrap body paragraphs in leaf <div class="tx"> elements.
+      if (el.querySelector(BLOCK_CHILD_SEL)) continue
+    } else if ((el.tagName === 'BLOCKQUOTE' || el.tagName === 'LI') && el.querySelector('p, div')) {
+      continue
+    }
 
     const clone = el.cloneNode(true) as HTMLElement
     clone.querySelectorAll('.rs-bilingual-block, [data-rs-ignore-anchor="true"]').forEach((n) => n.remove())
     const text = (clone.textContent || '').replace(/\s+/g, ' ').trim()
-    if (text.length < 8) continue
-    out.push({ el, key: text.slice(0, 120), text })
+    if (text.length < 12) continue
+    if (all.some((prev) => prev.el.contains(el) || el.contains(prev.el))) continue
+    all.push({ el, key: text.slice(0, 120), text })
   }
-  return out
+
+  if (all.length <= maxBlocks) return all
+
+  // Prioritize paragraphs currently visible in the viewport so clicking "双语对照" mid-chapter translates what is on screen.
+  const winW = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280
+  const winH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800
+  const vpEl = container.parentElement
+  const vpRect = vpEl ? vpEl.getBoundingClientRect() : null
+  const visLeft = vpRect && vpRect.width > 0 ? Math.max(0, vpRect.left) : 0
+  const visTop = vpRect && vpRect.height > 0 ? Math.max(0, vpRect.top) : 0
+  const visRight = vpRect && vpRect.width > 0 ? Math.min(winW, vpRect.right) : winW
+  const visBottom = vpRect && vpRect.height > 0 ? Math.min(winH, vpRect.bottom) : winH
+
+  let firstVisible = -1
+  for (let i = 0; i < all.length; i++) {
+    const r = all[i].el.getBoundingClientRect()
+    if (
+      r.width > 0 &&
+      r.height > 0 &&
+      r.bottom > visTop &&
+      r.top < visBottom &&
+      r.right > visLeft &&
+      r.left < visRight
+    ) {
+      firstVisible = i
+      break
+    }
+  }
+
+  if (firstVisible > 0) {
+    const start = Math.max(0, Math.min(firstVisible, all.length - maxBlocks))
+    return all.slice(start, start + maxBlocks)
+  }
+  return all.slice(0, maxBlocks)
 }
 
 function injectBilingualDomNodes(
@@ -145,13 +272,25 @@ function injectBilingualDomNodes(
   targets: Array<{ el: HTMLElement; key: string; text: string }>,
   map: Record<string, string>,
 ): number {
-  clearBilingualNodes(container)
   const doc = container.ownerDocument || document
   let count = 0
 
   for (const item of targets) {
     const trans = map[item.key]?.trim()
     if (!trans || !container.contains(item.el)) continue
+
+    const existing =
+      item.el.tagName === 'LI'
+        ? (item.el.querySelector(':scope > .rs-bilingual-block') as HTMLElement | null)
+        : item.el.nextElementSibling?.classList.contains('rs-bilingual-block')
+          ? (item.el.nextElementSibling as HTMLElement)
+          : null
+
+    if (existing) {
+      if (existing.textContent !== trans) existing.textContent = trans
+      count++
+      continue
+    }
 
     const block = doc.createElement('div')
     block.className = 'rs-bilingual-block'
@@ -186,7 +325,11 @@ export function runBilingualParagraphTranslation(
 ): () => void {
   const targets = collectParagraphTargets(container, 18)
   if (targets.length === 0) {
-    onStatus?.({ loading: false, translatedCount: 0 })
+    onStatus?.({
+      loading: false,
+      translatedCount: 0,
+      error: translate(getResolvedLocale(), 'reader.typography.bilingualNoParagraphs'),
+    })
     return () => {}
   }
 

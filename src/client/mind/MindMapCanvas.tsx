@@ -10,24 +10,39 @@ import type {
   MindMapNode,
   MindRelationship,
 } from '../../core/types.ts'
-import { TOOLBAR_REGISTRY } from '../../core/toolbar-registry.ts'
+import { getToolbarItemLabel, TOOLBAR_REGISTRY } from '../../core/toolbar-registry.ts'
+import { getResolvedLocale, translate, useI18n } from '../../i18n/index.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { resolveStoredMediaSrc, uploadClientImageFile } from '../spaces/HighlightImageLightbox.tsx'
 import type { ReadingSpaceUiStore } from '../state.ts'
 import { isToolbarItemVisible, ToolbarCustomizer } from '../ToolbarCustomizer.tsx'
 
+const MIND_CARD_STYLE_KEYS = [
+  { id: 'classic', labelKey: 'mind.cardStyles.classicLabel', descKey: 'mind.cardStyles.classicDesc' },
+  {
+    id: 'minimal-underline',
+    labelKey: 'mind.cardStyles.minimalUnderlineLabel',
+    descKey: 'mind.cardStyles.minimalUnderlineDesc',
+  },
+  { id: 'filled-pill', labelKey: 'mind.cardStyles.filledPillLabel', descKey: 'mind.cardStyles.filledPillDesc' },
+  { id: 'crisp-outline', labelKey: 'mind.cardStyles.crispOutlineLabel', descKey: 'mind.cardStyles.crispOutlineDesc' },
+  { id: 'compact', labelKey: 'mind.cardStyles.compactLabel', descKey: 'mind.cardStyles.compactDesc' },
+] as const
+
 export const MIND_CARD_STYLE_OPTIONS: ReadonlyArray<{
   id: MindCardStyle
-  label: string
-  desc: string
-}> = [
-  { id: 'classic', label: '经典色卡', desc: '温润白卡配左侧分支色条' },
-  { id: 'minimal-underline', label: '极简横线', desc: '无边框透明底配底部彩色主干线' },
-  { id: 'filled-pill', label: '柔和胶囊', desc: '圆润胶囊造型配分支淡彩填充' },
-  { id: 'crisp-outline', label: '学术线框', desc: '干练小圆角配清晰彩色边框' },
-  { id: 'compact', label: '紧凑大纲', desc: '高信息密度紧凑卡片间距' },
-]
+  readonly label: string
+  readonly desc: string
+}> = MIND_CARD_STYLE_KEYS.map(({ id, labelKey, descKey }) => ({
+  id,
+  get label() {
+    return translate(getResolvedLocale(), labelKey)
+  },
+  get desc() {
+    return translate(getResolvedLocale(), descKey)
+  },
+}))
 
 const RAINBOW_BRANCH_PALETTE = [
   '#2563EB', // Sapphire Blue
@@ -60,7 +75,7 @@ function cleanNodeTitleText(raw?: string | null): string {
     .replace(/__([^_]+)__/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .trim()
-  return s || '未命名节点'
+  return s || translate(getResolvedLocale(), 'mind.canvas.untitledNode')
 }
 
 /**
@@ -187,7 +202,7 @@ function estimateNodeSize(node: MindMapNode, depth: number, cardStyle: MindCardS
   const maxTitleWrapPx = depth === 0 ? 236 : 244
   const displayTitle = cleanNodeTitleText(node.text)
   const titleLines = wrapTextToLines(displayTitle, maxTitleWrapPx, titleFont, 3)
-  if (titleLines.length === 0) titleLines.push('未命名节点')
+  if (titleLines.length === 0) titleLines.push(translate(getResolvedLocale(), 'mind.canvas.untitledNode'))
 
   const cleanNote = sanitizeNodeNote(node)
   const noteFont = isCompactStyle ? 10.6 : 11.2
@@ -544,6 +559,7 @@ function isDescendantOrSelf(candidateRoot: MindMapNode, targetId: string): boole
 }
 
 function serializeMindMapToMarkdown(doc: MindMapDoc): string {
+  const loc = getResolvedLocale()
   const lines: string[] = [`# ${cleanNodeTitleText(doc.root.text)}`, '']
   const rootNote = sanitizeNodeNote(doc.root)
   if (rootNote) {
@@ -555,24 +571,25 @@ function serializeMindMapToMarkdown(doc: MindMapDoc): string {
     lines.push(`${indent}- ${mk}${cleanNodeTitleText(n.text)}`)
     const nt = sanitizeNodeNote(n)
     if (nt) {
-      lines.push(`${indent}  - *备注*：${nt.replace(/\n/g, ' ')}`)
+      lines.push(`${indent}  ${translate(loc, 'mind.canvas.markdownNoteLine', { note: nt.replace(/\n/g, ' ') })}`)
     }
     for (const c of n.children) walk(c, depth + 1)
   }
   for (const c of doc.root.children) walk(c, 1)
 
   if ((doc.floatingTopics ?? []).length > 0) {
-    lines.push('', '## 自由主题', '')
+    lines.push('', translate(loc, 'mind.canvas.markdownFloatingHeading'), '')
     for (const ft of doc.floatingTopics ?? []) walk(ft, 1)
   }
   return lines.join('\n')
 }
 
 export function serializeMindSubtreeMermaid(subRoot: MindMapNode): string {
+  const fallback = translate(getResolvedLocale(), 'mind.canvas.fallbackNode')
   const lines = ['mindmap']
   const walk = (n: MindMapNode, depth: number) => {
     const pad = '  '.repeat(depth)
-    const safe = n.text.replace(/[()[\]{}"`]/g, ' ').trim() || '节点'
+    const safe = n.text.replace(/[()[\]{}"`]/g, ' ').trim() || fallback
     lines.push(depth === 1 ? `${pad}root((${safe}))` : `${pad}${safe}`)
     for (const c of n.children ?? []) walk(c, depth + 1)
   }
@@ -602,6 +619,7 @@ export function MindMapCanvas({
   onCollaborateSubtree,
   onInsertToComposer,
 }: MindMapCanvasProps) {
+  const { locale, t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -724,14 +742,14 @@ export function MindMapCanvas({
       uiStore.setActiveMindSelection({
         mindMapId: doc.id,
         nodeId: doc.root.id,
-        nodeText: cleanNodeTitleText(doc.root.text) || '中心主题',
+        nodeText: cleanNodeTitleText(doc.root.text) || t('mind.canvas.centerTopic'),
       })
       setLinkingFromId(null)
       undoStackRef.current = []
       redoStackRef.current = []
       requestAnimationFrame(() => fitView())
     }
-  }, [doc.id, doc.root.id, doc.root.text, fitView, uiStore])
+  }, [doc.id, doc.root.id, doc.root.text, fitView, uiStore, t])
 
   const selectUserNode = useCallback(
     (nodeId: string) => {
@@ -741,11 +759,11 @@ export function MindMapCanvas({
         uiStore.setActiveMindSelection({
           mindMapId: doc.id,
           nodeId,
-          nodeText: cleanNodeTitleText(found.node.text) || '导图节点',
+          nodeText: cleanNodeTitleText(found.node.text) || t('mind.canvas.mindNodeFallback'),
         })
       }
     },
-    [doc, uiStore],
+    [doc, uiStore, t],
   )
 
   useEffect(() => {
@@ -884,23 +902,24 @@ export function MindMapCanvas({
   const handleAddChild = useCallback(
     (parentId = selectedId) => {
       const newId = `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+      const defaultTitle = t('mind.canvas.newBranchTopic')
       commitDocMutation((draft) => {
         const found = findNodeAnywhere(draft, parentId) ?? { node: draft.root }
         found.node.collapsed = false
         found.node.children.push({
           id: newId,
-          text: '新分支主题',
+          text: defaultTitle,
           children: [],
         })
       })
       setSelectedIds([newId])
       if (viewMode === 'canvas') {
         setEditingId(newId)
-        setEditText('新分支主题')
+        setEditText(defaultTitle)
         setEditNote('')
       }
     },
-    [selectedId, commitDocMutation, viewMode],
+    [selectedId, commitDocMutation, viewMode, t],
   )
 
   const handleAddSibling = useCallback(() => {
@@ -910,12 +929,13 @@ export function MindMapCanvas({
       return
     }
     const newId = `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+    const defaultTitle = t('mind.canvas.siblingTopic')
     commitDocMutation((draft) => {
       const found = findNodeAnywhere(draft, selectedId)
       if (found?.parent) {
         found.parent.children.splice(found.index + 1, 0, {
           id: newId,
-          text: '同级主题',
+          text: defaultTitle,
           children: [],
         })
       }
@@ -923,21 +943,22 @@ export function MindMapCanvas({
     setSelectedIds([newId])
     if (viewMode === 'canvas') {
       setEditingId(newId)
-      setEditText('同级主题')
+      setEditText(defaultTitle)
       setEditNote('')
     }
-  }, [selectedId, doc, handleAddChild, commitDocMutation, viewMode])
+  }, [selectedId, doc, handleAddChild, commitDocMutation, viewMode, t])
 
   const handleAddFloatingTopic = useCallback(
     (worldX?: number, worldY?: number) => {
       const newId = `ft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
       const fx = typeof worldX === 'number' ? Math.round(worldX) : Math.round(layout.bounds.maxX - 30)
       const fy = typeof worldY === 'number' ? Math.round(worldY) : Math.round(layout.bounds.minY + 40)
+      const defaultTitle = t('mind.canvas.floatingTopic')
       commitDocMutation((draft) => {
         draft.floatingTopics = draft.floatingTopics ?? []
         draft.floatingTopics.push({
           id: newId,
-          text: '自由主题',
+          text: defaultTitle,
           freeX: fx,
           freeY: fy,
           children: [],
@@ -945,10 +966,10 @@ export function MindMapCanvas({
       })
       setSelectedIds([newId])
       setEditingId(newId)
-      setEditText('自由主题')
+      setEditText(defaultTitle)
       setEditNote('')
     },
-    [layout.bounds, commitDocMutation],
+    [layout.bounds, commitDocMutation, t],
   )
 
   const handleDeleteSelected = useCallback(() => {
@@ -990,18 +1011,18 @@ export function MindMapCanvas({
 
   const handleToggleGroupFrameOnSelection = () => {
     let targetNodeIds: string[] = []
-    let frameTitle = '分组归纳'
+    let frameTitle = t('mind.canvas.groupSummary')
 
     if (selectedIds.length > 1) {
       targetNodeIds = [...selectedIds]
       const firstNode = findNodeAnywhere(doc, selectedIds[0])?.node
-      frameTitle = `${cleanNodeTitleText(firstNode?.text).slice(0, 10)} 组`
+      frameTitle = t('mind.canvas.groupFrameName', { name: cleanNodeTitleText(firstNode?.text).slice(0, 10) })
     } else {
       const found = findNodeAnywhere(doc, selectedId)
       if (!found) return
       const collectIds = (n: MindMapNode): string[] => [n.id, ...n.children.flatMap(collectIds)]
       targetNodeIds = collectIds(found.node)
-      frameTitle = `${cleanNodeTitleText(found.node.text).slice(0, 12)} 组`
+      frameTitle = t('mind.canvas.groupFrameName', { name: cleanNodeTitleText(found.node.text).slice(0, 12) })
     }
 
     commitDocMutation((draft) => {
@@ -1030,18 +1051,18 @@ export function MindMapCanvas({
     const content = chosenNodes
       .map((n) => {
         const nt = sanitizeNodeNote(n)
-        return nt ? `- **${cleanNodeTitleText(n.text)}**：${nt}` : `- ${cleanNodeTitleText(n.text)}`
+        return nt ? `- **${cleanNodeTitleText(n.text)}**: ${nt}` : `- ${cleanNodeTitleText(n.text)}`
       })
       .join('\n')
     await rsApi.upsertSynapse({
-      title: `导图节点 (${chosenNodes.length}) · ${doc.title.slice(0, 14)}`,
+      title: t('mind.canvas.synapseBatchTitle', { count: chosenNodes.length, title: doc.title.slice(0, 14) }),
       content,
       sourceTitle: doc.title,
       selected: true,
     })
     uiStore.bumpRefresh()
     uiStore.revealSynapseSmart()
-    uiStore.showToast(`已将 ${chosenNodes.length} 个导图节点加入速记`)
+    uiStore.showToast(t('mind.canvas.synapsePushToast', { count: chosenNodes.length }))
   }
 
   // ── Export Suite (2x PNG, Vector SVG, Markdown Outline, Mermaid) ──
@@ -1099,7 +1120,7 @@ export function MindMapCanvas({
     a.download = `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}.svg`
     a.click()
     URL.revokeObjectURL(url)
-    uiStore.showToast('已导出矢量 SVG 导图')
+    uiStore.showToast(t('mind.canvas.exportSvgToast'))
   }
 
   const handleExportPng2x = () => {
@@ -1125,7 +1146,7 @@ export function MindMapCanvas({
             a.download = `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}@2x.png`
             a.click()
             URL.revokeObjectURL(pngUrl)
-            uiStore.showToast('已导出 2x 高清 PNG 导图')
+            uiStore.showToast(t('mind.canvas.exportPngToast'))
           }
         }, 'image/png')
       }
@@ -1133,7 +1154,7 @@ export function MindMapCanvas({
     }
     img.onerror = () => {
       URL.revokeObjectURL(url)
-      uiStore.showToast('PNG 渲染失败，请尝试导出矢量 SVG')
+      uiStore.showToast(t('mind.canvas.exportPngFailToast'))
     }
     img.src = url
   }
@@ -1145,10 +1166,10 @@ export function MindMapCanvas({
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}-大纲.md`
+    a.download = `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}${t('mind.canvas.markdownFilenameSuffix')}`
     a.click()
     URL.revokeObjectURL(url)
-    uiStore.showToast('已导出 Markdown 层级大纲')
+    uiStore.showToast(t('mind.canvas.exportMdToast'))
   }
 
   const handleCopyMermaid = async () => {
@@ -1156,7 +1177,7 @@ export function MindMapCanvas({
     const saved = await rsApi.saveMindMap(doc)
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(saved.mermaid)
-      uiStore.showToast('已复制 Mermaid 导图代码')
+      uiStore.showToast(t('mind.canvas.copyMermaidToast'))
     }
   }
 
@@ -1179,6 +1200,7 @@ export function MindMapCanvas({
         }
       }
       const isRealArchive = Boolean(
+        // i18n-ignore: canonical standalone highlight inbox path
         targetArchive && targetArchive !== 'Library/Inbox/独立摘录卡片盒.md',
       )
       if (isRealArchive) {
@@ -1242,12 +1264,12 @@ export function MindMapCanvas({
           const found = findNodeAnywhere(draft, nodeId)
           if (found) found.node.imageUrl = storedRef
         })
-        uiStore.showToast('已为导图节点添加图片')
+        uiStore.showToast(t('mind.canvas.nodeImgAddedToast'))
       } catch (err) {
-        uiStore.showToast(err instanceof Error ? err.message : '添加节点图片失败')
+        uiStore.showToast(err instanceof Error ? err.message : t('mind.canvas.nodeImgAddFailToast'))
       }
     },
-    [commitDocMutation, uiStore],
+    [commitDocMutation, uiStore, t],
   )
 
   const handleCanvasPaste = useCallback(
@@ -1488,7 +1510,7 @@ export function MindMapCanvas({
             draft.floatingTopics = draft.floatingTopics ?? []
             draft.floatingTopics.push(detached)
           })
-          uiStore.showToast('已拆离为画布自由主题')
+          uiStore.showToast(t('mind.canvas.detachedToast'))
           return
         }
 
@@ -1535,7 +1557,7 @@ export function MindMapCanvas({
               }
             })
             if (dropRelation === 'merge') {
-              uiStore.showToast('已合并两个导图节点')
+              uiStore.showToast(t('mind.canvas.mergedToast'))
             }
           }
         }
@@ -1551,7 +1573,7 @@ export function MindMapCanvas({
       }
     }
     return undefined
-  }, [dragState, pan.x, pan.y, zoom, layout.boxes, doc, commitDocMutation, selectedIds.length, selectedId, uiStore])
+  }, [dragState, pan.x, pan.y, zoom, layout.boxes, doc, commitDocMutation, selectedIds.length, selectedId, uiStore, t])
 
   const editingBox = editingId ? layout.byId.get(editingId) : null
   const primarySelectedNode = useMemo(
@@ -1631,8 +1653,12 @@ export function MindMapCanvas({
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={node.collapsed ? '展开子节点' : '折叠子节点'}
-              title={node.collapsed ? `展开 (${node.children.length} 项)` : '折叠子节点'}
+              aria-label={node.collapsed ? t('mind.canvas.outlineExpandAria') : t('mind.canvas.outlineCollapseAria')}
+              title={
+                node.collapsed
+                  ? t('mind.canvas.outlineExpandTitle', { count: node.children.length })
+                  : t('mind.canvas.outlineCollapseAria')
+              }
               onClick={(e) => {
                 e.stopPropagation()
                 handleToggleCollapse(node.id)
@@ -1643,14 +1669,18 @@ export function MindMapCanvas({
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={node.collapsed ? 'chevronRight' : 'chevronDown'}
-                label={node.collapsed ? `展开 (${node.children.length})` : '折叠'}
+                label={
+                  node.collapsed
+                    ? t('mind.canvas.outlineExpandLabel', { count: node.children.length })
+                    : t('mind.canvas.outlineCollapseLabel')
+                }
                 size={11}
               />
             </button>
           )}
           {isFloating && (
             <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'var(--rs-accent-soft)', color: 'var(--rs-accent)' }}>
-              自由主题
+              {t('mind.canvas.floatingTopic')}
             </span>
           )}
           {(node.markers ?? []).map((mk) => {
@@ -1696,15 +1726,15 @@ export function MindMapCanvas({
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="跳转关联原文"
-              title="跳转关联原文"
+              aria-label={t('mind.canvas.outlineJumpSourceAria')}
+              title={t('mind.canvas.outlineJumpSourceAria')}
               onClick={(e) => {
                 e.stopPropagation()
                 jumpToNodeExcerpt(node)
               }}
               style={{ padding: '2px 7px', fontSize: 10.5 }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="link" label="原文" size={10.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="link" label={t('mind.canvas.outlineJumpSourceShort')} size={10.5} />
             </button>
           )}
           <button
@@ -1714,16 +1744,16 @@ export function MindMapCanvas({
               e.stopPropagation()
               handleAddChild(node.id)
             }}
-            aria-label="添加子级节点"
-            title="添加子级"
+            aria-label={t('mind.canvas.outlineAddChildAria')}
+            title={t('mind.canvas.outlineAddChildTitle')}
             style={{ padding: '2px 6px', fontSize: 11 }}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="子级" size={11} />
+            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.canvas.outlineAddChildShort')} size={11} />
           </button>
         </div>
         {cleanNote && (
           <div style={{ marginLeft: 12, fontSize: 11.5, color: 'var(--rs-ink-2)', padding: '2px 6px' }}>
-            备注：{cleanNote}
+            {t('mind.canvas.outlineNotePrefix', { note: cleanNote })}
           </div>
         )}
         {!node.collapsed && node.children.map((c) => renderOutlineNode(c, depth + 1, false))}
@@ -1751,21 +1781,21 @@ export function MindMapCanvas({
                 type="button"
                 className="rs-segmented-item"
                 data-active={viewMode === 'canvas' ? 'true' : 'false'}
-                aria-label="导图画布视图"
-                title="切换至导图画布视图"
+                aria-label={t('mind.canvas.viewCanvasAria')}
+                title={t('mind.canvas.viewCanvasTitle')}
                 onClick={() => setViewMode('canvas')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="导图" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label={t('mind.canvas.viewCanvasShort')} size={11.5} />
               </button>
               <button
                 type="button"
                 className="rs-segmented-item"
                 data-active={viewMode === 'outline' ? 'true' : 'false'}
-                aria-label="大纲层级视图"
-                title="切换至结构化大纲视图"
+                aria-label={t('mind.canvas.viewOutlineAria')}
+                title={t('mind.canvas.viewOutlineTitle')}
                 onClick={() => setViewMode('outline')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label="大纲" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="listOrdered" label={t('mind.canvas.viewOutlineShort')} size={11.5} />
               </button>
             </div>
 
@@ -1776,20 +1806,20 @@ export function MindMapCanvas({
                   className="rs-segmented-item"
                   data-active={pointerMode === 'pan' ? 'true' : 'false'}
                   onClick={() => setPointerMode('pan')}
-                  aria-label="平移模式"
-                  title={`左键空白平移；Shift / ${primaryModifierLabel()} + 左键拉出选择框；双击空白新建自由主题`}
+                  aria-label={t('mind.canvas.panModeAria')}
+                  title={t('mind.canvas.panModeTitle', { mod: primaryModifierLabel() })}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="hand" label="平移" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="hand" label={t('mind.canvas.panModeShort')} size={11.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-segmented-item"
                   data-active={pointerMode === 'select' ? 'true' : 'false'}
                   onClick={() => setPointerMode('select')}
-                  aria-label="框选模式"
-                  title="左键拖动拉出矩形选择框批量多选节点"
+                  aria-label={t('mind.canvas.selectModeAria')}
+                  title={t('mind.canvas.selectModeTitle')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="boxSelect" label="框选" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="boxSelect" label={t('mind.canvas.selectModeShort')} size={11.5} />
                 </button>
               </div>
             )}
@@ -1798,19 +1828,19 @@ export function MindMapCanvas({
               type="button"
               className="rs-btn rs-btn-primary"
               onClick={() => handleAddChild()}
-              aria-label="添加子主题"
-              title="添加子主题 (Tab)"
+              aria-label={t('mind.canvas.addChildAria')}
+              title={t('mind.canvas.addChildTitle')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="子主题" size={12} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.canvas.addChildShort')} size={12} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
               onClick={handleAddSibling}
-              aria-label="添加同级主题"
-              title="添加同级主题 (Enter)"
+              aria-label={t('mind.canvas.addSiblingAria')}
+              title={t('mind.canvas.addSiblingTitle')}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="同级" size={11.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.canvas.addSiblingShort')} size={11.5} />
             </button>
 
             {!compact && viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'floating') && (
@@ -1819,32 +1849,32 @@ export function MindMapCanvas({
                   type="button"
                   className="rs-btn rs-btn-pill"
                   onClick={() => handleAddFloatingTopic()}
-                  aria-label="添加自由主题"
-                  title="在画布添加独立自由主题（也可双击空白处，或将任意分支拖到空白处拆离）"
+                  aria-label={t('mind.canvas.addFloatingAria')}
+                  title={t('mind.canvas.addFloatingTitle')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="自由主题" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.canvas.addFloatingShort')} size={11.5} />
                 </button>
 
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
                   data-active={linkingFromId ? 'true' : 'false'}
-                  aria-label="建立跨分支关联线"
+                  aria-label={t('mind.canvas.linkRelAria')}
                   onClick={() => {
                     if (linkingFromId) {
                       setLinkingFromId(null)
                     } else {
                       setLinkingFromId(selectedId)
-                      uiStore.showToast('关联连线：请点击画布中的目标节点建立跨分支虚线箭头')
+                      uiStore.showToast(t('mind.canvas.linkRelToast'))
                     }
                   }}
-                  title="建立跨分支虚线关联箭头：点击开启后再点任意目标节点"
+                  title={t('mind.canvas.linkRelTitle')}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label={linkingFromId ? '点选终点…' : '关联线'}
+                    label={linkingFromId ? t('mind.canvas.linkRelPicking') : t('mind.canvas.linkRelShort')}
                     size={11.5}
                   />
                 </button>
@@ -1852,11 +1882,11 @@ export function MindMapCanvas({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="添加或移除归纳外框"
+                  aria-label={t('mind.canvas.groupFrameAria')}
                   onClick={handleToggleGroupFrameOnSelection}
-                  title="为当前选中分支或框选节点添加/移除归纳外框"
+                  title={t('mind.canvas.groupFrameTitle')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label="外框" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label={t('mind.canvas.groupFrameShort')} size={11.5} />
                 </button>
               </>
             )}
@@ -1866,11 +1896,11 @@ export function MindMapCanvas({
                 type="button"
                 className="rs-btn rs-btn-pill"
                 data-active={inspectorOpen || Boolean(primaryCleanNote) ? 'true' : 'false'}
-                aria-label="节点内容面板"
+                aria-label={t('mind.canvas.inspectorAria')}
                 onClick={() => setInspectorOpen((v) => !v)}
-                title="展开或收起节点备注与优先级标记面板"
+                title={t('mind.canvas.inspectorTitle')}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label="节点内容" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fileText" label={t('mind.canvas.inspectorShort')} size={11.5} />
               </button>
             )}
 
@@ -1880,14 +1910,14 @@ export function MindMapCanvas({
                   type="button"
                   className={styleMenuOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
                   aria-expanded={styleMenuOpen}
-                  aria-label="画布样式设置"
-                  title="配置导图节点卡片样式、布局方向与连线曲率"
+                  aria-label={t('mind.canvas.canvasStyleAria')}
+                  title={t('mind.canvas.canvasStyleTitle')}
                   onClick={() => {
                     setExportMenuOpen(false)
                     setStyleMenuOpen((v) => !v)
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="画布样式" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label={t('mind.canvas.canvasStyleShort')} size={11.5} />
                 </button>
 
                 {styleMenuOpen && (
@@ -1912,36 +1942,39 @@ export function MindMapCanvas({
                     }}
                   >
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>节点卡片样式</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('mind.canvas.cardStyleHeading')}</span>
                       <div className="rs-controls-compact" style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {MIND_CARD_STYLE_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className="rs-btn rs-btn-pill"
-                            data-active={cardStyle === opt.id ? 'true' : 'false'}
-                            aria-label={`节点样式：${opt.label}`}
-                            title={opt.label}
-                            onClick={() => {
-                              commitDocMutation((d) => {
-                                d.cardStyle = opt.id
-                              })
-                            }}
-                          >
-                            <RsBtnLabel mode={ui.buttonDisplayMode === 'icon' ? 'both' : ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={opt.label} size={11} />
-                          </button>
-                        ))}
+                        {MIND_CARD_STYLE_KEYS.map((opt) => {
+                          const optLabel = t(opt.labelKey)
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              className="rs-btn rs-btn-pill"
+                              data-active={cardStyle === opt.id ? 'true' : 'false'}
+                              aria-label={t('mind.canvas.cardStyleAria', { label: optLabel })}
+                              title={optLabel}
+                              onClick={() => {
+                                commitDocMutation((d) => {
+                                  d.cardStyle = opt.id
+                                })
+                              }}
+                            >
+                              <RsBtnLabel mode={ui.buttonDisplayMode === 'icon' ? 'both' : ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layout" label={optLabel} size={11} />
+                            </button>
+                          )
+                        })}
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--rs-border)', paddingTop: 8 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>结构布局方向</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('mind.canvas.arrangeHeading')}</span>
                       <div className="rs-segmented" style={{ width: '100%' }}>
                         {(
                           [
-                            ['both', 'columns', '左右平衡'],
-                            ['right', 'chevronRight', '向右逻辑'],
-                            ['left', 'chevronLeft', '向左树状'],
+                            ['both', 'columns', t('mind.canvas.arrangeBoth')],
+                            ['right', 'chevronRight', t('mind.canvas.arrangeRight')],
+                            ['left', 'chevronLeft', t('mind.canvas.arrangeLeft')],
                           ] as const
                         ).map(([m, ic, label]) => (
                           <button
@@ -1950,7 +1983,7 @@ export function MindMapCanvas({
                             className="rs-segmented-item"
                             data-active={arrangeMode === m ? 'true' : 'false'}
                             aria-label={label}
-                            title={`布局方向：${label}`}
+                            title={t('mind.canvas.arrangeTitle', { label })}
                             onClick={() => commitDocMutation((d) => (d.arrangeMode = m))}
                             style={{ flex: 1, justifyContent: 'center' }}
                           >
@@ -1961,13 +1994,13 @@ export function MindMapCanvas({
                     </div>
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--rs-border)', paddingTop: 8 }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>分支连线曲率</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>{t('mind.canvas.connectorHeading')}</span>
                       <div className="rs-segmented" style={{ width: '100%' }}>
                         {(
                           [
-                            ['rounded', 'mind', '圆角折线'],
-                            ['smooth', 'wavy', '平滑曲线'],
-                            ['elbow', 'underline', '直角折线'],
+                            ['rounded', 'mind', t('mind.canvas.connectorRounded')],
+                            ['smooth', 'wavy', t('mind.canvas.connectorSmooth')],
+                            ['elbow', 'underline', t('mind.canvas.connectorElbow')],
                           ] as const
                         ).map(([c, ic, label]) => (
                           <button
@@ -1976,7 +2009,7 @@ export function MindMapCanvas({
                             className="rs-segmented-item"
                             data-active={connectorMode === c ? 'true' : 'false'}
                             aria-label={label}
-                            title={`连线线型：${label}`}
+                            title={t('mind.canvas.connectorTitle', { label })}
                             onClick={() => commitDocMutation((d) => (d.connectorMode = c))}
                             style={{ flex: 1, justifyContent: 'center' }}
                           >
@@ -1995,14 +2028,14 @@ export function MindMapCanvas({
                 type="button"
                 className="rs-btn rs-btn-pill"
                 onClick={() => void handlePushSelectedToSynapse()}
-                aria-label={`将选中的 ${selectedIds.length} 个节点加入速记`}
-                title="将框选的多个节点加入速记板"
+                aria-label={t('mind.canvas.selectedPushSynapseAria', { count: selectedIds.length })}
+                title={t('mind.canvas.selectedPushSynapseTitle')}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="synapse"
-                  label={`已选 ${selectedIds.length} · 加入速记`}
+                  label={t('mind.canvas.selectedPushSynapseLabel', { count: selectedIds.length })}
                   size={11.5}
                 />
               </button>
@@ -2013,11 +2046,11 @@ export function MindMapCanvas({
                 type="button"
                 className="rs-btn rs-btn-ghost"
                 onClick={handleDeleteSelected}
-                aria-label={`删除选中的 ${deletableSelectionCount} 个节点`}
-                title={`删除选中的 ${deletableSelectionCount} 个节点 (Delete)`}
+                aria-label={t('mind.canvas.deleteSelectedAria', { count: deletableSelectionCount })}
+                title={t('mind.canvas.deleteSelectedTitle', { count: deletableSelectionCount })}
                 style={{ color: 'var(--rs-danger)' }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删节点" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.canvas.deleteSelectedShort')} size={12} />
               </button>
             )}
           </div>
@@ -2028,20 +2061,20 @@ export function MindMapCanvas({
               className="rs-btn rs-btn-ghost"
               onClick={handleUndo}
               disabled={undoStackRef.current.length === 0}
-              aria-label="撤销"
-              title={`撤销 (${primaryModifierLabel()} + Z)`}
+              aria-label={t('mind.canvas.undoAria')}
+              title={t('mind.canvas.undoTitle', { mod: primaryModifierLabel() })}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="撤销" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('mind.canvas.undoShort')} size={12.5} />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
               onClick={handleRedo}
               disabled={redoStackRef.current.length === 0}
-              aria-label="重做"
-              title={`重做 (${primaryModifierLabel()} + Shift + Z)`}
+              aria-label={t('mind.canvas.redoAria')}
+              title={t('mind.canvas.redoTitle', { mod: primaryModifierLabel() })}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="redo" label="重做" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="redo" label={t('mind.canvas.redoShort')} size={12.5} />
             </button>
 
             {viewMode === 'canvas' && isToolbarItemVisible(ui, 'mindmap-toolbar', 'zoom') && (
@@ -2049,11 +2082,11 @@ export function MindMapCanvas({
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="缩小画布"
-                  title="缩小画布"
+                  aria-label={t('mind.canvas.zoomOutAria')}
+                  title={t('mind.canvas.zoomOutAria')}
                   onClick={() => setZoom((z) => Math.max(0.3, Number((z - 0.15).toFixed(2))))}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label="缩小" size={12.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomOut" label={t('mind.canvas.zoomOutShort')} size={12.5} />
                 </button>
                 <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-2)', minWidth: 36, textAlign: 'center' }}>
                   {Math.round(zoom * 100)}%
@@ -2061,20 +2094,20 @@ export function MindMapCanvas({
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="放大画布"
-                  title="放大画布"
+                  aria-label={t('mind.canvas.zoomInAria')}
+                  title={t('mind.canvas.zoomInAria')}
                   onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label="放大" size={12.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="zoomIn" label={t('mind.canvas.zoomInShort')} size={12.5} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
                   onClick={fitView}
-                  aria-label="居中自适应"
-                  title="居中自适应全部节点"
+                  aria-label={t('mind.canvas.fitViewAria')}
+                  title={t('mind.canvas.fitViewTitle')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fullscreen" label="居中" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="fullscreen" label={t('mind.canvas.fitViewShort')} size={11.5} />
                 </button>
               </>
             )}
@@ -2084,14 +2117,14 @@ export function MindMapCanvas({
                 <button
                   type="button"
                   className="rs-btn rs-btn-pill"
-                  aria-label="导出思维导图"
-                  title="导出思维导图为 PNG / SVG / Markdown / Mermaid"
+                  aria-label={t('mind.canvas.exportAria')}
+                  title={t('mind.canvas.exportTitle')}
                   onClick={() => {
                     setStyleMenuOpen(false)
                     setExportMenuOpen((v) => !v)
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label="导出" size={11.5} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="download" label={t('mind.canvas.exportShort')} size={11.5} />
                 </button>
                 {exportMenuOpen && (
                   <div
@@ -2115,42 +2148,42 @@ export function MindMapCanvas({
                     <button
                       type="button"
                       className="rs-nav-item"
-                      aria-label="导出高清 PNG"
-                      title="导出高清 PNG (2x)"
+                      aria-label={t('mind.canvas.exportPngAria')}
+                      title={t('mind.canvas.exportPngLabel')}
                       onClick={handleExportPng2x}
                       style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出高清 PNG (2x)" size={12} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label={t('mind.canvas.exportPngLabel')} size={12} />
                     </button>
                     <button
                       type="button"
                       className="rs-nav-item"
-                      aria-label="导出矢量 SVG"
-                      title="导出矢量 SVG (.svg)"
+                      aria-label={t('mind.canvas.exportSvgAria')}
+                      title={t('mind.canvas.exportSvgLabel')}
                       onClick={handleExportSvg}
                       style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label="导出矢量 SVG (.svg)" size={12} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="download" label={t('mind.canvas.exportSvgLabel')} size={12} />
                     </button>
                     <button
                       type="button"
                       className="rs-nav-item"
-                      aria-label="导出 Markdown 大纲"
-                      title="导出 Markdown 大纲 (.md)"
+                      aria-label={t('mind.canvas.exportMdAria')}
+                      title={t('mind.canvas.exportMdTitle')}
                       onClick={handleExportMarkdown}
                       style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="fileText" label="导出 Markdown 大纲" size={12} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="fileText" label={t('mind.canvas.exportMdLabel')} size={12} />
                     </button>
                     <button
                       type="button"
                       className="rs-nav-item"
-                      aria-label="复制 Mermaid 源码"
-                      title="复制 Mermaid 源码"
+                      aria-label={t('mind.canvas.copyMermaidLabel')}
+                      title={t('mind.canvas.copyMermaidLabel')}
                       onClick={() => void handleCopyMermaid()}
                       style={{ justifyContent: 'flex-start', padding: '6px 9px', fontSize: 12 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="copy" label="复制 Mermaid 源码" size={12} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon="copy" label={t('mind.canvas.copyMermaidLabel')} size={12} />
                     </button>
                   </div>
                 )}
@@ -2160,16 +2193,12 @@ export function MindMapCanvas({
             <ToolbarCustomizer
               uiStore={uiStore}
               toolbarId="mindmap-toolbar"
-              title="导图工具栏显隐"
+              title={t('mind.canvas.toolbarCustomizeTitle')}
               compact
-              items={[
-                { key: 'pointer', label: '平移 / 框选切换' },
-                { key: 'floating', label: '自由主题 / 关联线 / 外框' },
-                { key: 'inspector', label: '节点内容面板' },
-                { key: 'canvasStyle', label: '画布样式面板' },
-                { key: 'zoom', label: '缩放与居中' },
-                { key: 'export', label: '导出菜单' },
-              ]}
+              items={TOOLBAR_REGISTRY['mindmap-toolbar'].items.map((item) => ({
+                key: item.key,
+                label: getToolbarItemLabel(item, locale),
+              }))}
             />
           </div>
         </div>
@@ -2195,7 +2224,7 @@ export function MindMapCanvas({
           {(doc.floatingTopics ?? []).length > 0 && (
             <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--rs-border-strong)' }}>
               <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-3)', marginBottom: 6 }}>
-                自由主题 ({(doc.floatingTopics ?? []).length})
+                {t('mind.canvas.outlineFloatingHeader', { count: (doc.floatingTopics ?? []).length })}
               </div>
               {(doc.floatingTopics ?? []).map((ft) => renderOutlineNode(ft, 0, true))}
             </div>
@@ -2293,7 +2322,7 @@ export function MindMapCanvas({
                   onClick={(e) => {
                     e.stopPropagation()
                     setEditingRelId(rel.id)
-                    setEditRelLabel(rel.label || '关联')
+                    setEditRelLabel(rel.label || t('mind.canvas.relDefaultLabel'))
                   }}
                 >
                   <path
@@ -2322,7 +2351,7 @@ export function MindMapCanvas({
                     fontWeight={600}
                     fill={rel.stroke}
                   >
-                    {(rel.label || '关联').slice(0, 8)}
+                    {(rel.label || t('mind.canvas.relDefaultLabel')).slice(0, 8)}
                   </text>
                 </g>
               ))}
@@ -2368,10 +2397,10 @@ export function MindMapCanvas({
                               id: `rel-${Date.now().toString(36)}`,
                               fromId,
                               toId: box.id,
-                              label: '关联',
+                              label: t('mind.canvas.relDefaultLabel'),
                             })
                           })
-                          uiStore.showToast('已创建跨分支关联线（点击关联标签可修改或删除）')
+                          uiStore.showToast(t('mind.canvas.relCreatedToast'))
                         } else {
                           setLinkingFromId(null)
                         }
@@ -2449,28 +2478,32 @@ export function MindMapCanvas({
                       />
                     )}
 
-                    {isMergeTarget && (
-                      <g style={{ pointerEvents: 'none' }}>
-                        <rect
-                          x={box.x + box.w / 2 - 48}
-                          y={box.y - 22}
-                          width={96}
-                          height={17}
-                          rx={8.5}
-                          fill="#D97706"
-                        />
-                        <text
-                          x={box.x + box.w / 2}
-                          y={box.y - 10.5}
-                          textAnchor="middle"
-                          fontSize={9.5}
-                          fontWeight={700}
-                          fill="#FFFFFF"
-                        >
-                          ⑂ 松开合并节点
-                        </text>
-                      </g>
-                    )}
+                    {isMergeTarget && (() => {
+                      const mergeLabel = t('mind.canvas.mergeDropHint')
+                      const pillW = Math.max(96, Math.ceil(measureTextPx(mergeLabel, 9.5) + 18))
+                      return (
+                        <g style={{ pointerEvents: 'none' }}>
+                          <rect
+                            x={box.x + box.w / 2 - pillW / 2}
+                            y={box.y - 22}
+                            width={pillW}
+                            height={17}
+                            rx={8.5}
+                            fill="#D97706"
+                          />
+                          <text
+                            x={box.x + box.w / 2}
+                            y={box.y - 10.5}
+                            textAnchor="middle"
+                            fontSize={9.5}
+                            fontWeight={700}
+                            fill="#FFFFFF"
+                          >
+                            {mergeLabel}
+                          </text>
+                        </g>
+                      )
+                    })()}
 
                     {isDropTarget && dragState?.dropRelation === 'above' && (
                       <line
@@ -2680,7 +2713,7 @@ export function MindMapCanvas({
                             })
                           }}
                         >
-                          <title>点击放大查看或移除节点图片</title>
+                          <title>{t('mind.canvas.nodeImgTooltip')}</title>
                           <clipPath id={clipId}>
                             <rect x={imgX} y={imgY} width={imgW} height={imgH} rx={6} />
                           </clipPath>
@@ -2711,7 +2744,7 @@ export function MindMapCanvas({
                     {hasExcerptBadge && (
                       <g
                         role="button"
-                        aria-label="查看已绑摘录 · 打开原文浮窗"
+                        aria-label={t('mind.canvas.excerptBadgeAria')}
                         data-rs-excerpt-badge="true"
                         style={{ cursor: 'pointer' }}
                         onMouseDown={(e) => {
@@ -2728,7 +2761,7 @@ export function MindMapCanvas({
                           jumpToNodeExcerpt(box.node)
                         }}
                       >
-                        <title>已绑定摘录 · 点击打开原文浮窗定位查看</title>
+                        <title>{t('mind.canvas.excerptBadgeTitle')}</title>
                         <rect
                           x={badgeX}
                           y={badgeY}
@@ -2783,31 +2816,35 @@ export function MindMapCanvas({
               })}
 
               {/* Live Drag-to-Detach Ghost Preview */}
-              {dragState && !dragState.dropTargetId && dragState.dropRelation === 'detach' && (
-                <g style={{ pointerEvents: 'none' }}>
-                  <rect
-                    x={dragState.pointerX - 64}
-                    y={dragState.pointerY - 18}
-                    width={136}
-                    height={30}
-                    rx={8}
-                    fill="rgba(37, 99, 235, 0.14)"
-                    stroke="#2563EB"
-                    strokeWidth={1.6}
-                    strokeDasharray="5 3"
-                  />
-                  <text
-                    x={dragState.pointerX + 4}
-                    y={dragState.pointerY + 1}
-                    textAnchor="middle"
-                    fontSize={10.5}
-                    fontWeight={700}
-                    fill="#2563EB"
-                  >
-                    + 松开拆为自由主题
-                  </text>
-                </g>
-              )}
+              {dragState && !dragState.dropTargetId && dragState.dropRelation === 'detach' && (() => {
+                const detachLabel = t('mind.canvas.detachDropHint')
+                const ghostW = Math.max(136, Math.ceil(measureTextPx(detachLabel, 10.5) + 22))
+                return (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <rect
+                      x={dragState.pointerX - ghostW / 2}
+                      y={dragState.pointerY - 18}
+                      width={ghostW}
+                      height={30}
+                      rx={8}
+                      fill="rgba(37, 99, 235, 0.14)"
+                      stroke="#2563EB"
+                      strokeWidth={1.6}
+                      strokeDasharray="5 3"
+                    />
+                    <text
+                      x={dragState.pointerX}
+                      y={dragState.pointerY + 1}
+                      textAnchor="middle"
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill="#2563EB"
+                    >
+                      {detachLabel}
+                    </text>
+                  </g>
+                )
+              })()}
             </g>
           </svg>
 
@@ -2882,7 +2919,7 @@ export function MindMapCanvas({
               <div
                 data-rs-canvas-overlay="true"
                 role="toolbar"
-                aria-label="导图节点快捷与快查工具栏"
+                aria-label={t('mind.canvas.nodeBarAria')}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
                 style={{
@@ -2907,97 +2944,101 @@ export function MindMapCanvas({
                     <button
                       type="button"
                       className="rs-btn rs-btn-primary"
-                      aria-label="快解节点"
-                      title="快速解释当前导图节点内容"
+                      aria-label={t('mind.canvas.explainAria')}
+                      title={t('mind.canvas.explainTitle')}
                       onClick={() => launchNodeQuery('quick-explain')}
                       style={{ padding: '3px 8px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label="快解" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="lightbulb" label={t('mind.canvas.explainShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'translate') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="快译节点"
-                      title="一键双语快译当前节点"
+                      aria-label={t('mind.canvas.translateAria')}
+                      title={t('mind.canvas.translateTitle')}
                       onClick={() => launchNodeQuery('quick-translate')}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label="快译" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="translate" label={t('mind.canvas.translateShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'dictionary') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="词典详解"
-                      title="在线词典与 AI 词汇详解"
+                      aria-label={t('mind.canvas.dictAria')}
+                      title={t('mind.canvas.dictTitle')}
                       onClick={() => launchNodeQuery('word-detail')}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label="词典" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="dictionary" label={t('mind.canvas.dictShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'syntax') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="句法拆解"
-                      title="拆解节点文本句法与逻辑结构"
+                      aria-label={t('mind.canvas.syntaxAria')}
+                      title={t('mind.canvas.syntaxTitle')}
                       onClick={() => launchNodeQuery('syntax-tree')}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label="句法" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="syntax" label={t('mind.canvas.syntaxShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'synapse') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="加入速记"
-                      title="将当前节点加入速记板"
+                      aria-label={t('mind.canvas.stageAria')}
+                      title={t('mind.canvas.stageTitle')}
                       onClick={() => void handlePushSelectedToSynapse()}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label="速记" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="synapse" label={t('mind.canvas.stageShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'quote') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="引用追问"
-                      title="引用节点内容填入 DSH 对话输入框"
+                      aria-label={t('mind.canvas.quoteAria')}
+                      title={t('mind.canvas.quoteTitle')}
                       onClick={() => {
-                        const prefix = ui.aiPrompts?.quoteFollowUpPrefix ?? '追问：'
-                        const block = `> ${nodeQueryText.replace(/\n/g, '\n> ')}（出自思维导图《${doc.title}》）\n\n${prefix}`
+                        const prefix = ui.aiPrompts?.quoteFollowUpPrefix ?? t('mind.canvas.quoteFollowUpPrefix')
+                        const block = t('mind.canvas.quoteBlock', {
+                          quote: nodeQueryText.replace(/\n/g, '\n> '),
+                          title: doc.title,
+                          prefix,
+                        })
                         if (onInsertToComposer) {
                           onInsertToComposer(
                             {
                               id: `mind-quote:${doc.id}:${activeBox.id}`,
-                              label: `导图节点 · ${nodeTitle.slice(0, 12)}`,
+                              label: t('mind.canvas.quoteComposerLabel', { title: nodeTitle.slice(0, 12) }),
                               serializedBlock: block,
                             },
                             true,
                           )
-                          uiStore.showToast('已引用导图节点至对话输入框')
+                          uiStore.showToast(t('mind.canvas.quoteInsertedToast'))
                         } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                           void navigator.clipboard.writeText(block)
-                          uiStore.showToast('已复制节点引用内容')
+                          uiStore.showToast(t('mind.canvas.quoteCopiedToast'))
                         }
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="quote" label="引用" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="quote" label={t('mind.canvas.quoteShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'speak') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="朗读节点"
-                      title="语音朗读当前导图节点内容"
+                      aria-label={t('mind.canvas.speakAria')}
+                      title={t('mind.canvas.speakTitle')}
                       onClick={() =>
                         uiStore.playOneShotPreview({
                           id: `mind-node-tts:${activeBox.id}`,
@@ -3009,7 +3050,7 @@ export function MindMapCanvas({
                       }
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label="朗读" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="volume" label={t('mind.canvas.speakShort')} size={11.5} />
                     </button>
                   )}
                 </div>
@@ -3020,45 +3061,45 @@ export function MindMapCanvas({
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="新增子级节点"
-                      title="新增子级分支节点 (Tab)"
+                      aria-label={t('mind.canvas.addChildNodeAria')}
+                      title={t('mind.canvas.addChildNodeTitle')}
                       onClick={() => {
                         setNodeToolbarOpen(false)
                         handleAddChild(activeBox.id)
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="+子级" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('mind.canvas.addChildNodeShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'addSibling') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="新增同级节点"
-                      title="新增同级分支节点 (Enter)"
+                      aria-label={t('mind.canvas.addSiblingNodeAria')}
+                      title={t('mind.canvas.addSiblingNodeTitle')}
                       onClick={() => {
                         setNodeToolbarOpen(false)
                         handleAddSibling()
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="+同级" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('mind.canvas.addSiblingNodeShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'note') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="编辑标题与备注"
-                      title="编辑节点标题、补充备注与标记 (F2)"
+                      aria-label={t('mind.canvas.editNoteAria')}
+                      title={t('mind.canvas.editNoteTitle')}
                       onClick={() => {
                         setNodeToolbarOpen(false)
                         startInlineEdit(activeBox.id)
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="备注" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label={t('mind.canvas.editNoteShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'image') && (
@@ -3066,8 +3107,8 @@ export function MindMapCanvas({
                       type="button"
                       className="rs-btn rs-btn-pill"
                       data-active={activeBox.node.imageUrl ? 'true' : 'false'}
-                      aria-label={activeBox.node.imageUrl ? '更换节点图片' : '上传节点图片'}
-                      title={`上传本地图片至节点（也可选中节点后直接按 ${primaryModifierLabel()}+V 粘贴截图）`}
+                      aria-label={activeBox.node.imageUrl ? t('mind.canvas.replaceImageAria') : t('mind.canvas.uploadImageAria')}
+                      title={t('mind.canvas.uploadImageTitle', { mod: primaryModifierLabel() })}
                       onClick={() => {
                         imageTargetNodeIdRef.current = activeBox.id
                         nodeImageInputRef.current?.click()
@@ -3078,7 +3119,7 @@ export function MindMapCanvas({
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="crop"
-                        label={activeBox.node.imageUrl ? '换图' : '图片'}
+                        label={activeBox.node.imageUrl ? t('mind.canvas.replaceImageShort') : t('mind.canvas.uploadImageShort')}
                         size={11.5}
                       />
                     </button>
@@ -3088,32 +3129,32 @@ export function MindMapCanvas({
                       type="button"
                       className="rs-btn rs-btn-pill"
                       data-active={nodeColorPickerOpen ? 'true' : 'false'}
-                      aria-label="设置节点颜色"
-                      title="调整当前导图节点的分支主题色"
+                      aria-label={t('mind.canvas.nodeColorAria')}
+                      title={t('mind.canvas.nodeColorTitle')}
                       onClick={() => setNodeColorPickerOpen((v) => !v)}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label="颜色" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="palette" label={t('mind.canvas.nodeColorShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'frame') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="添加或移除节点分组外框"
-                      title="为当前节点及子分支切换分组归纳外框"
+                      aria-label={t('mind.canvas.nodeFrameAria')}
+                      title={t('mind.canvas.nodeFrameTitle')}
                       onClick={() => handleToggleGroupFrameOnSelection()}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label="外框" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="groupFrame" label={t('mind.canvas.nodeFrameShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'transfer') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="流转节点内容"
-                      title="将当前节点文本与图片流转至闪念待办、速记板、文献批注或其他导图"
+                      aria-label={t('mind.canvas.transferAria')}
+                      title={t('mind.canvas.transferTitle')}
                       onClick={() => {
                         setNodeToolbarOpen(false)
                         uiStore.openTransferModal(
@@ -3131,24 +3172,24 @@ export function MindMapCanvas({
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label="流转" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUpRight" label={t('mind.canvas.transferShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'copy') && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="复制节点文本"
-                      title="复制当前节点标题与备注"
+                      aria-label={t('mind.canvas.copyNodeAria')}
+                      title={t('mind.canvas.copyNodeTitle')}
                       onClick={() => {
                         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                           void navigator.clipboard.writeText(nodeQueryText)
-                          uiStore.showToast('已复制导图节点内容')
+                          uiStore.showToast(t('mind.canvas.copyNodeToast'))
                         }
                       }}
                       style={{ padding: '3px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label="复制" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="copy" label={t('mind.canvas.copyNodeShort')} size={11.5} />
                     </button>
                   )}
                   {isToolbarItemVisible(ui, 'mind-node-toolbar', 'delete') && (
@@ -3156,8 +3197,8 @@ export function MindMapCanvas({
                       type="button"
                       className="rs-btn rs-btn-ghost"
                       disabled={activeBox.id === doc.root.id}
-                      aria-label="删除节点"
-                      title={activeBox.id === doc.root.id ? '中心根节点不可删除' : '删除当前选中节点 (Delete)'}
+                      aria-label={t('mind.canvas.deleteNodeAria')}
+                      title={activeBox.id === doc.root.id ? t('mind.canvas.deleteRootDisabledTitle') : t('mind.canvas.deleteNodeTitle')}
                       onClick={() => {
                         setNodeToolbarOpen(false)
                         handleDeleteSelected()
@@ -3168,14 +3209,17 @@ export function MindMapCanvas({
                         color: activeBox.id === doc.root.id ? 'var(--rs-ink-3)' : 'var(--rs-danger)',
                       }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.canvas.deleteNodeShort')} size={11.5} />
                     </button>
                   )}
 
                   <ToolbarCustomizer
                     toolbarId="mind-node-toolbar"
-                    title="导图节点工具栏"
-                    items={TOOLBAR_REGISTRY['mind-node-toolbar'].items}
+                    title={t('mind.canvas.nodeToolbarCustomizeTitle')}
+                    items={TOOLBAR_REGISTRY['mind-node-toolbar'].items.map((item) => ({
+                      key: item.key,
+                      label: getToolbarItemLabel(item, locale),
+                    }))}
                     uiStore={uiStore}
                   />
                 </div>
@@ -3193,12 +3237,12 @@ export function MindMapCanvas({
                   >
                     {(
                       [
-                        ['#2563EB', '深海蓝'],
-                        ['#16A34A', '翡翠绿'],
-                        ['#7C3AED', '思辨紫'],
-                        ['#D97706', '琥珀橙'],
-                        ['#DC2626', '警示红'],
-                        ['#0D9488', '松石青'],
+                        ['#2563EB', t('mind.canvas.colorBlue')],
+                        ['#16A34A', t('mind.canvas.colorGreen')],
+                        ['#7C3AED', t('mind.canvas.colorPurple')],
+                        ['#D97706', t('mind.canvas.colorAmber')],
+                        ['#DC2626', t('mind.canvas.colorRed')],
+                        ['#0D9488', t('mind.canvas.colorTeal')],
                       ] as const
                     ).map(([hex, cName]) => {
                       const active = activeBox.node.color?.toLowerCase() === hex.toLowerCase()
@@ -3208,8 +3252,8 @@ export function MindMapCanvas({
                         <button
                           key={hex}
                           type="button"
-                          aria-label={`节点颜色：${cName}`}
-                          title={`设置节点颜色：${cName}`}
+                          aria-label={t('mind.canvas.nodeColorItemAria', { name: cName })}
+                          title={t('mind.canvas.nodeColorItemTitle', { name: cName })}
                           onClick={() => {
                             commitDocMutation((draft) => {
                               const found = findNodeAnywhere(draft, activeBox.id)
@@ -3264,8 +3308,8 @@ export function MindMapCanvas({
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="恢复默认分支色"
-                      title="清除自定义颜色，恢复自动分支配色"
+                      aria-label={t('mind.canvas.resetColorAria')}
+                      title={t('mind.canvas.resetColorTitle')}
                       onClick={() => {
                         commitDocMutation((draft) => {
                           const found = findNodeAnywhere(draft, activeBox.id)
@@ -3275,7 +3319,7 @@ export function MindMapCanvas({
                       }}
                       style={{ padding: '2px 6px', fontSize: 10.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="默认色" size={10.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('mind.canvas.resetColorShort')} size={10.5} />
                     </button>
                   </div>
                 )}
@@ -3324,8 +3368,8 @@ export function MindMapCanvas({
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="更换节点图片"
-                      title="上传新图片替换当前节点图片"
+                      aria-label={t('mind.canvas.replaceImageAria')}
+                      title={t('mind.canvas.replaceImageFullTitle')}
                       onClick={() => {
                         imageTargetNodeIdRef.current = previewNodeImage.nodeId
                         setPreviewNodeImage(null)
@@ -3333,13 +3377,13 @@ export function MindMapCanvas({
                       }}
                       style={{ padding: '3px 8px', fontSize: 11.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label="更换图片" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="upload" label={t('mind.canvas.replaceImageFullLabel')} size={11.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="移除节点图片"
-                      title="从当前导图节点移除图片"
+                      aria-label={t('mind.canvas.removeImageAria')}
+                      title={t('mind.canvas.removeImageTitle')}
                       onClick={() => {
                         const nid = previewNodeImage.nodeId
                         setPreviewNodeImage(null)
@@ -3347,17 +3391,17 @@ export function MindMapCanvas({
                           const found = findNodeAnywhere(draft, nid)
                           if (found) delete found.node.imageUrl
                         })
-                        uiStore.showToast('已移除导图节点图片')
+                        uiStore.showToast(t('mind.canvas.nodeImgRemovedToast'))
                       }}
                       style={{ padding: '3px 8px', fontSize: 11.5, color: 'var(--rs-danger)' }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="移除图片" size={11.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.canvas.removeImageFullLabel')} size={11.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="关闭图片预览"
-                      title="关闭图片预览"
+                      aria-label={t('mind.canvas.closeImagePreviewAria')}
+                      title={t('mind.canvas.closeImagePreviewAria')}
                       onClick={() => setPreviewNodeImage(null)}
                       style={{ padding: '3px 6px' }}
                     >
@@ -3405,31 +3449,31 @@ export function MindMapCanvas({
                 className="rs-input"
                 value={editRelLabel}
                 onChange={(e) => setEditRelLabel(e.target.value)}
-                placeholder="关联线标签..."
+                placeholder={t('mind.canvas.relLabelPlaceholder')}
                 style={{ width: 120, fontSize: 12, padding: '4px 8px' }}
               />
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                aria-label="保存关联线标签"
-                title="保存关联线标签"
+                aria-label={t('mind.canvas.saveRelLabelAria')}
+                title={t('mind.canvas.saveRelLabelAria')}
                 onClick={() => {
                   const targetRelId = editingRelId
                   setEditingRelId(null)
                   commitDocMutation((draft) => {
                     const hit = (draft.relationships ?? []).find((r) => r.id === targetRelId)
-                    if (hit) hit.label = editRelLabel.trim() || '关联'
+                    if (hit) hit.label = editRelLabel.trim() || t('mind.canvas.relDefaultLabel')
                   })
                 }}
                 style={{ padding: '4px 9px', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('common.action.save')} size={11.5} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="删除关联线"
-                title="删除此跨分支关联线"
+                aria-label={t('mind.canvas.deleteRelAria')}
+                title={t('mind.canvas.deleteRelTitle')}
                 onClick={() => {
                   const targetRelId = editingRelId
                   setEditingRelId(null)
@@ -3439,7 +3483,7 @@ export function MindMapCanvas({
                 }}
                 style={{ padding: '4px 7px', color: 'var(--rs-danger)', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="删除连线" size={11.5} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('mind.canvas.deleteRelLabel')} size={11.5} />
               </button>
             </div>
           )}
@@ -3470,37 +3514,37 @@ export function MindMapCanvas({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <RsIcon name="fileText" mode={ui.iconStyle} size={12.5} />
-                  <span>节点内容与标记</span>
+                  <span>{t('mind.canvas.inspectorHeading')}</span>
                 </span>
                 <div style={{ display: 'flex', gap: 4 }}>
                   {onCollaborateSubtree && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="发给 AI 推演此分支"
-                      title="仅将当前选中节点及其子分支发送至 DSH 对话框协同推演"
+                      aria-label={t('mind.canvas.collabSubtreeAria')}
+                      title={t('mind.canvas.collabSubtreeTitle')}
                       onClick={() => onCollaborateSubtree(primarySelectedNode)}
                       style={{ padding: '2px 7px', fontSize: 11, color: 'var(--rs-accent)' }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sparkles" label="推演分支" size={11} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="sparkles" label={t('mind.canvas.collabSubtreeLabel')} size={11} />
                     </button>
                   )}
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="编辑节点标题与备注"
-                    title="编辑节点标题与备注"
+                    aria-label={t('mind.canvas.editNodeAria')}
+                    title={t('mind.canvas.editNodeAria')}
                     onClick={() => startInlineEdit(primarySelectedNode.id)}
                     style={{ padding: '2px 7px', fontSize: 11 }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label="编辑" size={11} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="pencil" label={t('common.action.edit')} size={11} />
                   </button>
                   {inspectorOpen && (
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="收起节点内容面板"
-                      title="收起节点内容面板"
+                      aria-label={t('mind.canvas.closeInspectorAria')}
+                      title={t('mind.canvas.closeInspectorAria')}
                       onClick={() => setInspectorOpen(false)}
                       style={{ padding: '2px 5px', fontSize: 11 }}
                     >
@@ -3516,15 +3560,15 @@ export function MindMapCanvas({
 
               {/* Quick Marker Picker */}
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>标记：</span>
+                <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>{t('mind.canvas.markersPrefix')}</span>
                 {MARKER_DEFS.map((mk) => {
                   const active = (primarySelectedNode.markers ?? []).includes(mk.id)
                   return (
                     <button
                       key={mk.id}
                       type="button"
-                      aria-label={`节点标记 ${mk.label}`}
-                      title={`切换节点标记：${mk.label}`}
+                      aria-label={t('mind.canvas.markerAria', { label: mk.label })}
+                      title={t('mind.canvas.markerTitle', { label: mk.label })}
                       onClick={() => handleToggleMarker(primarySelectedNode.id, mk.id)}
                       style={{
                         display: 'inline-flex',
@@ -3550,7 +3594,7 @@ export function MindMapCanvas({
                 rows={3}
                 className="rs-input"
                 value={primaryCleanNote}
-                placeholder="输入该节点的独立思考、论据或补充备注（不与标题重复，实时保存）..."
+                placeholder={t('mind.canvas.noteTextareaPlaceholder')}
                 onChange={(e) => {
                   const val = e.target.value
                   commitDocMutation((draft) => {
@@ -3601,7 +3645,7 @@ export function MindMapCanvas({
                     setEditingId(null)
                   }
                 }}
-                placeholder="节点标题..."
+                placeholder={t('mind.canvas.editTitlePlaceholder')}
                 style={{ fontSize: 12.5, fontWeight: 600, padding: '5px 8px' }}
               />
               <textarea
@@ -3617,7 +3661,7 @@ export function MindMapCanvas({
                     setEditingId(null)
                   }
                 }}
-                placeholder="补充备注（可选，保存后显示在标题下方分割线内）..."
+                placeholder={t('mind.canvas.editNotePlaceholder')}
                 style={{ fontSize: 11.5, padding: '5px 8px', resize: 'vertical', lineHeight: 1.5 }}
               />
 
@@ -3628,8 +3672,8 @@ export function MindMapCanvas({
                     <button
                       key={mk.id}
                       type="button"
-                      aria-label={`节点标记 ${mk.label}`}
-                      title={`切换节点标记：${mk.label}`}
+                      aria-label={t('mind.canvas.markerAria', { label: mk.label })}
+                      title={t('mind.canvas.markerTitle', { label: mk.label })}
                       onClick={() => handleToggleMarker(editingBox.id, mk.id)}
                       style={{
                         display: 'inline-flex',
@@ -3675,12 +3719,12 @@ export function MindMapCanvas({
                 <button
                   type="button"
                   className="rs-btn rs-btn-primary"
-                  aria-label="完成节点编辑"
-                  title="保存节点标题与备注"
+                  aria-label={t('mind.canvas.finishEditAria')}
+                  title={t('mind.canvas.finishEditTitle')}
                   onClick={saveInlineEdit}
                   style={{ padding: '4px 10px', fontSize: 11 }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label="完成" size={11} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="check" label={t('common.action.done')} size={11} />
                 </button>
               </div>
             </div>
@@ -3701,7 +3745,7 @@ export function MindMapCanvas({
                 pointerEvents: 'none',
               }}
             >
-              拖拽到空白拆为自由主题 · 拖入节点中心(或Alt)合并节点 · 双击空白新建自由主题 · Shift+左键框选
+              {t('mind.canvas.bottomHint')}
             </div>
           )}
         </div>

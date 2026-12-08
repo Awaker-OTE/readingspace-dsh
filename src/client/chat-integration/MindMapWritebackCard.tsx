@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { MindMapDoc, MindMapNode } from '../../core/types.ts'
+import { useI18n } from '../../i18n/store.ts'
 import { rsApi } from '../api.ts'
 import { RsBtnLabel, RsIcon } from '../icons.tsx'
 import { flattenMindMapNodes, MindMapNodeTreePicker } from '../spaces/CrossSpaceTransferPopover.tsx'
@@ -36,6 +37,7 @@ interface WritebackBodyProps {
 }
 
 function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBodyProps) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [mindMaps, setMindMaps] = useState<MindMapDoc[]>([])
   const [loadingMaps, setLoadingMaps] = useState(true)
@@ -44,7 +46,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
   const [selectedNodeId, setSelectedNodeId] = useState<string>(
     () => proposal.targetNodeId || ui.focusedMindNodeId || 'root',
   )
-  const [newMapTitle, setNewMapTitle] = useState<string>(() => proposal.title || proposal.root.text || 'AI 协同推演导图')
+  const [newMapTitle, setNewMapTitle] = useState<string>(() => proposal.title || proposal.root.text || t('chat.writeback.defaultTitle'))
   const [expandPreview, setExpandPreview] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [appliedResult, setAppliedResult] = useState<{
@@ -103,7 +105,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
     setSubmitting(true)
     try {
       if (mode === 'create_new' || mindMaps.length === 0) {
-        const cleanTitle = newMapTitle.trim() || proposal.title || 'AI 协同推演导图'
+        const cleanTitle = newMapTitle.trim() || proposal.title || t('chat.writeback.defaultTitle')
         const saved = await rsApi.saveMindMap({
           title: cleanTitle,
           linkedArchiveId: proposal.linkedArchiveId,
@@ -122,12 +124,12 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
           mountedNodeId: saved.mindMap.root.id,
         })
         uiStore.revealMindMapSmart(saved.mindMap.id)
-        uiStore.showToast(`已新建思维导图《${saved.mindMap.title}》`)
+        uiStore.showToast(t('chat.writeback.toastCreated', { title: saved.mindMap.title }))
         return
       }
 
       if (!selectedMap) {
-        uiStore.showToast('请先选择目标思维导图')
+        uiStore.showToast(t('chat.writeback.toastSelectTarget'))
         return
       }
 
@@ -152,7 +154,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
           undoSnapshot: res.previousDoc,
         })
         uiStore.revealMindMapSmart(res.mindMap.id, res.nodeId)
-        uiStore.showToast(`已覆盖更新导图《${res.mindMap.title}》（支持在卡片上随时撤回恢复）`)
+        uiStore.showToast(t('chat.writeback.toastReplaced', { title: res.mindMap.title }))
         return
       }
 
@@ -178,7 +180,13 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
         undoSnapshot: res.previousDoc,
       })
       uiStore.revealMindMapSmart(res.mindMap.id, res.nodeId)
-      uiStore.showToast(`已将 ${branchesToAppend.length} 个推演分支挂载至《${res.mindMap.title}》→「${parentLabel}」`)
+      uiStore.showToast(
+        t('chat.writeback.toastAppended', {
+          count: branchesToAppend.length,
+          title: res.mindMap.title,
+          parent: parentLabel,
+        }),
+      )
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -195,7 +203,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
       uiStore.bumpRefresh()
       setAppliedResult((prev) => (prev ? { ...prev, restored: true } : null))
       uiStore.revealMindMapSmart(restored.mindMap.id)
-      uiStore.showToast(`已撤回本次写回，无损恢复原导图《${restored.mindMap.title}》`)
+      uiStore.showToast(t('chat.writeback.toastRestored', { title: restored.mindMap.title }))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -222,10 +230,10 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--rs-ink-1)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <RsIcon name="mind" mode={ui.iconStyle} size={13} />
-            <span>中心主题：{proposal.root.text || proposal.title}</span>
+            <span>{t('chat.writeback.centralTopic', { topic: proposal.root.text || proposal.title })}</span>
           </span>
           <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-            共 {branchesToAppend.length} 个主分支 · {totalNodes} 个节点
+            {t('chat.writeback.structureStats', { branches: branchesToAppend.length, nodes: totalNodes })}
           </span>
         </div>
 
@@ -255,8 +263,8 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label={expandPreview ? '收起分支预览' : '展开全部分支预览'}
-              title={expandPreview ? '收起预览' : '查看全部分支'}
+              aria-label={expandPreview ? t('chat.writeback.collapsePreviewAria') : t('chat.writeback.expandPreviewAria')}
+              title={expandPreview ? t('chat.writeback.collapsePreviewTitle') : t('chat.writeback.expandPreviewTitle')}
               onClick={() => setExpandPreview((v) => !v)}
               style={{ padding: '2px 6px', fontSize: 11, color: 'var(--rs-accent)' }}
             >
@@ -264,7 +272,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon={expandPreview ? 'chevronUp' : 'chevronDown'}
-                label={expandPreview ? '收起' : `展开其余 ${branchesToAppend.length - 6} 支`}
+                label={expandPreview ? t('chat.turnActions.collapse') : t('chat.writeback.expandRemaining', { count: branchesToAppend.length - 6 })}
                 size={11}
               />
             </button>
@@ -273,12 +281,12 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
       </div>
 
       {/* Three-Mode Segmented Authorization Selector */}
-      <div className="rs-segmented" role="tablist" aria-label="思维导图写回模式" style={{ flexWrap: 'wrap' }}>
+      <div className="rs-segmented" role="tablist" aria-label={t('chat.writeback.modeTablistAria')} style={{ flexWrap: 'wrap' }}>
         {(
           [
-            ['append', 'gitMerge', '追加到指定节点'],
-            ['replace', 'refresh', '覆盖整张导图'],
-            ['create_new', 'plus', '另存为新导图'],
+            ['append', 'gitMerge', t('chat.writeback.modeAppend')],
+            ['replace', 'refresh', t('chat.writeback.modeReplace')],
+            ['create_new', 'plus', t('chat.writeback.modeCreateNew')],
           ] as const
         ).map(([mKey, ic, lb]) => (
           <button
@@ -331,36 +339,40 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-1)' }}>选择要覆盖的导图：</span>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-1)' }}>
+              {t('chat.writeback.replaceTargetLabel')}
+            </span>
             <select
               className="rs-input"
-              aria-label="选择要覆盖的目标导图"
+              aria-label={t('chat.writeback.replaceTargetAria')}
               value={selectedMap?.id || ''}
               onChange={(e) => setSelectedMapId(e.target.value)}
               style={{ flex: 1, minWidth: 180, fontSize: 12, padding: '4px 8px' }}
             >
               {mindMaps.map((m) => (
                 <option key={m.id} value={m.id}>
-                  《{m.title}》
+                  {t('chat.writeback.replaceOption', { title: m.title })}
                 </option>
               ))}
             </select>
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--rs-ink-2)', lineHeight: 1.5 }}>
-            安全保障：覆盖前会自动保存原导图完整快照，写回后可随时点击「撤回本次覆盖」一键无损恢复。
+            {t('chat.writeback.replaceSafetyHint')}
           </div>
         </div>
       )}
 
       {(mode === 'create_new' || mindMaps.length === 0) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)', flexShrink: 0 }}>新导图名称：</span>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--rs-ink-2)', flexShrink: 0 }}>
+            {t('chat.writeback.newMapNameLabel')}
+          </span>
           <input
             type="text"
             className="rs-input"
             value={newMapTitle}
             onChange={(e) => setNewMapTitle(e.target.value)}
-            placeholder="输入新思维导图标题…"
+            placeholder={t('chat.writeback.newMapNamePlaceholder')}
             style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '5px 9px' }}
           />
         </div>
@@ -384,27 +396,33 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
         >
           <span style={{ color: 'var(--rs-ink-1)', fontWeight: 600 }}>
             {appliedResult.restored
-              ? `已撤回写回并恢复原导图《${appliedResult.mindMapTitle}》`
-              : `已写回导图《${appliedResult.mindMapTitle}》`}
+              ? t('chat.writeback.bannerRestored', { title: appliedResult.mindMapTitle })
+              : t('chat.writeback.bannerApplied', { title: appliedResult.mindMapTitle })}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="rs-btn rs-btn-pill"
-              aria-label="打开导图查看"
-              title="在思维导图浮窗或主空间定位查看"
+              aria-label={t('chat.writeback.openMapAria')}
+              title={t('chat.writeback.openMapTitle')}
               onClick={() => uiStore.revealMindMapSmart(appliedResult.mindMapId, appliedResult.mountedNodeId)}
               style={{ padding: '2px 8px', fontSize: 11 }}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="mind" label="打开导图" size={11} />
+              <RsBtnLabel
+                mode={ui.buttonDisplayMode}
+                iconStyle={ui.iconStyle}
+                icon="mind"
+                label={t('chat.panels.result.openMindMap')}
+                size={11}
+              />
             </button>
             {appliedResult.undoSnapshot && !appliedResult.restored && (
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
                 disabled={submitting}
-                aria-label={appliedResult.mode === 'replace' ? '撤回本次覆盖' : '撤回本次写回'}
-                title="一键无损恢复写回前的原思维导图"
+                aria-label={appliedResult.mode === 'replace' ? t('chat.writeback.undoReplace') : t('chat.writeback.undoWritebackAria')}
+                title={t('chat.writeback.undoTitle')}
                 onClick={() => void handleUndoWriteback()}
                 style={{ padding: '2px 8px', fontSize: 11 }}
               >
@@ -412,7 +430,7 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="undo"
-                  label={appliedResult.mode === 'replace' ? '撤回本次覆盖' : '撤回写回'}
+                  label={appliedResult.mode === 'replace' ? t('chat.writeback.undoReplace') : t('chat.writeback.undoWritebackLabel')}
                   size={11}
                 />
               </button>
@@ -427,11 +445,17 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
           <button
             type="button"
             className="rs-btn rs-btn-pill"
-            aria-label="关闭窗口"
-            title="关闭"
+            aria-label={t('chat.writeback.closeWindowAria')}
+            title={t('common.action.close')}
             onClick={onCloseModal}
           >
-            <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+            <RsBtnLabel
+              mode={ui.buttonDisplayMode}
+              iconStyle={ui.iconStyle}
+              icon="close"
+              label={t('common.action.cancel')}
+              size={12}
+            />
           </button>
         )}
         <button
@@ -440,12 +464,12 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
           disabled={submitting}
           aria-label={
             mode === 'replace'
-              ? '确认授权覆盖导图'
+              ? t('chat.writeback.confirmReplaceAria')
               : mode === 'create_new'
-                ? '确认另存为新导图'
-                : '确认授权追加到节点'
+                ? t('chat.writeback.confirmCreateAria')
+                : t('chat.writeback.confirmAppendAria')
           }
-          title="确认授权直接写回思维导图，无需手工复制粘贴"
+          title={t('chat.writeback.confirmTitle')}
           onClick={() => void handleConfirmWriteback()}
         >
           <RsBtnLabel
@@ -454,12 +478,12 @@ function MindMapWritebackBody({ uiStore, proposal, onCloseModal }: WritebackBody
             icon="check"
             label={
               submitting
-                ? '写回中…'
+                ? t('chat.writeback.submitting')
                 : mode === 'replace'
-                  ? '确认授权覆盖'
+                  ? t('chat.writeback.confirmReplaceLabel')
                   : mode === 'create_new'
-                    ? '授权另存新导图'
-                    : '确认授权写回'
+                    ? t('chat.writeback.confirmCreateLabel')
+                    : t('chat.writeback.confirmAppendLabel')
             }
             size={12}
           />
@@ -477,6 +501,7 @@ export function MindMapWritebackAuthCard({
   proposal: MindMapWritebackProposal
 }) {
   ensureRsThemeStyles()
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scheme = useResolvedColorScheme(ui.colorMode)
   const [collapsed, setCollapsed] = useState(false)
@@ -484,7 +509,7 @@ export function MindMapWritebackAuthCard({
   return (
     <section
       className="rs-root rs-card"
-      aria-label={`思维导图授权写回：${proposal.title}`}
+      aria-label={t('chat.writeback.cardAria', { title: proposal.title })}
       data-rs-skin={ui.uiSkin}
       data-rs-theme={ui.theme}
       data-rs-scheme={scheme}
@@ -508,14 +533,14 @@ export function MindMapWritebackAuthCard({
             <RsIcon name="mind" mode={ui.iconStyle} size={15} />
           </span>
           <strong style={{ fontSize: 13, color: 'var(--rs-ink-1)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            思维导图授权写回 · {proposal.title}
+            {t('chat.writeback.cardHeading', { title: proposal.title })}
           </strong>
         </div>
         <button
           type="button"
           className="rs-btn rs-btn-ghost"
-          aria-label={collapsed ? '展开写回面板' : '收起写回面板'}
-          title={collapsed ? '展开' : '收起'}
+          aria-label={collapsed ? t('chat.writeback.expandPanelAria') : t('chat.writeback.collapsePanelAria')}
+          title={collapsed ? t('chat.turnActions.expand') : t('chat.turnActions.collapse')}
           onClick={() => setCollapsed((v) => !v)}
           style={{ padding: '2px 7px', fontSize: 11.5 }}
         >
@@ -523,7 +548,7 @@ export function MindMapWritebackAuthCard({
             mode={ui.buttonDisplayMode}
             iconStyle={ui.iconStyle}
             icon={collapsed ? 'chevronDown' : 'chevronUp'}
-            label={collapsed ? '展开' : '收起'}
+            label={collapsed ? t('chat.turnActions.expand') : t('chat.turnActions.collapse')}
             size={11.5}
           />
         </button>
@@ -544,6 +569,7 @@ export function MindMapWritebackModal({
   onClose: () => void
 }) {
   ensureRsThemeStyles()
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const scheme = useResolvedColorScheme(ui.colorMode)
 
@@ -582,7 +608,7 @@ export function MindMapWritebackModal({
         className="rs-card"
         role="dialog"
         aria-modal="true"
-        aria-label="思维导图三模式授权写回"
+        aria-label={t('chat.writeback.modalTitle')}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(620px, 95vw)',
@@ -601,13 +627,13 @@ export function MindMapWritebackModal({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650, fontSize: 14.5 }}>
             <RsIcon name="mind" mode={ui.iconStyle} size={15.5} />
-            <span>思维导图三模式授权写回</span>
+            <span>{t('chat.writeback.modalTitle')}</span>
           </div>
           <button
             type="button"
             className="rs-btn rs-btn-ghost"
-            aria-label="关闭写回弹窗"
-            title="关闭"
+            aria-label={t('chat.writeback.closeModalAria')}
+            title={t('common.action.close')}
             onClick={onClose}
             style={{ padding: '4px 6px' }}
           >

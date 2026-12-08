@@ -25,6 +25,7 @@ import {
 } from './host/raw-routes.ts'
 import { registerReadingSpaceSkill, type SkillsHostContext } from './host/skill-provider.ts'
 import { registerReadingSpaceTools } from './host/tools.ts'
+import { normalizeLocaleId, resolveRequestLocale, translate, type LocaleId } from './i18n/engine.ts'
 
 export const name = 'dsh-readingspace'
 
@@ -99,6 +100,7 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     return {
       buttonDisplayMode: cfg.buttonDisplayMode,
       iconStyle: cfg.iconStyle,
+      language: cfg.language,
     }
   })
 
@@ -124,15 +126,19 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     const wantsMenu = request === '' || isChatOperationMenuRequest(text)
     if (!wantsMenu && request === undefined) return decision
     const showMenu = wantsMenu && panelsEnabled
+    const preStepLocale: LocaleId = normalizeLocaleId(configMgr.getConfig().language) ?? 'zh-CN'
     let hint: string
     if (wantsMenu) {
       hint = showMenu
-        ? '本轮回答末尾会显示 ReadingSpace 的操作清单。请用一句话引导用户在清单里点击操作，无需调用工具。'
-        : 'ReadingSpace 回答内操作面板已关闭。请用一句话提示用户可在「DSH 对话集成」重新开启，或在工作台手动操作。'
+        ? translate(preStepLocale, 'host.index.preStepShowMenu')
+        : translate(preStepLocale, 'host.index.preStepPanelsDisabled')
     } else if (!toolsEnabled) {
-      hint = '用户使用了 ReadingSpace 对话简写，当前已关闭 AI 调用 ReadingSpace 工具。请提示用户可手动操作，勿用其他工具绕过此设置。'
+      hint = translate(preStepLocale, 'host.index.preStepToolsDisabled')
     } else {
-      hint = '用户使用了 ReadingSpace 对话简写。\n' + buildReadingSpaceIntentPrompt(toolsEnabled, panelsEnabled)
+      hint =
+        translate(preStepLocale, 'host.index.preStepAliasUsed') +
+        '\n' +
+        buildReadingSpaceIntentPrompt(toolsEnabled, panelsEnabled)
     }
     const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
     const context = createUserMessage({
@@ -176,7 +182,14 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
   // 1. Register `rs_*` tools in every profile that carries `tools` (web, desktop, headless, sdk, acp)
   ctx.inject(['tools'], (toolsCtx) => {
     if (!toolsCtx.tools) return
-    const dispose = registerReadingSpaceTools({ tools: toolsCtx.tools }, configMgr, bridgeCtrl, chatActions, initPromise)
+    const dispose = registerReadingSpaceTools(
+      { tools: toolsCtx.tools },
+      configMgr,
+      bridgeCtrl,
+      chatActions,
+      initPromise,
+      () => ctx.emit?.('system-prompt/change'),
+    )
     toolsCtx.effect(() => dispose, 'dsh-readingspace: tools')
   })
 
@@ -190,11 +203,11 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
     attachmentCtx.effect(() => () => { chatActions.attachments = undefined }, 'dsh-readingspace: chat file attachments')
   })
 
-  // 2. Register bundled `readingspace-companion` skill when `skills` service is active
+  // 2. Register bundled `readingspace-companion` and dynamic `readingspace-note-organizer` skills
   ctx.inject(['skills'], (skillsCtx) => {
     if (!skillsCtx.skills) return
-    const dispose = registerReadingSpaceSkill({ skills: skillsCtx.skills })
-    skillsCtx.effect(() => dispose, 'dsh-readingspace: bundled skill')
+    const dispose = registerReadingSpaceSkill({ skills: skillsCtx.skills }, configMgr)
+    skillsCtx.effect(() => dispose, 'dsh-readingspace: bundled & dynamic skills')
   })
 
   // 2b. Register dynamic Visual Reply system prompt section (`off` emits empty string => zero token cost)
@@ -296,15 +309,16 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
               writeJson(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'Unknown method' } })
               return
             }
+            const reqLocale = resolveRequestLocale(req.headers, configMgr.getConfig().language)
             const reqAbort = new AbortController()
             res.on('close', () => {
               if (!res.writableEnded) reqAbort.abort()
             })
             try {
               const body = await readJsonBody(req)
-              const value = method === 'chatActions.get' ? await chatActions.get(body.id)
-                : method === 'chatActions.apply' ? await chatActions.apply(body.id, body, reqAbort.signal)
-                : method === 'chatActions.prepare' ? await chatActions.prepareFromMenu(body, reqAbort.signal)
+              const value = method === 'chatActions.get' ? await chatActions.get(body.id, reqLocale)
+                : method === 'chatActions.apply' ? await chatActions.apply(body.id, body, reqAbort.signal, undefined, reqLocale)
+                : method === 'chatActions.prepare' ? await chatActions.prepareFromMenu(body, reqAbort.signal, reqLocale)
                 : await handleInternalPanelApi(
                     configMgr,
                     bridgeCtrl,
@@ -313,16 +327,30 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
                     queryRuntime,
                     edgeCompanion,
                     reqAbort.signal,
+                    reqLocale,
                   )
-              if (method === 'config.update' && body.chatIntegration !== undefined) {
+              if (
+                (method === 'config.update' && (body.chatIntegration !== undefined || body.noteOrganizer !== undefined)) ||
+                method === 'noteOrganizer.applyConfigPatch'
+              ) {
                 ctx.emit?.('system-prompt/change')
               }
               writeJson(res, 200, { ok: true, value })
             } catch (error) {
-              const err = error as { statusCode?: number; message?: string }
+              const err = error as {
+                statusCode?: number
+                errorCode?: string
+                errorParams?: Record<string, string | number>
+                message?: string
+              }
               writeJson(res, err.statusCode ?? 500, {
                 ok: false,
-                error: { code: 'API_ERROR', message: err.message ?? String(error) },
+                error: {
+                  code: 'API_ERROR',
+                  ...(err.errorCode ? { errorCode: err.errorCode } : {}),
+                  ...(err.errorParams ? { errorParams: err.errorParams } : {}),
+                  message: err.message ?? String(error),
+                },
               })
             }
           },
@@ -342,7 +370,8 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
               return
             }
             await initPromise
-            await handleStreamQueryRoute(configMgr, queryRuntime, req, res)
+            const reqLocale = resolveRequestLocale(req.headers, configMgr.getConfig().language)
+            await handleStreamQueryRoute(configMgr, queryRuntime, req, res, reqLocale)
           },
         }),
       'dsh-readingspace: /readingspace/stream/query route',
@@ -360,7 +389,8 @@ export function apply(ctx: HostCordisContext, inlineConfig?: Partial<ReadingSpac
               return
             }
             await initPromise
-            await handleRawContentRoute(configMgr, req, res, chatActions)
+            const reqLocale = resolveRequestLocale(req.headers, configMgr.getConfig().language)
+            await handleRawContentRoute(configMgr, req, res, chatActions, reqLocale)
           },
         }),
       'dsh-readingspace: /readingspace/raw routes',

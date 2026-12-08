@@ -1,4 +1,5 @@
 import type { AnnotationStyle, HighlightAnchorMeta, HighlightColor, LookupMarkRecord, OptimizedHighlight } from '../../core/types.ts'
+import { getResolvedLocale, translate } from '../../i18n/index.ts'
 import { resolveColorToken } from '../spaces/shared-styles.ts'
 
 interface TextNodeEntry {
@@ -391,6 +392,83 @@ function wrapTextRangeInContainer(
   return created.reverse()
 }
 
+function getElementsUnionRect(elements: HTMLElement[]): DOMRect | null {
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const el of elements) {
+    const rects = Array.from(el.getClientRects())
+    const source = rects.length > 0 ? rects : [el.getBoundingClientRect()]
+    for (const r of source) {
+      if (r.width <= 0.5 && r.height <= 0.5) continue
+      if (r.left < left) left = r.left
+      if (r.top < top) top = r.top
+      if (r.right > right) right = r.right
+      if (r.bottom > bottom) bottom = r.bottom
+    }
+  }
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null
+  return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top))
+}
+
+/**
+ * Re-measure the live viewport bounding box for an existing highlight / lookup mark (or active text selection)
+ * inside a reader container so floating toolbars track reflows seamlessly.
+ */
+export function measureAnchorRectInContainer(
+  container: HTMLElement,
+  target: {
+    highlightId?: string | null
+    lookupId?: string | null
+  },
+): { rect: DOMRect; firstEl: HTMLElement | null } | null {
+  const esc = (raw: string) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(raw)
+      : raw.replace(/(["\\])/g, '\\$1')
+
+  if (target.highlightId) {
+    const els = Array.from(
+      container.querySelectorAll<HTMLElement>(`mark[data-rs-hl-id="${esc(target.highlightId)}"]`),
+    )
+    if (els.length > 0) {
+      const rect = getElementsUnionRect(els)
+      if (rect) return { rect, firstEl: els[0] }
+    }
+  }
+
+  if (target.lookupId) {
+    const els = Array.from(
+      container.querySelectorAll<HTMLElement>(`span[data-rs-lookup-id="${esc(target.lookupId)}"]`),
+    )
+    if (els.length > 0) {
+      const rect = getElementsUnionRect(els)
+      if (rect) return { rect, firstEl: els[0] }
+    }
+  }
+
+  if (!target.highlightId && !target.lookupId && typeof window !== 'undefined') {
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0)
+      if (container.contains(range.commonAncestorContainer)) {
+        const rect = range.getBoundingClientRect()
+        if (rect.width > 0.5 || rect.height > 0.5) {
+          const anchorNode = range.startContainer
+          const firstEl =
+            anchorNode.nodeType === Node.ELEMENT_NODE
+              ? (anchorNode as HTMLElement)
+              : anchorNode.parentElement
+          return { rect, firstEl }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Non-invasively paint all active `OptimizedHighlight` and inline `LookupMarkRecord` tooltips
  * onto a rendered HTML/Markdown/EPUB DOM container without mutating source files.
@@ -400,7 +478,16 @@ export function applyHighlightsAndLookupsToContainer(
   highlights: OptimizedHighlight[] | undefined | null,
   lookupMarks: LookupMarkRecord[] | undefined | null,
   handlers: {
-    onClickHighlight?: (hl: OptimizedHighlight, anchorRect: DOMRect) => void
+    onClickHighlight?: (
+      hl: OptimizedHighlight,
+      anchorRect: DOMRect,
+      overlappingLookup?: LookupMarkRecord | null,
+    ) => void
+    onClickLookup?: (
+      mark: LookupMarkRecord,
+      anchorRect: DOMRect,
+      overlappingHighlight?: OptimizedHighlight | null,
+    ) => void
     onHoverLookup?: (mark: LookupMarkRecord | null, anchorRect: DOMRect | null) => void
     activeSpokenSentence?: string | null
   },
@@ -409,6 +496,10 @@ export function applyHighlightsAndLookupsToContainer(
   const doc = container.ownerDocument || document
   const safeHighlights = Array.isArray(highlights) ? highlights : []
   const safeLookups = Array.isArray(lookupMarks) ? lookupMarks : []
+  const hlById = new Map<string, OptimizedHighlight>()
+  const lookupById = new Map<string, LookupMarkRecord>()
+  for (const h of safeHighlights) hlById.set(h.id, h)
+  for (const l of safeLookups) lookupById.set(l.id, l)
 
   // 1. Paint highlights (sorted descending by start offset so non-overlapping ranges stay clean)
   const { fullText } = collectTextNodes(container)
@@ -434,6 +525,11 @@ export function applyHighlightsAndLookupsToContainer(
     }
   }
 
+  const esc = (raw: string) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(raw)
+      : raw.replace(/(["\\])/g, '\\$1')
+
   // Apply from back to front so offsets remain stable!
   for (let i = nonOverlapping.length - 1; i >= 0; i--) {
     const { start, end, hl } = nonOverlapping[i]
@@ -443,37 +539,78 @@ export function applyHighlightsAndLookupsToContainer(
       mark.setAttribute('data-rs-hl-id', hl.id)
       applyMarkInlineStyles(mark, hl.style, hl.color)
       if (hl.comments?.length) {
-        mark.title = hl.comments.map((c) => `${c.type === 'ai' ? 'AI' : '批注'}：${c.content}`).join('\n')
+        const locale = getResolvedLocale()
+        mark.title = hl.comments
+          .map((c) =>
+            translate(locale, 'reader.anchor.commentTooltipLine', {
+              author:
+                c.type === 'ai'
+                  ? translate(locale, 'reader.anchor.commentPrefixAi')
+                  : translate(locale, 'reader.anchor.commentPrefixManual'),
+              content: c.content,
+            }),
+          )
+          .join('\n')
       }
       mark.addEventListener('click', (ev) => {
         ev.stopPropagation()
-        handlers.onClickHighlight?.(hl, mark.getBoundingClientRect())
+        const allMarks = Array.from(container.querySelectorAll<HTMLElement>(`mark[data-rs-hl-id="${esc(hl.id)}"]`))
+        const rect = getElementsUnionRect(allMarks) ?? mark.getBoundingClientRect()
+        const nestedLookupEl =
+          (ev.target as HTMLElement | null)?.closest?.('span[data-rs-lookup-id]') ||
+          mark.querySelector<HTMLElement>('span[data-rs-lookup-id]') ||
+          allMarks.map((el) => el.querySelector<HTMLElement>('span[data-rs-lookup-id]')).find(Boolean) ||
+          mark.closest<HTMLElement>('span[data-rs-lookup-id]')
+        const overlapLookupId = nestedLookupEl?.getAttribute('data-rs-lookup-id') || null
+        const overlapLookup = overlapLookupId ? lookupById.get(overlapLookupId) ?? null : null
+        handlers.onClickHighlight?.(hl, rect, overlapLookup)
       })
       return mark
     })
   }
 
-  // 2. Paint LookupMarks (subtle dashed knowledge underline on terms not already inside a `<mark>`)
+  // 2. Paint LookupMarks (subtle dashed knowledge underline — supports overlapping inside `<mark>` too!)
   for (const lm of safeLookups) {
-    if (!lm.term || lm.term.trim().length < 1) continue
+    const cleanTerm = lm.term?.trim()
+    if (!cleanTerm || cleanTerm.length < 1) continue
     const fresh = collectTextNodes(container)
-    const idx = fresh.fullText.indexOf(lm.term.trim())
+    const idx = fresh.fullText.indexOf(cleanTerm)
     if (idx < 0) continue
     const targetEntry = fresh.entries.find((e) => idx >= e.start && idx < e.end)
-    if (targetEntry?.node.parentElement?.closest('mark[data-rs-hl-id]')) continue
+    if (targetEntry?.node.parentElement?.closest('span[data-rs-lookup-id]')) continue
 
-    wrapTextRangeInContainer(fresh.entries, idx, idx + lm.term.trim().length, () => {
+    wrapTextRangeInContainer(fresh.entries, idx, idx + cleanTerm.length, () => {
       const span = doc.createElement('span')
       span.setAttribute('data-rs-lookup-id', lm.id)
       span.style.borderBottom = '1.5px dashed var(--rs-accent, #2D6A4F)'
-      span.style.cursor = 'help'
+      span.style.cursor = 'pointer'
       span.style.paddingBottom = '1px'
-      span.title = `${lm.term}：${lm.brief}`
+      span.title = translate(getResolvedLocale(), 'reader.anchor.lookupTooltipLine', {
+        term: lm.term,
+        brief: lm.brief,
+      })
       span.addEventListener('mouseenter', () => {
         handlers.onHoverLookup?.(lm, span.getBoundingClientRect())
       })
       span.addEventListener('mouseleave', () => {
         handlers.onHoverLookup?.(null, null)
+      })
+      span.addEventListener('click', (ev) => {
+        ev.stopPropagation()
+        handlers.onHoverLookup?.(null, null)
+        const allSpans = Array.from(container.querySelectorAll<HTMLElement>(`span[data-rs-lookup-id="${esc(lm.id)}"]`))
+        const rect = getElementsUnionRect(allSpans) ?? span.getBoundingClientRect()
+        const parentMark =
+          span.closest<HTMLElement>('mark[data-rs-hl-id]') ||
+          span.querySelector<HTMLElement>('mark[data-rs-hl-id]') ||
+          allSpans.map((el) => el.closest<HTMLElement>('mark[data-rs-hl-id]')).find(Boolean)
+        const overlapHlId = parentMark?.getAttribute('data-rs-hl-id') || null
+        const overlapHl = overlapHlId ? hlById.get(overlapHlId) ?? null : null
+        if (handlers.onClickLookup) {
+          handlers.onClickLookup(lm, rect, overlapHl)
+        } else if (overlapHl) {
+          handlers.onClickHighlight?.(overlapHl, rect, lm)
+        }
       })
       return span
     })

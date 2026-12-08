@@ -111,6 +111,7 @@ import type React from 'react'
 import { useSyncExternalStore } from 'react'
 import type { ButtonDisplayMode, IconStyle, SpaceId } from '../core/types.ts'
 import type { ReadingSpaceUiStore } from './state.ts'
+import { translateDynamic, translateShort, useResolvedLocale, type MessageKey } from '../i18n/index.ts'
 
 export type RsIconName =
   | SpaceId
@@ -133,6 +134,8 @@ export type RsIconName =
   | 'wand'
   | 'folder'
   | 'highlighter'
+  | 'highlighterSlash'
+  | 'dictBookDelete'
   | 'underline'
   | 'wavy'
   | 'lightbulb'
@@ -221,6 +224,19 @@ export type RsIconName =
 const WidgetSmall = createLucideIcon('WidgetSmall', [['rect', { x: '9', y: '5', width: '6', height: '14', rx: '1', key: 'size' }]])
 const WidgetMedium = createLucideIcon('WidgetMedium', [['rect', { x: '6', y: '5', width: '12', height: '14', rx: '1', key: 'size' }]])
 const WidgetLarge = createLucideIcon('WidgetLarge', [['rect', { x: '2', y: '5', width: '20', height: '14', rx: '1', key: 'size' }]])
+const HighlighterSlash = createLucideIcon('HighlighterSlash', [
+  ['path', { d: 'm9 11-6 6v3h9l3-3', key: 'tip' }],
+  ['path', { d: 'm12.8 7.2 2.6-2.6a1.6 1.6 0 0 1 2.2 0l3.8 3.8a1.6 1.6 0 0 1 0 2.2l-2.6 2.6', key: 'body' }],
+  ['path', { d: 'm2 2 20 20', key: 'slash' }],
+])
+const DictBookDelete = createLucideIcon('DictBookDelete', [
+  ['path', { d: 'M12.5 3H6.5A2.5 2.5 0 0 0 4 5.5v13A2.5 2.5 0 0 0 6.5 21H18a1 1 0 0 0 1-1v-7.5', key: 'book' }],
+  ['path', { d: 'M6.5 17H19', key: 'base' }],
+  ['path', { d: 'm8.5 13.5 2-5 2 5', key: 'a-legs' }],
+  ['path', { d: 'M9.2 12h2.6', key: 'a-bar' }],
+  ['path', { d: 'm15.5 3.5 5 5', stroke: 'var(--rs-danger, #ef4444)', strokeWidth: '2.2', key: 'x1' }],
+  ['path', { d: 'm20.5 3.5-5 5', stroke: 'var(--rs-danger, #ef4444)', strokeWidth: '2.2', key: 'x2' }],
+])
 
 export const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: string; asset?: string }> = {
   // 9 Core Spaces
@@ -257,6 +273,8 @@ export const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: stri
   // Action & Section Icons
   folder: { lucide: FolderOpen, emoji: '📂' },
   highlighter: { lucide: Highlighter, emoji: '🖍' },
+  highlighterSlash: { lucide: HighlighterSlash, emoji: '🖍✕' },
+  dictBookDelete: { lucide: DictBookDelete, emoji: '📕✕' },
   underline: { lucide: Underline, emoji: 'U' },
   wavy: { lucide: Waves, emoji: '〰' },
   lightbulb: { lucide: Lightbulb, emoji: '💡' },
@@ -320,7 +338,7 @@ export const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: stri
   eye: { lucide: Eye, emoji: '👁' },
   eyeOff: { lucide: EyeOff, emoji: '🙈' },
   chevronUp: { lucide: ChevronUp, emoji: '▴' },
-  languages: { lucide: Languages, emoji: '译' },
+  languages: { lucide: Languages, emoji: '🌐' },
   type: { lucide: Type, emoji: 'Aa' },
   columns: { lucide: Columns2, emoji: '▥' },
   timer: { lucide: Timer, emoji: '⏱' },
@@ -337,9 +355,9 @@ export const ICON_REGISTRY: Record<RsIconName, { lucide: LucideIcon; emoji: stri
   widgetSmall: { lucide: WidgetSmall, emoji: '▯' },
   widgetMedium: { lucide: WidgetMedium, emoji: '□' },
   widgetLarge: { lucide: WidgetLarge, emoji: '▭' },
-  youdao: { lucide: BookA, emoji: '有', asset: 'youdao.png' },
+  youdao: { lucide: BookA, emoji: '有', asset: 'youdao.png' }, // i18n-ignore: brand glyph fallback
   bing: { lucide: BookA, emoji: 'b', asset: 'bing.png' },
-  weread: { lucide: BookOpen, emoji: '微', asset: 'weread.png' },
+  weread: { lucide: BookOpen, emoji: '微', asset: 'weread.png' }, // i18n-ignore: brand glyph fallback
   heart: { lucide: Heart, emoji: '❤️' },
 }
 
@@ -430,12 +448,17 @@ export function SpaceIcon({
  * - `'both'`: Icon + Label
  * - `'icon'`: Icon only (falls back to label if no icon supplied)
  * - `'text'`: Label only (falls back to icon if no label supplied)
+ *
+ * `compactLabel` (the `*Short` dictionary slot) is used in `both` / `text` mode for
+ * narrow toolbars; `icon` mode keeps the full `label` for callers to bind to
+ * `aria-label` / `title` (never empty accessibility text).
  */
 export function RsBtnLabel({
   mode = 'both',
   iconStyle = 'lucide',
   icon,
   label,
+  compactLabel,
   size = 12,
   iconPosition = 'left',
 }: {
@@ -443,16 +466,18 @@ export function RsBtnLabel({
   iconStyle?: IconStyle
   icon?: RsIconName
   label?: string
+  compactLabel?: string
   size?: number
   iconPosition?: 'left' | 'right'
 }) {
-  const showIcon = Boolean(icon) && (mode !== 'text' || !label)
-  const showLabel = Boolean(label) && (mode !== 'icon' || !icon)
+  const text = compactLabel && compactLabel.length > 0 ? compactLabel : label
+  const showIcon = Boolean(icon) && (mode !== 'text' || !text)
+  const showLabel = Boolean(text) && (mode !== 'icon' || !icon)
 
   if (iconPosition === 'right') {
     return (
       <>
-        {showLabel && <span>{label}</span>}
+        {showLabel && <span>{text}</span>}
         {showIcon && icon && <RsIcon name={icon} mode={iconStyle} size={size} />}
       </>
     )
@@ -460,24 +485,32 @@ export function RsBtnLabel({
   return (
     <>
       {showIcon && icon && <RsIcon name={icon} mode={iconStyle} size={size} />}
-      {showLabel && <span>{label}</span>}
+      {showLabel && <span>{text}</span>}
     </>
   )
 }
 
 /**
  * Store-connected three-state button content helper (`both` / `icon` / `text`).
+ *
+ * Pass either a plain `label` string, or a `labelKey` (semantic dot-path) to auto-resolve
+ * the trilingual full label and its `*Short` compact form via the i18n engine. Set `compact`
+ * to render the short form in `both` / `text` mode (narrow toolbars / mini dock capsules).
  */
 export function SpaceBtnLabel({
   uiStore,
   icon,
   label,
+  labelKey,
+  compact = false,
   size = 12,
   iconPosition = 'left',
 }: {
   uiStore: ReadingSpaceUiStore
   icon?: RsIconName
   label?: string
+  labelKey?: MessageKey
+  compact?: boolean
   size?: number
   iconPosition?: 'left' | 'right'
 }) {
@@ -491,12 +524,16 @@ export function SpaceBtnLabel({
     () => uiStore.getSnapshot().buttonDisplayMode,
     () => uiStore.getSnapshot().buttonDisplayMode,
   )
+  const locale = useResolvedLocale()
+  const fullLabel = labelKey ? translateDynamic(locale, labelKey) : label
+  const shortLabel = labelKey ? translateShort(locale, labelKey as never) : undefined
   return (
     <RsBtnLabel
       mode={mode}
       iconStyle={iconStyle}
       icon={icon}
-      label={label}
+      label={fullLabel}
+      compactLabel={compact ? shortLabel : undefined}
       size={size}
       iconPosition={iconPosition}
     />

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ArchiveItem, HeatmapPaletteId, RsColorMode, RsSkinId, RsThemeId } from '../core/types.ts'
+import { getResolvedLocale, translate, translateDynamic, type MessageKey } from '../i18n/index.ts'
 import { resolveArchiveCoverUrl, resolveRawFileUrl, rsApi } from './api.ts'
 import { RsIcon, SpaceIcon, type RsIconName } from './icons.tsx'
 import { loadPdfJsRuntime } from './reader/PdfReaderEngine.tsx'
@@ -7,41 +8,71 @@ import type { ReadingSpaceUiStore } from './state.ts'
 
 export interface RsSkinMeta {
   id: RsSkinId
-  name: string
-  enName: string
-  tagline: string
+  nameKey: MessageKey
+  enNameKey: MessageKey
+  taglineKey: MessageKey
+  readonly name: string
+  readonly enName: string
+  readonly tagline: string
   defaultTheme: RsThemeId
 }
 
+function makeSkinMeta(
+  id: RsSkinId,
+  nameKey: MessageKey,
+  enNameKey: MessageKey,
+  taglineKey: MessageKey,
+  defaultTheme: RsThemeId,
+): RsSkinMeta {
+  return {
+    id,
+    nameKey,
+    enNameKey,
+    taglineKey,
+    get name() {
+      return translateDynamic(getResolvedLocale(), nameKey)
+    },
+    get enName() {
+      return translateDynamic(getResolvedLocale(), enNameKey)
+    },
+    get tagline() {
+      return translateDynamic(getResolvedLocale(), taglineKey)
+    },
+    defaultTheme,
+  }
+}
+
 export const RS_SKIN_DEFINITIONS: readonly RsSkinMeta[] = [
-  {
-    id: 'classic',
-    name: '书斋原典',
-    enName: '纸墨纯平',
-    tagline: '贴边实心侧栏 · 纯平书房卡片与沉稳静态排版',
-    defaultTheme: 'editorial-ink',
-  },
-  {
-    id: 'nebula',
-    name: '流光星舱',
-    enName: '柔雾暗纹',
-    tagline: '悬浮岛屿导航 · 微雾渐变舱头、裁切暗纹水印与呼吸统计长舱',
-    defaultTheme: 'emerald-mint',
-  },
-  {
-    id: 'feather',
-    name: '灵动羽台',
-    enName: '晶透分组',
-    tagline: '通透磨砂顶栏 · 内嵌发丝线紧凑行、反白圆标与内凹滑块槽',
-    defaultTheme: 'yunmoor-blue',
-  },
+  makeSkinMeta(
+    'classic',
+    'workbench.skins.classicName',
+    'workbench.skins.classicSub',
+    'workbench.skins.classicTagline',
+    'editorial-ink',
+  ),
+  makeSkinMeta(
+    'nebula',
+    'workbench.skins.nebulaName',
+    'workbench.skins.nebulaSub',
+    'workbench.skins.nebulaTagline',
+    'emerald-mint',
+  ),
+  makeSkinMeta(
+    'feather',
+    'workbench.skins.featherName',
+    'workbench.skins.featherSub',
+    'workbench.skins.featherTagline',
+    'yunmoor-blue',
+  ),
 ] as const
 
 export interface RsThemeMeta {
   id: RsThemeId
-  name: string
+  nameKey: MessageKey
+  taglineKey: MessageKey
+  readonly name: string
   enName: string
-  tagline: string
+  readonly tagline: string
   preview: {
     canvas: string
     surface: string
@@ -51,151 +82,151 @@ export interface RsThemeMeta {
   }
 }
 
+function makeThemeMeta(
+  id: RsThemeId,
+  nameKey: MessageKey,
+  enName: string,
+  taglineKey: MessageKey,
+  preview: RsThemeMeta['preview'],
+): RsThemeMeta {
+  return {
+    id,
+    nameKey,
+    taglineKey,
+    get name() {
+      return translateDynamic(getResolvedLocale(), nameKey)
+    },
+    enName,
+    get tagline() {
+      return translateDynamic(getResolvedLocale(), taglineKey)
+    },
+    preview,
+  }
+}
+
 export const RS_THEME_DEFINITIONS: readonly RsThemeMeta[] = [
-  {
-    id: 'editorial-ink',
-    name: '纸墨编年',
-    enName: 'Editorial Ink',
-    tagline: '暖纸底与浓墨黑 · 书名引文衬线混排',
-    preview: {
-      canvas: '#F7F6F2',
-      surface: '#FFFFFF',
-      primary: '#1C1917',
-      accent: '#2D6A4F',
-      darkCanvas: '#141413',
-    },
-  },
-  {
-    id: 'linear-slate',
-    name: '极简控台',
-    enName: 'Linear Slate',
-    tagline: '纯粹中性锌灰 · 零阴影发丝线与精密数字',
-    preview: {
-      canvas: '#FAFAFA',
-      surface: '#FFFFFF',
-      primary: '#18181B',
-      accent: '#2563EB',
-      darkCanvas: '#09090B',
-    },
-  },
-  {
-    id: 'warm-craft',
-    name: '温润书房',
-    enName: 'Warm Craft',
-    tagline: '原生柔雾灰 · 圆润浮雕白卡与晴空蓝',
-    preview: {
-      canvas: '#F3F4F7',
-      surface: '#FFFFFF',
-      primary: '#0066CC',
-      accent: '#0A84FF',
-      darkCanvas: '#161618',
-    },
-  },
-  {
-    id: 'violet-ink',
-    name: '堇紫墨韵',
-    enName: 'Violet Ink',
-    tagline: '官网同源低饱和学院深紫 · 雅致静谧',
-    preview: {
-      canvas: '#F7F6FA',
-      surface: '#FFFFFF',
-      primary: '#5B3FBF',
-      accent: '#6D52CC',
-      darkCanvas: '#131118',
-    },
-  },
-  {
-    id: 'emerald-mint',
-    name: '翡翠薄荷',
-    enName: 'Mint Emerald',
-    tagline: '清透鼠尾草雪白 · 鲜活翡翠绿与柔雾光晕',
-    preview: {
-      canvas: '#FAFCFB',
-      surface: '#FFFFFF',
-      primary: '#2FB67E',
-      accent: '#14B8A6',
-      darkCanvas: '#16181A',
-    },
-  },
-  {
-    id: 'yunmoor-blue',
-    name: '云暮冰蓝',
-    enName: 'Yunmoor Ice',
-    tagline: '晨雾冰川底 · 极光雾蓝与曜石清冽对比',
-    preview: {
-      canvas: '#F6F9FE',
-      surface: '#FFFFFF',
-      primary: '#4361EE',
-      accent: '#3B82F6',
-      darkCanvas: '#101522',
-    },
-  },
-  {
-    id: 'amber-gilt',
-    name: '流金琥珀',
-    enName: 'Amber Gilt',
-    tagline: '暖羊皮金雾 · 鎏金棕橙与古典藏书质感',
-    preview: {
-      canvas: '#FCF9F2',
-      surface: '#FFFFFF',
-      primary: '#B4691E',
-      accent: '#D97706',
-      darkCanvas: '#171410',
-    },
-  },
+  makeThemeMeta('editorial-ink', 'workbench.themes.editorialInkName', 'Editorial Ink', 'workbench.themes.editorialInkTagline', {
+    canvas: '#F7F6F2',
+    surface: '#FFFFFF',
+    primary: '#1C1917',
+    accent: '#2D6A4F',
+    darkCanvas: '#141413',
+  }),
+  makeThemeMeta('linear-slate', 'workbench.themes.linearSlateName', 'Linear Slate', 'workbench.themes.linearSlateTagline', {
+    canvas: '#FAFAFA',
+    surface: '#FFFFFF',
+    primary: '#18181B',
+    accent: '#2563EB',
+    darkCanvas: '#09090B',
+  }),
+  makeThemeMeta('warm-craft', 'workbench.themes.warmCraftName', 'Warm Craft', 'workbench.themes.warmCraftTagline', {
+    canvas: '#F3F4F7',
+    surface: '#FFFFFF',
+    primary: '#0066CC',
+    accent: '#0A84FF',
+    darkCanvas: '#161618',
+  }),
+  makeThemeMeta('violet-ink', 'workbench.themes.violetInkName', 'Violet Ink', 'workbench.themes.violetInkTagline', {
+    canvas: '#F7F6FA',
+    surface: '#FFFFFF',
+    primary: '#5B3FBF',
+    accent: '#6D52CC',
+    darkCanvas: '#131118',
+  }),
+  makeThemeMeta('emerald-mint', 'workbench.themes.emeraldMintName', 'Mint Emerald', 'workbench.themes.emeraldMintTagline', {
+    canvas: '#FAFCFB',
+    surface: '#FFFFFF',
+    primary: '#2FB67E',
+    accent: '#14B8A6',
+    darkCanvas: '#16181A',
+  }),
+  makeThemeMeta('yunmoor-blue', 'workbench.themes.yunmoorBlueName', 'Yunmoor Ice', 'workbench.themes.yunmoorBlueTagline', {
+    canvas: '#F6F9FE',
+    surface: '#FFFFFF',
+    primary: '#4361EE',
+    accent: '#3B82F6',
+    darkCanvas: '#101522',
+  }),
+  makeThemeMeta('amber-gilt', 'workbench.themes.amberGiltName', 'Amber Gilt', 'workbench.themes.amberGiltTagline', {
+    canvas: '#FCF9F2',
+    surface: '#FFFFFF',
+    primary: '#B4691E',
+    accent: '#D97706',
+    darkCanvas: '#171410',
+  }),
 ] as const
 
 export interface HeatmapPaletteMeta {
   id: HeatmapPaletteId
-  name: string
+  nameKey: MessageKey
+  readonly name: string
   swatch: string
   light: readonly [string, string, string, string, string]
   dark: readonly [string, string, string, string, string]
 }
 
+function makeHeatmapMeta(
+  id: HeatmapPaletteId,
+  nameKey: MessageKey,
+  swatch: string,
+  light: readonly [string, string, string, string, string],
+  dark: readonly [string, string, string, string, string],
+): HeatmapPaletteMeta {
+  return {
+    id,
+    nameKey,
+    get name() {
+      return translateDynamic(getResolvedLocale(), nameKey)
+    },
+    swatch,
+    light,
+    dark,
+  }
+}
+
 export const HEATMAP_PALETTE_DEFINITIONS: readonly HeatmapPaletteMeta[] = [
-  {
-    id: 'forest',
-    name: '森系翠绿',
-    swatch: '#2FB67E',
-    light: ['#EBEDF0', '#C6EBD7', '#7ED6A8', '#38B87C', '#1D8356'],
-    dark: ['#22262A', '#153A2B', '#1E5E43', '#299466', '#4ADE80'],
-  },
-  {
-    id: 'ocean',
-    name: '深海晴蓝',
-    swatch: '#2563EB',
-    light: ['#ECEFF4', '#BFDBFE', '#7EB6FF', '#3B82F6', '#1D4ED8'],
-    dark: ['#22252D', '#172E54', '#1E468A', '#2563EB', '#60A5FA'],
-  },
-  {
-    id: 'amber',
-    name: '琥珀暖橙',
-    swatch: '#D97706',
-    light: ['#F1EDE6', '#FDE68A', '#FBBF24', '#EA580C', '#B45309'],
-    dark: ['#26221D', '#452C12', '#784416', '#C26A1B', '#FBBF24'],
-  },
-  {
-    id: 'twilight',
-    name: '暮光紫韵',
-    swatch: '#7C3AED',
-    light: ['#EEEBF5', '#DDD6FE', '#B794F4', '#8B5CF6', '#5B21B6'],
-    dark: ['#24202E', '#352759', '#52388F', '#7C5CE6', '#A78BFA'],
-  },
-  {
-    id: 'coral',
-    name: '珊瑚玫红',
-    swatch: '#E11D48',
-    light: ['#F2ECEE', '#FECDD3', '#FDA4AF', '#F43F5E', '#BE123C'],
-    dark: ['#282024', '#4C1D2B', '#7F233D', '#E11D48', '#FB7185'],
-  },
-  {
-    id: 'theme',
-    name: '跟随主题',
-    swatch: 'var(--rs-accent)',
-    light: ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
-    dark: ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
-  },
+  makeHeatmapMeta(
+    'forest',
+    'workbench.heatmaps.forest',
+    '#2FB67E',
+    ['#EBEDF0', '#C6EBD7', '#7ED6A8', '#38B87C', '#1D8356'],
+    ['#22262A', '#153A2B', '#1E5E43', '#299466', '#4ADE80'],
+  ),
+  makeHeatmapMeta(
+    'ocean',
+    'workbench.heatmaps.ocean',
+    '#2563EB',
+    ['#ECEFF4', '#BFDBFE', '#7EB6FF', '#3B82F6', '#1D4ED8'],
+    ['#22252D', '#172E54', '#1E468A', '#2563EB', '#60A5FA'],
+  ),
+  makeHeatmapMeta(
+    'amber',
+    'workbench.heatmaps.amber',
+    '#D97706',
+    ['#F1EDE6', '#FDE68A', '#FBBF24', '#EA580C', '#B45309'],
+    ['#26221D', '#452C12', '#784416', '#C26A1B', '#FBBF24'],
+  ),
+  makeHeatmapMeta(
+    'twilight',
+    'workbench.heatmaps.twilight',
+    '#7C3AED',
+    ['#EEEBF5', '#DDD6FE', '#B794F4', '#8B5CF6', '#5B21B6'],
+    ['#24202E', '#352759', '#52388F', '#7C5CE6', '#A78BFA'],
+  ),
+  makeHeatmapMeta(
+    'coral',
+    'workbench.heatmaps.coral',
+    '#E11D48',
+    ['#F2ECEE', '#FECDD3', '#FDA4AF', '#F43F5E', '#BE123C'],
+    ['#282024', '#4C1D2B', '#7F233D', '#E11D48', '#FB7185'],
+  ),
+  makeHeatmapMeta(
+    'theme',
+    'workbench.heatmaps.theme',
+    'var(--rs-accent)',
+    ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
+    ['var(--rs-heat-0)', 'var(--rs-heat-1)', 'var(--rs-heat-2)', 'var(--rs-heat-3)', 'var(--rs-heat-4)'],
+  ),
 ] as const
 
 const LEGACY_STYLE_ELEMENT_IDS = ['rs-dsh-design-system-v2', 'rs-dsh-design-system-v3']
@@ -256,7 +287,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-success-soft: rgba(74, 222, 128, 0.14);
 }
 
-/* ── 1. Editorial Ink (纸墨编年) ── */
+/* ── 1. Editorial Ink ── */
 .rs-root[data-rs-theme="editorial-ink"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-serif);
@@ -333,7 +364,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #5B4850;
 }
 
-/* ── 2. Linear Slate (极简控台) ── */
+/* ── 2. Linear Slate ── */
 .rs-root[data-rs-theme="linear-slate"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-sans);
@@ -410,7 +441,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #1F2937;
 }
 
-/* ── 3. Warm Craft (温润书房) ── */
+/* ── 3. Warm Craft ── */
 .rs-root[data-rs-theme="warm-craft"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-sans);
@@ -487,7 +518,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #6D5072;
 }
 
-/* ── 4. Violet Ink (堇紫墨韵 · ReadingSpace 品牌官网同源) ── */
+/* ── 4. Violet Ink ── */
 .rs-root[data-rs-theme="violet-ink"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-sans);
@@ -564,7 +595,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #514469;
 }
 
-/* ── 5. Mint Emerald (翡翠薄荷 · 清透翠玉色盘) ── */
+/* ── 5. Mint Emerald ── */
 .rs-root[data-rs-theme="emerald-mint"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-sans);
@@ -641,7 +672,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #665B4D;
 }
 
-/* ── 6. Yunmoor Ice (云暮冰蓝 · 极光清冽色盘) ── */
+/* ── 6. Yunmoor Ice ── */
 .rs-root[data-rs-theme="yunmoor-blue"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-sans);
@@ -718,7 +749,7 @@ const DESIGN_SYSTEM_CSS = `
   --rs-cover-4: #5B657D;
 }
 
-/* ── 7. Amber Gilt (流金琥珀 · 鎏金藏书色盘) ── */
+/* ── 7. Amber Gilt ── */
 .rs-root[data-rs-theme="amber-gilt"] {
   --rs-font-ui: var(--rs-font-sans);
   --rs-font-display: var(--rs-font-serif);
@@ -1851,7 +1882,7 @@ select.rs-input {
 }
 
 /* ============================================================================
-   UI SKIN 2: Nebula Cabin (“流光星舱” · Luminous Mist & Floating Island Cabin)
+   UI SKIN 2: Nebula Cabin (Luminous Mist & Floating Island Cabin)
    - Floating Island Sidebar + Luminous Active Guide Bar + Dyed Count Capsules
    - Two-Tier Mist-Gradient Card Header + Tilted Cropped Vector Watermark (-8deg)
    - Unified Elevated Stats Strip with Inset Breathing Vertical Dividers
@@ -2076,7 +2107,7 @@ select.rs-input {
 }
 
 /* ============================================================================
-   UI SKIN 3: Feather Stage (“灵动羽台” · Crystal Vibrancy & Inset Grouped Desk)
+   UI SKIN 3: Feather Stage (Crystal Vibrancy & Inset Grouped Desk)
    - Frosted Acrylic Topbar + Floating Nav Island (Restrained Concentric Corners)
    - High-Contrast Circular Inverted Emblem (.mark) + Spring Motion
    - Inset Hairline Grouped Rows (Zero Nested Box Clutter & Zero Pill Overflow)
@@ -2718,7 +2749,8 @@ export function BookCoverThumb({
   const isAccount = archive?.wereadMeta?.kind === 'article' || archive?.sourceUrl?.startsWith('weread://book-id/MP_WXS_')
   const storedCover = archive?.coverImage && (!isAccount || archive.wereadMeta?.avatarCached)
   const avatarRevision = isAccount ? archive?.updatedAt : undefined
-  const initial = (title || '书').replace(/^[《「【\s]+/, '').slice(0, 1) || '书'
+  const fallbackInitial = translate(getResolvedLocale(), 'workbench.bookFallbackInitial')
+  const initial = (title || fallbackInitial).replace(/^[《「【\s]+/, '').slice(0, 1) || fallbackInitial
 
   const [imgFailed, setImgFailed] = useState(false)
   const [pdfGeneratedUrl, setPdfGeneratedUrl] = useState<string | null>(() =>

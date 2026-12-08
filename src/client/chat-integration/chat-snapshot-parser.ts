@@ -1,4 +1,6 @@
 import type { MindMapNode } from '../../core/types.ts'
+import { translate, type ResolvedLocaleId } from '../../i18n/engine.ts'
+import { getResolvedLocale } from '../../i18n/store.ts'
 
 export interface ExtractedChatTurn {
   turnNumber: number
@@ -90,7 +92,8 @@ function collectOrderedSnapshotNodes(snapshot: unknown): Array<Record<string, un
   return []
 }
 
-export function extractTurnsFromChatSnapshot(snapshot: unknown): ExtractedChatTurn[] {
+export function extractTurnsFromChatSnapshot(snapshot: unknown, locale?: ResolvedLocaleId): ExtractedChatTurn[] {
+  const loc = locale ?? getResolvedLocale()
   const nodeList = collectOrderedSnapshotNodes(snapshot)
   if (nodeList.length === 0) return []
 
@@ -142,7 +145,9 @@ export function extractTurnsFromChatSnapshot(snapshot: unknown): ExtractedChatTu
         const bText = (blk.text || blk.content || '').trim()
         if (bKind.includes('tool')) {
           const toolName = blk.toolName || blk.name || 'tool'
-          const summaryLine = `- 调用工具 \`${toolName}\`${bText ? `：${bText.slice(0, 140)}` : ''}`
+          const summaryLine = bText
+            ? translate(loc, 'chat.snapshot.toolCallWithDetail', { toolName, detail: bText.slice(0, 140) })
+            : translate(loc, 'chat.snapshot.toolCall', { toolName })
           entry.toolSummaryText = entry.toolSummaryText ? `${entry.toolSummaryText}\n${summaryLine}` : summaryLine
           continue
         }
@@ -168,7 +173,7 @@ export function extractTurnsFromChatSnapshot(snapshot: unknown): ExtractedChatTu
     } else if (kind.includes('tool')) {
       const entry = ensureTurn(turnNum)
       const tName = String(data.toolName || data.name || kind)
-      const line = `- 工具执行 \`${tName}\``
+      const line = translate(loc, 'chat.snapshot.toolExec', { toolName: tName })
       entry.toolSummaryText = entry.toolSummaryText ? `${entry.toolSummaryText}\n${line}` : line
     } else if (kind === 'turn-tail') {
       const entry = ensureTurn(turnNum)

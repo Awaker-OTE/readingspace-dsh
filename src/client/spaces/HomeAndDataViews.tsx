@@ -13,6 +13,7 @@ import type {
   SynapsePromptItem,
   TtsProviderKind,
 } from '../../core/types.ts'
+import { useI18n } from '../../i18n/index.ts'
 import {
   CLIENT_DEFAULT_HOME_WIDGETS,
   CLIENT_DEFAULT_TTS_CONFIG,
@@ -108,27 +109,28 @@ function buildHeatmapWeeks(activityDays: ReadingActivityDay[], weekCount = 14) {
   return weeks
 }
 
-const HOME_WIDGET_CATALOG: ReadonlyArray<{
+const HOME_WIDGET_CATALOG = [
+  { id: 'stats-overview', titleKey: 'home.widgets.statsOverviewTitle', descKey: 'home.widgets.statsOverviewDesc', icon: 'home' },
+  { id: 'pomodoro-clock', titleKey: 'home.widgets.pomodoroClockTitle', descKey: 'home.widgets.pomodoroClockDesc', icon: 'timer' },
+  { id: 'daily-goals', titleKey: 'home.widgets.dailyGoalsTitle', descKey: 'home.widgets.dailyGoalsDesc', icon: 'target' },
+  { id: 'pomodoro-board', titleKey: 'home.widgets.pomodoroBoardTitle', descKey: 'home.widgets.pomodoroBoardDesc', icon: 'data' },
+  { id: 'vocab-flashcard', titleKey: 'home.widgets.vocabFlashcardTitle', descKey: 'home.widgets.vocabFlashcardDesc', icon: 'vocab' },
+  { id: 'recent-reading', titleKey: 'home.widgets.recentReadingTitle', descKey: 'home.widgets.recentReadingDesc', icon: 'reader' },
+  { id: 'daily-review', titleKey: 'home.widgets.dailyReviewTitle', descKey: 'home.widgets.dailyReviewDesc', icon: 'dice' },
+  { id: 'quick-capture', titleKey: 'home.widgets.quickCaptureTitle', descKey: 'home.widgets.quickCaptureDesc', icon: 'synapse' },
+  { id: 'mini-audio', titleKey: 'home.widgets.miniAudioTitle', descKey: 'home.widgets.miniAudioDesc', icon: 'audio' },
+  { id: 'synapse-preview', titleKey: 'home.widgets.synapsePreviewTitle', descKey: 'home.widgets.synapsePreviewDesc', icon: 'inbox' },
+  { id: 'mind-tags', titleKey: 'home.widgets.mindTagsTitle', descKey: 'home.widgets.mindTagsDesc', icon: 'mind' },
+  { id: 'activity-heatmap', titleKey: 'home.widgets.activityHeatmapTitle', descKey: 'home.widgets.activityHeatmapDesc', icon: 'flame' },
+] as const satisfies ReadonlyArray<{
   id: HomeWidgetId
-  title: string
-  desc: string
+  titleKey: string
+  descKey: string
   icon: RsIconName
-}> = [
-  { id: 'stats-overview', title: '知识空间总览指标', desc: '藏书、摘录卡片、闪念待办与思维导图四维实时统计', icon: 'home' },
-  { id: 'pomodoro-clock', title: '番茄时钟', desc: '支持绑定在读文献、到点提示音与弹出独立悬浮小钟', icon: 'timer' },
-  { id: 'daily-goals', title: '今日阅读目标与打卡', desc: '每日专注时长与摘录目标进度条，支持一键可逆打卡', icon: 'target' },
-  { id: 'pomodoro-board', title: '番茄专注记录板', desc: '按流水与书籍排行展示每次专注时长与中断记录', icon: 'data' },
-  { id: 'vocab-flashcard', title: '生词闪卡速测', desc: '无需跳页，直接在主页点击翻卡自测待复习词条与摘录卡', icon: 'vocab' },
-  { id: 'recent-reading', title: '最近在读', desc: '展示近期阅读的文献封面与进度，点击直达阅读器', icon: 'reader' },
-  { id: 'daily-review', title: '每日漫步 · 卡片重温', desc: '随机唤醒历史摘录卡片，支持换一张漫步、原地追加新感悟或纯净加入对话', icon: 'dice' },
-  { id: 'quick-capture', title: '闪念速记捕获', desc: '随时记录一闪而过的阅读思考或设为阅读待办', icon: 'synapse' },
-  { id: 'mini-audio', title: '迷你播放器', desc: '控制当前朗读队列、语速与上下句，或一键续听最近书稿', icon: 'audio' },
-  { id: 'synapse-preview', title: '速记板暂存预览', desc: '预览速记板中的灵感碎片并一键组装发送至对话框', icon: 'inbox' },
-  { id: 'mind-tags', title: '近期导图与高频标签', desc: '快速打开最近编辑的思维导图及高频 #标签 摘录', icon: 'mind' },
-  { id: 'activity-heatmap', title: '阅读与思考律动热力图', desc: '支持 S/M/L 宽度自适应（最高 52 周整年坐标）与 6 套配色切换', icon: 'flame' },
-]
+}>
 
 export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToComposer }: SpaceCommonProps) {
+  const { t, formatDate } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const resolvedScheme = useResolvedColorScheme(ui.colorMode)
   const [quickText, setQuickText] = useState('')
@@ -207,12 +209,12 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
         kind: isTodo ? 'todo' : 'note',
         title: quickText.trim().slice(0, 28),
         content: quickText.trim(),
-        tags: [isTodo ? '待办' : '闪念'],
+        tags: [isTodo ? t('home.quickCapture.tagTodo') : t('home.quickCapture.tagNote')],
         ...(isTodo ? reminder : {}),
       })
       setQuickText('')
       setReminder(DEFAULT_TODO_REMINDER)
-      uiStore.showToast(isTodo ? '已添加阅读待办' : '已存入闪念速记')
+      uiStore.showToast(isTodo ? t('home.quickCapture.toastTodoAdded') : t('home.quickCapture.toastNoteSaved'))
       await onReloadOverview()
     } catch (error) {
       uiStore.showToast(error instanceof Error ? error.message : String(error))
@@ -270,7 +272,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     const midCards = vis.filter((w) => w.id !== 'stats-overview' && w.size !== 'L')
     const bottomWide = vis.filter((w) => w.id !== 'stats-overview' && w.size === 'L')
     updateWidgets([...topFull, ...midCards, ...bottomWide, ...hid])
-    uiStore.showToast('已按网格密度自动紧凑排列主页小组件')
+    uiStore.showToast(t('home.toolbar.autoPackToast'))
   }
 
   const statCards: Array<{
@@ -281,30 +283,40 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
     icon: RsIconName
   }> = [
     {
-      label: '藏书文献',
+      label: t('nav.spaces.archive'),
       value: overview?.totalArchives ?? 0,
-      sub: `在读 ${overview?.readingArchives ?? 0} · 已读 ${overview?.finishedArchives ?? 0}`,
+      sub: t('home.stats.archivesSub', {
+        reading: overview?.readingArchives ?? 0,
+        finished: overview?.finishedArchives ?? 0,
+      }),
       space: 'archive',
       icon: 'archive',
     },
     {
-      label: '摘录卡片',
+      label: t('nav.spaces.highlights'),
       value: overview?.totalHighlights ?? 0,
-      sub: `高亮 ${overview?.byStyle?.highlight ?? 0} · 下划 ${overview?.byStyle?.underline ?? 0} · 波浪 ${overview?.byStyle?.wavy ?? 0}`,
+      sub: t('home.stats.highlightsSub', {
+        highlight: overview?.byStyle?.highlight ?? 0,
+        underline: overview?.byStyle?.underline ?? 0,
+        wavy: overview?.byStyle?.wavy ?? 0,
+      }),
       space: 'highlights',
       icon: 'highlights',
     },
     {
-      label: '闪念待办',
+      label: t('home.stats.quickNotesLabel'),
       value: overview?.totalQuickNotes ?? 0,
-      sub: `待办 ${overview?.pendingTodos ?? 0} · 速记板 ${overview?.totalSynapseItems ?? 0}`,
+      sub: t('home.stats.quickNotesSub', {
+        todos: overview?.pendingTodos ?? 0,
+        staging: overview?.totalSynapseItems ?? 0,
+      }),
       space: 'synapse',
       icon: 'synapse',
     },
     {
-      label: '思维导图',
+      label: t('nav.spaces.mind'),
       value: `${overview?.totalMindMaps ?? 0} / ${overview?.streakDays ?? 0}d`,
-      sub: '知识结构化图谱与活跃天数',
+      sub: t('home.stats.mindSub'),
       space: 'mind',
       icon: 'mind',
     },
@@ -324,7 +336,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       }
     }
     if (pool.length <= 1) {
-      uiStore.showToast(pool.length === 1 ? '当前卡片库仅有 1 张卡片' : '暂无可漫步的摘录卡片')
+      uiStore.showToast(pool.length === 1 ? t('home.dailyReview.onlyOneToast') : t('home.dailyReview.emptyPoolToast'))
       return
     }
     const candidates = pool.filter((h) => h.id !== review?.id)
@@ -346,7 +358,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       setReviewNoteDraft('')
       setReviewNoteOpen(false)
       await onReloadOverview()
-      uiStore.showToast('已将新感悟追加至该摘录卡片')
+      uiStore.showToast(t('home.dailyReview.noteSavedToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -388,13 +400,13 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       const m = Number(firstCell.date.slice(5, 7))
       if (m !== lastMonth) {
         if (ticks.length === 0 || idx - ticks[ticks.length - 1].col >= 3) {
-          ticks.push({ col: idx, label: `${m}月` })
+          ticks.push({ col: idx, label: formatDate(new Date(2026, m - 1, 1), { month: 'short' }) })
         }
         lastMonth = m
       }
     })
     return ticks
-  }, [heatmapWeeks])
+  }, [heatmapWeeks, formatDate])
 
   const topTags = useMemo(() => {
     const counts = new Map<string, number>()
@@ -417,7 +429,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
           <div className="rs-stats-strip">
             {statCards.map((c) => (
               <div
-                key={c.label}
+                key={c.space}
                 className="rs-card rs-card-interactive rs-stat-cell"
                 onClick={() => !editMode && uiStore.setActiveSpace(c.space)}
                 style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', gap: 12 }}
@@ -468,14 +480,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="reader"
               watermark="reader"
-              title="最近在读"
+              title={t('home.recentReading.title')}
               badge={(overview?.recentArchives ?? []).length || undefined}
               actions={
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost rs-action-link"
-                  aria-label="查看全部藏书文献"
-                  title="查看全部藏书文献"
+                  aria-label={t('home.recentReading.viewAllAria')}
+                  title={t('home.recentReading.viewAllAria')}
                   onClick={() => uiStore.setActiveSpace('archive')}
                   style={{ padding: '4px 8px', fontSize: 12 }}
                 >
@@ -483,7 +495,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label="全部藏书"
+                    label={t('home.recentReading.viewAllLabel')}
                     size={12.5}
                     iconPosition="right"
                   />
@@ -552,7 +564,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 ))}
                 {(overview?.recentArchives ?? []).length === 0 && (
                   <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', padding: '12px 0' }}>
-                    书架暂空，点击右上角「导入文章 / 新建」开启第一篇深度阅读。
+                    {t('home.recentReading.empty')}
                   </div>
                 )}
               </div>
@@ -567,8 +579,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="synapse"
               watermark="synapse"
-              title="闪念速记"
-              actions={<span className="rs-kbd">{primaryModifierLabel()} + Enter 速存</span>}
+              title={t('home.quickCapture.title')}
+              actions={<span className="rs-kbd">{t('home.quickCapture.shortcutHint', { mod: primaryModifierLabel() })}</span>}
             />
 
             <div className="rs-card-body">
@@ -584,7 +596,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       void handleQuickCapture()
                     }
                   }}
-                  placeholder="记录一闪而过的阅读思考、质疑或待查问题..."
+                  placeholder={t('home.quickCapture.placeholder')}
                 />
                 <div
                   style={{
@@ -600,15 +612,15 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     type="button"
                     className="rs-btn rs-btn-pill"
                     data-active={isTodo ? 'true' : 'false'}
-                    aria-label={isTodo ? '当前为阅读待办' : '设为阅读待办'}
-                    title={isTodo ? '当前为阅读待办（点击切换回普通闪念）' : '点击设为阅读待办'}
+                    aria-label={isTodo ? t('home.quickCapture.isTodoAria') : t('home.quickCapture.setTodoAria')}
+                    title={isTodo ? t('home.quickCapture.isTodoTitle') : t('home.quickCapture.setTodoTitle')}
                     onClick={() => setIsTodo((v) => !v)}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="check"
-                      label={isTodo ? '阅读待办' : '设为待办'}
+                      label={isTodo ? t('home.quickCapture.todoLabel') : t('home.quickCapture.setTodoLabel')}
                       size={11.5}
                     />
                   </button>
@@ -616,11 +628,11 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     type="button"
                     className="rs-btn rs-btn-primary"
                     disabled={!quickText.trim() || savingQuick}
-                    aria-label="存入空间"
-                    title="保存到闪念速记空间"
+                    aria-label={t('home.quickCapture.saveAria')}
+                    title={t('home.quickCapture.saveTitle')}
                     onClick={() => void handleQuickCapture()}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="存入空间" size={12} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('home.quickCapture.saveLabel')} size={12} />
                   </button>
                 </div>
               </div>
@@ -636,7 +648,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="dice"
               watermark="sparkles"
-              title="每日漫步 · 卡片重温"
+              title={t('home.dailyReview.title')}
               actions={
                 review ? (
                   <span style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>{resolveStyleLabel(review.style)}</span>
@@ -656,7 +668,9 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       textOverflow: 'ellipsis',
                     }}
                   >
-                    出自《{String(review.sourceTitle || review.filePath || '未命名文献').split('/').pop()}》
+                    {t('home.dailyReview.fromSource', {
+                      title: String(review.sourceTitle || review.filePath || t('home.dailyReview.untitledSource')).split('/').pop() || t('home.dailyReview.untitledSource'),
+                    })}
                   </div>
 
                   <div
@@ -678,7 +692,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       {(review.comments ?? []).slice(-2).map((cmt) => (
                         <div key={cmt.id} style={{ fontSize: 12, color: 'var(--rs-ink-2)', lineHeight: 1.55, paddingLeft: 2 }}>
-                          批注：{cmt.content}
+                          {t('home.dailyReview.commentPrefix', { content: cmt.content })}
                         </div>
                       ))}
                     </div>
@@ -707,7 +721,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                             void handleSaveReviewNote()
                           }
                         }}
-                        placeholder="写下重读这张卡片的新感悟或批注…"
+                        placeholder={t('home.dailyReview.notePlaceholder')}
                         style={{ width: '100%', fontSize: 12, resize: 'vertical' }}
                         autoFocus
                       />
@@ -715,23 +729,23 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         <button
                           type="button"
                           className="rs-btn rs-btn-pill"
-                          aria-label="取消批注"
-                          title="取消"
+                          aria-label={t('home.dailyReview.cancelNoteAria')}
+                          title={t('common.action.cancel')}
                           onClick={() => setReviewNoteOpen(false)}
                           style={{ padding: '2px 8px', fontSize: 11 }}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={11} />
                         </button>
                         <button
                           type="button"
                           className="rs-btn rs-btn-primary"
                           disabled={!reviewNoteDraft.trim() || savingReviewNote}
-                          aria-label="保存新感悟"
-                          title="保存新感悟到原卡片"
+                          aria-label={t('home.dailyReview.saveNoteAria')}
+                          title={t('home.dailyReview.saveNoteTitle')}
                           onClick={() => void handleSaveReviewNote()}
                           style={{ padding: '2px 10px', fontSize: 11 }}
                         >
-                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label="保存感悟" size={11} />
+                          <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="save" label={t('home.dailyReview.saveNoteLabel')} size={11} />
                         </button>
                       </div>
                     </div>
@@ -741,30 +755,30 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="定位原文阅读"
-                      title="跳转到文献原文位置阅读"
+                      aria-label={t('home.dailyReview.locateAria')}
+                      title={t('home.dailyReview.locateTitle')}
                       onClick={() => uiStore.navigateToReader(review.archiveId || review.filePath, review.content)}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="reader"
-                        label="定位原文阅读"
+                        label={t('home.dailyReview.locateLabel')}
                         size={11.5}
                       />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="换一张漫步卡片"
-                      title="随机漫步切换下一张历史摘录卡片"
+                      aria-label={t('home.dailyReview.shuffleAria')}
+                      title={t('home.dailyReview.shuffleTitle')}
                       onClick={() => void handleShuffleReviewCard()}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="dice"
-                        label="换一张"
+                        label={t('home.dailyReview.shuffleLabel')}
                         size={11.5}
                       />
                     </button>
@@ -772,23 +786,23 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       type="button"
                       className="rs-btn rs-btn-pill"
                       data-active={reviewNoteOpen ? 'true' : 'false'}
-                      aria-label="追加新感悟"
-                      title="原地写下重读体会并追加回原摘录卡片"
+                      aria-label={t('home.dailyReview.addNoteAria')}
+                      title={t('home.dailyReview.addNoteTitle')}
                       onClick={() => setReviewNoteOpen((v) => !v)}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="pencil"
-                        label="追加新感悟"
+                        label={t('home.dailyReview.addNoteLabel')}
                         size={11.5}
                       />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="加入速记"
-                      title="一键将该卡片加入速记板备用"
+                      aria-label={t('nav.staging.addToBoard')}
+                      title={t('home.dailyReview.stageTitle')}
                       onClick={async () => {
                         await rsApi.upsertSynapse({
                           title: review.cardTitle || review.content.slice(0, 22),
@@ -798,27 +812,27 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         })
                         uiStore.revealSynapseSmart()
                         await onReloadOverview()
-                        uiStore.showToast('已加入速记')
+                        uiStore.showToast(t('home.dailyReview.stagedToast'))
                       }}
                     >
                       <RsBtnLabel
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="synapse"
-                        label="加入速记"
+                        label={t('nav.staging.addToBoard')}
                         size={11.5}
                       />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label="加入对话框"
-                      title="将该卡片内容纯净插入对话输入框自由提问（不预设提示词）"
+                      aria-label={t('home.dailyReview.sendToChatAria')}
+                      title={t('home.dailyReview.sendToChatTitle')}
                       onClick={() =>
                         onInsertToComposer(
                           {
                             id: `hl:${review.id}`,
-                            label: `摘录卡 · ${(review.cardTitle || review.content).slice(0, 14)}`,
+                            label: t('home.dailyReview.composerLabel', { snippet: (review.cardTitle || review.content).slice(0, 14) }),
                             serializedBlock: `<readingspace-card title="${review.cardTitle || ''}" source="${review.sourceTitle || review.filePath}">\n“${review.content}”\n</readingspace-card>\n\n`,
                           },
                           true,
@@ -829,7 +843,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="messageSquare"
-                        label="加入对话框"
+                        label={t('home.dailyReview.sendToChatLabel')}
                         size={11.5}
                       />
                     </button>
@@ -837,7 +851,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 </div>
               ) : (
                 <div style={{ fontSize: 12.5, color: 'var(--rs-ink-3)', padding: '14px 0' }}>
-                  在阅读器中划下第一条句子后，这里将随时唤醒旧知。
+                  {t('home.dailyReview.empty')}
                 </div>
               )}
             </div>
@@ -854,14 +868,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="inbox"
               watermark="inbox"
-              title="速记板暂存"
+              title={t('home.synapsePreview.title')}
               badge={synapseItems.length || undefined}
               actions={
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost rs-action-link"
-                  aria-label="打开速记板"
-                  title="进入速记板组装或转为闪念待办"
+                  aria-label={t('home.synapsePreview.openAria')}
+                  title={t('home.synapsePreview.openTitle')}
                   onClick={() => uiStore.setActiveSpace('synapse')}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
@@ -869,7 +883,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label="闪念速记"
+                    label={t('nav.spaces.synapse')}
                     size={12}
                     iconPosition="right"
                   />
@@ -880,7 +894,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             <div className="rs-card-body">
               {synapseItems.length === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', padding: '8px 0' }}>
-                  速记板暂空。阅读时点击「速记」可将跨书片段暂存至此组装提问。
+                  {t('home.synapsePreview.empty')}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -908,14 +922,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <button
                       type="button"
                       className="rs-btn rs-btn-primary"
-                      aria-label="全部组装填入对话框"
-                      title="将当前速记板条目组装填入 DSH 对话框"
+                      aria-label={t('home.synapsePreview.composeAllAria')}
+                      title={t('home.synapsePreview.composeAllTitle')}
                       onClick={() => {
                         const active = synapseItems.filter((s) => !s.completedAt)
                         if (active.length === 0) return
                         onInsertToComposer({
                           id: `syn-home:${Date.now()}`,
-                          label: `速记组装 (${active.length})`,
+                          label: t('home.synapsePreview.composerLabel', { count: active.length }),
                           serializedBlock: active.map((x, idx) => `${idx + 1}. ${x.content}`).join('\n\n'),
                         })
                       }}
@@ -924,7 +938,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         mode={ui.buttonDisplayMode}
                         iconStyle={ui.iconStyle}
                         icon="arrowUpRight"
-                        label={`组装发至对话 (${synapseItems.length})`}
+                        label={t('home.synapsePreview.composeBtnLabel', { count: synapseItems.length })}
                         size={12}
                         iconPosition="right"
                       />
@@ -943,14 +957,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="mind"
               watermark="mind"
-              title="近期导图与高频标签"
+              title={t('home.mindTags.title')}
               badge={(overview?.mindMaps ?? []).length || undefined}
               actions={
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost rs-action-link"
-                  aria-label="打开思维导图空间"
-                  title="前往思维导图空间"
+                  aria-label={t('home.mindTags.openAria')}
+                  title={t('home.mindTags.openTitle')}
                   onClick={() => uiStore.setActiveSpace('mind')}
                   style={{ padding: '3px 7px', fontSize: 11.5 }}
                 >
@@ -958,7 +972,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="arrowUpRight"
-                    label="全部导图"
+                    label={t('home.mindTags.viewAllLabel')}
                     size={12}
                     iconPosition="right"
                   />
@@ -988,24 +1002,24 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       {m.title}
                     </span>
                     <span style={{ fontSize: 11, color: 'var(--rs-ink-3)', flexShrink: 0 }}>
-                      {(m.root?.children?.length ?? 0)} 主支
+                      {t('home.mindTags.branchCount', { count: m.root?.children?.length ?? 0 })}
                     </span>
                   </div>
                 ))}
               </div>
-              <TagDisclosure ui={ui} label="高频标签" count={topTags.length}>
+              <TagDisclosure ui={ui} label={t('home.mindTags.topTagsLabel')} count={topTags.length}>
                 <div className="rs-tag-list">
-                  {topTags.map(([t, count]) => (
+                  {topTags.map(([tag, count]) => (
                     <button
-                      key={t}
+                      key={tag}
                       type="button"
                       className="rs-btn rs-btn-pill"
-                      aria-label={`查看标签 #${t}`}
-                      title={`前往摘录卡片并筛选 #${t}`}
-                      onClick={() => uiStore.navigateToHighlights({ subView: 'cards', tagFilter: t })}
+                      aria-label={t('home.mindTags.tagAria', { tag })}
+                      title={t('home.mindTags.tagTitle', { tag })}
+                      onClick={() => uiStore.navigateToHighlights({ subView: 'cards', tagFilter: tag })}
                       style={{ padding: '2px 7px', fontSize: 11 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${t} (${count})`} size={10.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="tag" label={`#${tag} (${count})`} size={10.5} />
                     </button>
                   ))}
                 </div>
@@ -1023,16 +1037,16 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               uiStore={uiStore}
               icon="flame"
               watermark="calendar"
-              title="阅读与思考律动"
-              badge={`活跃 ${overview?.streakDays ?? 0}d`}
+              title={t('home.heatmap.title')}
+              badge={t('home.heatmap.streakBadge', { days: overview?.streakDays ?? 0 })}
               actions={
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                    过去 {effectiveWeekCount} 周
+                    {t('home.heatmap.pastWeeks', { count: effectiveWeekCount })}
                   </span>
                   <div
                     role="group"
-                    aria-label="切换热力图配色"
+                    aria-label={t('home.heatmap.paletteGroupAria')}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1049,8 +1063,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                         <button
                           key={pal.id}
                           type="button"
-                          aria-label={`热力图配色：${pal.name}`}
-                          title={`热力图配色：${pal.name}`}
+                          aria-label={t('home.heatmap.paletteItemAria', { name: pal.name })}
+                          title={t('home.heatmap.paletteItemAria', { name: pal.name })}
                           onClick={() => uiStore.setHeatmapPalette(pal.id as HeatmapPaletteId, true)}
                           style={{
                             width: 14,
@@ -1078,7 +1092,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: `22px repeat(${heatmapWeeks.length}, minmax(10px, 1fr))`,
+                        gridTemplateColumns: `24px repeat(${heatmapWeeks.length}, minmax(10px, 1fr))`,
                         gap: cellGap,
                         fontSize: 10,
                         color: 'var(--rs-ink-3)',
@@ -1101,7 +1115,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     style={{
                       display: 'grid',
                       gridTemplateColumns: showAxis
-                        ? `22px repeat(${heatmapWeeks.length}, minmax(10px, 1fr))`
+                        ? `24px repeat(${heatmapWeeks.length}, minmax(10px, 1fr))`
                         : `repeat(${heatmapWeeks.length}, minmax(10px, 1fr))`,
                       gap: cellGap,
                       alignItems: 'center',
@@ -1109,7 +1123,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   >
                     {showAxis && (
                       <div style={{ display: 'grid', gridTemplateRows: 'repeat(7, 1fr)', gap: cellGap, fontSize: 9.5, color: 'var(--rs-ink-3)' }}>
-                        {['一', '', '三', '', '五', '', '日'].map((wd, idx) => (
+                        {[t('home.heatmap.weekdayMon'), '', t('home.heatmap.weekdayWed'), '', t('home.heatmap.weekdayFri'), '', t('home.heatmap.weekdaySun')].map((wd, idx) => (
                           <span key={idx} style={{ height: 11, display: 'flex', alignItems: 'center' }}>
                             {wd}
                           </span>
@@ -1125,7 +1139,13 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                             title={
                               cell.isFuture
                                 ? cell.date
-                                : `${cell.date} · 阅读 ${cell.minutes} 分钟 · 摘录 ${cell.highlights} 条 · 速记 ${cell.notes} 条${cell.checkedIn ? ' · 已打卡' : ''}`
+                                : t('home.heatmap.cellTooltip', {
+                                    date: cell.date,
+                                    minutes: cell.minutes,
+                                    highlights: cell.highlights,
+                                    notes: cell.notes,
+                                    checkedIn: cell.checkedIn ? t('home.heatmap.cellCheckedInSuffix') : '',
+                                  })
                             }
                             style={{
                               width: '100%',
@@ -1155,9 +1175,9 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   color: 'var(--rs-ink-3)',
                 }}
               >
-                <span>综合统计阅读时长、摘录卡片与闪念速记 · 当前色卡：{activeHeatPalette.name}</span>
+                <span>{t('home.heatmap.footerSummary', { palette: activeHeatPalette.name })}</span>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span>少</span>
+                  <span>{t('home.heatmap.less')}</span>
                   {([0, 1, 2, 3, 4] as const).map((lv) => (
                     <span
                       key={lv}
@@ -1169,7 +1189,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                       }}
                     />
                   ))}
-                  <span>多</span>
+                  <span>{t('home.heatmap.more')}</span>
                 </div>
               </div>
             </div>
@@ -1187,10 +1207,10 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       {/* Home Overview Widget Customization Bar (#17, #24) */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontWeight: 650, fontSize: 14, color: 'var(--rs-ink-1)' }}>主页概览</span>
+          <span style={{ fontWeight: 650, fontSize: 14, color: 'var(--rs-ink-1)' }}>{t('nav.spaces.home')}</span>
           {editMode && (
             <span style={{ fontSize: 11.5, color: 'var(--rs-accent)', fontWeight: 500 }}>
-              编辑模式：按住卡片顶部拖动排序，或点击 S / M / L 切换卡片跨度
+              {t('home.toolbar.editHint')}
             </span>
           )}
         </div>
@@ -1201,8 +1221,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               <button
                 type="button"
                 className="rs-btn rs-btn-secondary"
-                aria-label="打开小组件库添加或隐藏小组件"
-                title="添加或隐藏主页小组件"
+                aria-label={t('home.toolbar.galleryAria')}
+                title={t('home.toolbar.galleryTitle')}
                 onClick={() => setGalleryOpen((v) => !v)}
                 style={{ padding: '4px 10px', fontSize: 12 }}
               >
@@ -1210,32 +1230,36 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="plus"
-                  label={`小组件库${hiddenCount > 0 ? ` (+${hiddenCount})` : ''}`}
+                  label={
+                    hiddenCount > 0
+                      ? t('home.toolbar.galleryLabelWithHidden', { count: hiddenCount })
+                      : t('home.toolbar.galleryLabel')
+                  }
                   size={12}
                 />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="自动紧凑排列"
-                title="按网格宽度自动消除空隙紧凑排布"
+                aria-label={t('home.toolbar.autoPackAria')}
+                title={t('home.toolbar.autoPackTitle')}
                 onClick={handleAutoPackWidgets}
                 style={{ padding: '4px 9px', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layoutGrid" label="紧凑排列" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="layoutGrid" label={t('home.toolbar.autoPackLabel')} size={12} />
               </button>
               <button
                 type="button"
                 className="rs-btn rs-btn-ghost"
-                aria-label="恢复默认主页布局"
-                title="恢复主页默认小组件与尺寸"
+                aria-label={t('home.toolbar.resetLayoutAria')}
+                title={t('home.toolbar.resetLayoutTitle')}
                 onClick={() => {
                   updateWidgets(CLIENT_DEFAULT_HOME_WIDGETS.map((w) => ({ ...w })))
-                  uiStore.showToast('已恢复默认主页小组件布局')
+                  uiStore.showToast(t('home.toolbar.resetLayoutToast'))
                 }}
                 style={{ padding: '4px 8px', fontSize: 11.5 }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label="恢复默认" size={12} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="undo" label={t('home.toolbar.resetLayoutLabel')} size={12} />
               </button>
             </>
           )}
@@ -1243,8 +1267,8 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
           <button
             type="button"
             className={editMode ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-ghost'}
-            aria-label={editMode ? '完成主页排版' : '编辑主页小组件'}
-            title={editMode ? '保存并退出主页小组件编辑' : '自由拖动排版、切换卡片尺寸或添加功能小组件'}
+            aria-label={editMode ? t('home.toolbar.doneEditAria') : t('home.toolbar.editWidgetsAria')}
+            title={editMode ? t('home.toolbar.doneEditTitle') : t('home.toolbar.editWidgetsTitle')}
             onClick={() => {
               setEditMode((v) => {
                 if (v) setGalleryOpen(false)
@@ -1257,7 +1281,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
               mode={ui.buttonDisplayMode}
               iconStyle={ui.iconStyle}
               icon={editMode ? 'check' : 'layoutGrid'}
-              label={editMode ? '完成排版' : '编辑小组件'}
+              label={editMode ? t('home.toolbar.doneEditLabel') : t('home.toolbar.editWidgetsLabel')}
               size={12.5}
             />
           </button>
@@ -1277,12 +1301,12 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 600, fontSize: 13 }}>主页小组件库（点击开启或隐藏，支持 12 款模块化卡片）</span>
+            <span style={{ fontWeight: 600, fontSize: 13 }}>{t('home.toolbar.galleryHeading', { count: HOME_WIDGET_CATALOG.length })}</span>
             <button
               type="button"
               className="rs-btn rs-btn-ghost"
-              aria-label="收起小组件库"
-              title="收起小组件库"
+              aria-label={t('home.toolbar.closeGalleryAria')}
+              title={t('home.toolbar.closeGalleryAria')}
               onClick={() => setGalleryOpen(false)}
               style={{ padding: '2px 6px', fontSize: 11 }}
             >
@@ -1293,12 +1317,18 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
             {HOME_WIDGET_CATALOG.map((meta) => {
               const stateItem = widgets.find((w) => w.id === meta.id)
               const active = Boolean(stateItem?.visible)
+              const widgetTitle = t(meta.titleKey)
+              const widgetDesc = t(meta.descKey)
               return (
                 <button
                   key={meta.id}
                   type="button"
-                  aria-label={`${active ? '隐藏' : '添加'}小组件：${meta.title}`}
-                  title={meta.desc}
+                  aria-label={
+                    active
+                      ? t('home.toolbar.hideWidgetAria', { title: widgetTitle })
+                      : t('home.toolbar.addWidgetAria', { title: widgetTitle })
+                  }
+                  title={widgetDesc}
                   onClick={() => handleToggleWidgetVisible(meta.id)}
                   style={{
                     padding: '9px 11px',
@@ -1316,13 +1346,13 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontWeight: 600, fontSize: 12.5, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon={meta.icon} label={meta.title} size={13} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode === 'text' ? 'text' : 'both'} iconStyle={ui.iconStyle} icon={meta.icon} label={widgetTitle} size={13} />
                     </span>
                     <span style={{ fontSize: 10.5, fontWeight: 600, color: active ? 'var(--rs-accent)' : 'var(--rs-ink-3)' }}>
-                      {active ? '已启用' : '+ 添加'}
+                      {active ? t('home.toolbar.widgetEnabled') : t('home.toolbar.widgetAdd')}
                     </span>
                   </div>
-                  <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', lineHeight: 1.4 }}>{meta.desc}</div>
+                  <div style={{ fontSize: 11, color: 'var(--rs-ink-3)', lineHeight: 1.4 }}>{widgetDesc}</div>
                 </button>
               )
             })}
@@ -1341,6 +1371,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
       >
         {visibleWidgets.map((wItem) => {
           const meta = HOME_WIDGET_CATALOG.find((c) => c.id === wItem.id)
+          const metaTitle = meta ? t(meta.titleKey) : wItem.id
           const rawSpan = wItem.size === 'L' ? 4 : wItem.size === 'M' ? 2 : 1
           const effectiveSpan = Math.min(gridCols, rawSpan)
           const isDropTarget = dragOverWidgetId === wItem.id && draggingWidgetId !== wItem.id
@@ -1402,7 +1433,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, color: 'var(--rs-ink-2)' }}>
                     <SpaceIcon uiStore={uiStore} name="grip" size={12} />
-                    <span>{meta?.title || wItem.id}</span>
+                    <span>{metaTitle}</span>
                   </span>
 
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -1413,8 +1444,14 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                           type="button"
                           className="rs-segmented-item"
                           data-active={wItem.size === sz ? 'true' : 'false'}
-                          aria-label={`尺寸 ${sz}`}
-                          title={sz === 'S' ? '小尺寸 (1列)' : sz === 'M' ? '标准半宽 (2列)' : '通栏宽幅 (4列)'}
+                          aria-label={t('home.toolbar.sizeAria', { size: sz })}
+                          title={
+                            sz === 'S'
+                              ? t('home.toolbar.sizeSmallTitle')
+                              : sz === 'M'
+                                ? t('home.toolbar.sizeMediumTitle')
+                                : t('home.toolbar.sizeLargeTitle')
+                          }
                           onClick={() => handleCycleWidgetSize(wItem.id, sz)}
                           style={{ padding: '1px 6px', fontSize: 10.5 }}
                         >
@@ -1426,32 +1463,32 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="前移小组件"
-                      title="向前移动"
+                      aria-label={t('home.toolbar.moveEarlierAria')}
+                      title={t('home.toolbar.moveEarlierTitle')}
                       onClick={() => handleMoveWidgetOffset(wItem.id, -1)}
                       style={{ padding: '1px 4px', fontSize: 10.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUp" label="前移" size={10.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowUp" label={t('home.toolbar.moveEarlierLabel')} size={10.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label="后移小组件"
-                      title="向后移动"
+                      aria-label={t('home.toolbar.moveLaterAria')}
+                      title={t('home.toolbar.moveLaterTitle')}
                       onClick={() => handleMoveWidgetOffset(wItem.id, 1)}
                       style={{ padding: '1px 4px', fontSize: 10.5 }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowDown" label="后移" size={10.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="arrowDown" label={t('home.toolbar.moveLaterLabel')} size={10.5} />
                     </button>
                     <button
                       type="button"
                       className="rs-btn rs-btn-ghost"
-                      aria-label={`隐藏 ${meta?.title || wItem.id}`}
-                      title="从主页隐藏此小组件（可随时从小组件库重新开启）"
+                      aria-label={t('home.toolbar.hideCardAria', { title: metaTitle })}
+                      title={t('home.toolbar.hideCardTitle')}
                       onClick={() => handleToggleWidgetVisible(wItem.id)}
                       style={{ padding: '1px 5px', fontSize: 10.5, color: 'var(--rs-danger)' }}
                     >
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="eyeOff" label="隐藏" size={10.5} />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="eyeOff" label={t('home.toolbar.hideCardLabel')} size={10.5} />
                     </button>
                   </div>
                 </div>
@@ -1467,6 +1504,7 @@ export function HomeSpaceView({ overview, uiStore, onReloadOverview, onInsertToC
 }
 
 export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = false }: Pick<SpaceCommonProps, 'overview' | 'uiStore' | 'onReloadOverview'> & { compact?: boolean }) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [allArchives, setAllArchives] = useState<ArchiveItem[]>([])
   const [loadingArcId, setLoadingArcId] = useState<string | null>(null)
@@ -1489,15 +1527,22 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
   const handleListenAllHighlights = () => {
     const list = overview?.recentHighlights ?? []
     if (list.length === 0) {
-      uiStore.showToast('当前暂无可朗读的摘录卡片')
+      uiStore.showToast(t('home.audio.noHighlightsToast'))
       return
     }
     const combined = list
-      .map((h, i) => `第 ${i + 1} 张卡片，${h.cardTitle || ''}。${h.content}。${h.comments?.[0]?.content || ''}`)
-      .join('。 ')
+      .map((h, i) =>
+        t('home.audio.highlightDigestItem', {
+          index: i + 1,
+          title: h.cardTitle || '',
+          content: h.content,
+          comment: h.comments?.[0]?.content || '',
+        }),
+      )
+      .join(t('home.audio.highlightDigestJoin'))
     uiStore.playTrackNow({
       id: 'highlights-digest',
-      title: `近期摘录卡片连播 (${list.length} 张)`,
+      title: t('home.audio.highlightDigestTitle', { count: list.length }),
       sourceTitle: overview?.libraryName,
       text: combined,
     }, !compact)
@@ -1519,7 +1564,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
         const firstTrackId = `arc:${arc.id}:ch:0`
         uiStore.playTrackNow({
           id: firstTrackId,
-          title: `${doc.title} · ${doc.epubSummary.chapters[0]?.title || '第 1 章'}`,
+          title: `${doc.title} · ${doc.epubSummary.chapters[0]?.title || t('home.audio.chapterFallback', { index: 1 })}`,
           archiveId: arc.id,
           text: ch0.content || doc.content,
         }, !compact)
@@ -1533,7 +1578,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
               if (chDoc.content.trim().length > 20) {
                 uiStore.enqueueTrack({
                   id: `arc:${arc.id}:ch:${ci}`,
-                  title: `${doc.title} · ${doc.epubSummary!.chapters[ci]?.title || `第 ${ci + 1} 章`}`,
+                  title: `${doc.title} · ${doc.epubSummary!.chapters[ci]?.title || t('home.audio.chapterFallback', { index: ci + 1 })}`,
                   archiveId: arc.id,
                   text: chDoc.content,
                 })
@@ -1547,7 +1592,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
       }
 
       if (!doc.content.trim()) {
-        uiStore.showToast('该文献未提取到可朗读的文本层（可能为纯扫描图像 PDF）')
+        uiStore.showToast(t('home.audio.noReadableTextToast'))
         return
       }
       uiStore.playTrackNow({
@@ -1566,7 +1611,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
   const handleSwitchProvider = async (provider: TtsProviderKind) => {
     if (provider === 'https' && !ttsCfg.httpsEndpoint.trim()) {
       uiStore.navigateToSettings('tts', { ttsSubTab: 'https', focusSection: 'tts-https' })
-      uiStore.showToast('请先在「Edge TTS 与语音 → 云端语音 API」填写密钥与端点配置')
+      uiStore.showToast(t('home.audio.needHttpsConfigToast'))
       return
     }
     const res = await rsApi.updateConfig({ tts: { provider } })
@@ -1574,10 +1619,10 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
     await onReloadOverview()
     uiStore.showToast(
       provider === 'edge'
-        ? '已切换为 Edge TTS 语音'
+        ? t('home.audio.switchedEdgeToast')
         : provider === 'https'
-          ? '已切换为 AI 语音 API'
-          : '已切换为系统本地离线语音',
+          ? t('home.audio.switchedHttpsToast')
+          : t('home.audio.switchedBrowserToast'),
     )
   }
 
@@ -1596,10 +1641,10 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
           <div>
             <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
               <SpaceIcon uiStore={uiStore} name="audio" size={16} />
-              <span>{compact ? '迷你播放器' : '音频朗读'}</span>
+              <span>{compact ? t('home.audio.miniTitle') : t('nav.spaces.audio')}</span>
             </div>
             {!compact && <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 3 }}>
-              支持全书点播（PDF / EPUB 分章连播 / Markdown）、对话回答朗读与摘录连播，内置 Edge TTS 语音、微软 Azure 官方语音与多云 AI 语音 API
+              {t('home.audio.subtitle')}
             </div>}
           </div>
 
@@ -1607,9 +1652,9 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
             <div className="rs-segmented" style={{ flexWrap: 'wrap', maxWidth: '100%' }}>
               {(
                 [
-                  ['edge', 'volume', 'Edge TTS 语音'],
-                  ['https', 'cloud', 'AI 语音 API'],
-                  ['browser', 'monitor', '系统本地语音'],
+                  ['edge', 'volume', t('home.audio.providerEdge')],
+                  ['https', 'cloud', t('home.audio.providerHttps')],
+                  ['browser', 'monitor', t('home.audio.providerBrowser')],
                 ] as const
               ).map(([p, ic, label]) => (
                 <button
@@ -1618,7 +1663,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   className="rs-segmented-item"
                   data-active={ttsCfg.provider === p ? 'true' : 'false'}
                   aria-label={label}
-                  title={`切换语音通道：${label}`}
+                  title={t('home.audio.switchProviderTitle', { label })}
                   onClick={() => void handleSwitchProvider(p)}
                 >
                   <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon={ic} label={label} size={11.5} />
@@ -1630,7 +1675,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
               <>
                 <select
                   className="rs-input"
-                  aria-label="Edge 播报音色"
+                  aria-label={t('home.audio.edgeVoiceAria')}
                   value={ttsCfg.edgeVoice}
                   onChange={(e) => void handleSelectEdgeVoice(e.target.value)}
                   style={{ fontSize: 12, padding: '5px 9px' }}
@@ -1643,7 +1688,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 </select>
                 {ui.edgeCompanion?.activated ? (
                   <span
-                    title="已连接本机 Microsoft Edge 浏览器 Edge TTS 语音服务"
+                    title={t('home.audio.edgeOnlineTitle')}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1657,22 +1702,22 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                     }}
                   >
                     <span className="rs-status-dot" data-tone="online" />
-                    <span>Edge TTS 在线</span>
+                    <span>{t('home.audio.edgeOnlineLabel')}</span>
                   </span>
                 ) : (
                   <button
                     type="button"
                     className="rs-btn rs-btn-pill"
-                    aria-label="连接 Edge TTS 语音"
+                    aria-label={t('home.audio.connectEdgeLabel')}
                     disabled={!canConnectEdge}
                     onClick={() => void uiStore.openEdgeCompanionInBrowser()}
-                    title="打开本机 Microsoft Edge 浏览器语音服务页，连接晓晓 / 云希等 Edge TTS 语音"
+                    title={t('home.audio.connectEdgeTitle')}
                   >
                     <RsBtnLabel
                       mode={ui.buttonDisplayMode}
                       iconStyle={ui.iconStyle}
                       icon="arrowUpRight"
-                      label="连接 Edge TTS 语音"
+                      label={t('home.audio.connectEdgeLabel')}
                       size={11.5}
                     />
                   </button>
@@ -1684,9 +1729,9 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
               <button
                 type="button"
                 className="rs-btn rs-btn-pill"
-                aria-label="配置 AI 语音 API"
+                aria-label={t('home.audio.configHttpsAria')}
                 onClick={() => uiStore.navigateToSettings('tts', { ttsSubTab: 'https', focusSection: 'tts-https' })}
-                title="前往语音设置面板调整 AI 语音模型与发音人"
+                title={t('home.audio.configHttpsTitle')}
               >
                 <RsBtnLabel
                   mode={ui.buttonDisplayMode}
@@ -1701,11 +1746,11 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
             {!compact && <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="连播摘录卡片"
-              title="连播近期摘录卡片"
+              aria-label={t('home.audio.listenAllHighlights')}
+              title={t('home.audio.listenAllHighlightsTitle')}
               onClick={handleListenAllHighlights}
             >
-              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="play" label="连播摘录卡片" size={12.5} />
+              <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="play" label={t('home.audio.listenAllHighlights')} size={12.5} />
             </button>}
           </div>
         </div>
@@ -1727,8 +1772,8 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
             }}
           >
             <span>{canConnectEdge
-              ? '适用于 Windows / macOS 桌面端和本机 Web。朗读期间请保持 Edge 及语音服务标签页开启。'
-              : '当前 Web 端无法打开本机 Edge 伴随页。可切换为系统本地语音或 AI 语音 API。'}</span>
+              ? t('home.audio.edgeBannerSupported')
+              : t('home.audio.edgeBannerWebUnsupported')}</span>
           </div>
         )}
 
@@ -1763,14 +1808,27 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
               </div>
               <div style={{ minWidth: 0 }}>
                 <div className="rs-display" style={{ fontWeight: 600, fontSize: 14.5, color: 'var(--rs-ink-1)' }}>
-                  {current ? current.title : '暂未播放曲目'}
+                  {current ? current.title : t('home.audio.noTrackPlaying')}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--rs-ink-3)', marginTop: 3 }}>
                   {current
-                    ? `${ui.isLoadingAudio ? '正在合成神经网络音频…' : ui.isPlaying ? '正在播报' : '已暂停'} · 第 ${ui.currentSentenceIndex + 1} / ${Math.max(1, sentences.length)} 句${
-                        ui.audioQueue.length > 1 ? ` · 队列 ${ui.currentTrackIndex + 1}/${ui.audioQueue.length}` : ''
-                      }${ui.ttsFallbackActive ? ' · 本地降级' : ''}`
-                    : compact ? '选择摘录或最近文献开始播放' : '从下方藏书文献选择内容播放'}
+                    ? t('home.audio.statusLine', {
+                        state: ui.isLoadingAudio
+                          ? t('home.audio.stateSynthesizing')
+                          : ui.isPlaying
+                            ? t('home.audio.statePlaying')
+                            : t('home.audio.statePaused'),
+                        current: ui.currentSentenceIndex + 1,
+                        total: Math.max(1, sentences.length),
+                        queuePart: ui.audioQueue.length > 1
+                          ? t('home.audio.statusQueuePart', {
+                              current: ui.currentTrackIndex + 1,
+                              total: ui.audioQueue.length,
+                            })
+                          : '',
+                        fallbackPart: ui.ttsFallbackActive ? t('home.audio.statusFallbackPart') : '',
+                      })
+                    : compact ? t('home.audio.idleHintCompact') : t('home.audio.idleHintFull')}
                 </div>
               </div>
             </div>
@@ -1781,11 +1839,11 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   type="button"
                   className="rs-btn rs-btn-pill"
                   disabled={ui.currentTrackIndex <= 0}
-                  aria-label="上一章"
+                  aria-label={t('home.audio.prevChapter')}
                   onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex - 1)}
-                  title="上一章 / 上一曲"
+                  title={t('home.audio.prevChapterTitle')}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label="上一章" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="chevronLeft" label={t('home.audio.prevChapter')} size={12} />
                 </button>
               )}
 
@@ -1793,19 +1851,19 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 type="button"
                 className="rs-btn rs-btn-secondary"
                 disabled={!current}
-                aria-label="上一句"
+                aria-label={t('home.audio.prevSentenceAria')}
                 onClick={() => uiStore.stepSentence(-1)}
-                title="上一句"
+                title={t('home.audio.prevSentenceAria')}
                 style={{ padding: '6px 9px' }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipBack" label="上句" size={13} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipBack" label={t('home.audio.prevSentenceShort')} size={13} />
               </button>
 
               <button
                 type="button"
                 className="rs-btn rs-btn-primary"
-                aria-label={ui.isPlaying ? '暂停' : '播放'}
-                title={ui.isPlaying ? '暂停' : '播放'}
+                aria-label={ui.isPlaying ? t('home.audio.pauseLabel') : t('home.audio.playLabel')}
+                title={ui.isPlaying ? t('home.audio.pauseLabel') : t('home.audio.playLabel')}
                 onClick={uiStore.togglePlayPause}
                 disabled={!current}
                 style={{ padding: '7px 15px' }}
@@ -1814,7 +1872,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon={ui.isPlaying ? 'pause' : 'play'}
-                  label={ui.isPlaying ? '暂停' : '播放'}
+                  label={ui.isPlaying ? t('home.audio.pauseLabel') : t('home.audio.playLabel')}
                   size={13}
                 />
               </button>
@@ -1823,12 +1881,12 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 type="button"
                 className="rs-btn rs-btn-secondary"
                 disabled={!current}
-                aria-label="下一句"
+                aria-label={t('home.audio.nextSentenceAria')}
                 onClick={() => uiStore.stepSentence(1)}
-                title="下一句"
+                title={t('home.audio.nextSentenceAria')}
                 style={{ padding: '6px 9px' }}
               >
-                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipForward" label="下句" size={13} />
+                <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="skipForward" label={t('home.audio.nextSentenceShort')} size={13} />
               </button>
 
               {(compact || ui.audioQueue.length > 1) && (
@@ -1836,15 +1894,15 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   type="button"
                   className="rs-btn rs-btn-pill"
                   disabled={ui.currentTrackIndex + 1 >= ui.audioQueue.length}
-                  aria-label="下一章"
+                  aria-label={t('home.audio.nextChapter')}
                   onClick={() => uiStore.selectQueueIndex(ui.currentTrackIndex + 1)}
-                  title="下一章 / 下一曲"
+                  title={t('home.audio.nextChapterTitle')}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="chevronRight"
-                    label="下一章"
+                    label={t('home.audio.nextChapter')}
                     size={12}
                     iconPosition="right"
                   />
@@ -1858,8 +1916,8 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                     type="button"
                     className="rs-segmented-item rs-num"
                     data-active={ui.speechRate === r ? 'true' : 'false'}
-                    aria-label={`倍速 ${r}x`}
-                    title={`切换倍速为 ${r}x`}
+                    aria-label={t('home.audio.rateAria', { rate: r })}
+                    title={t('home.audio.rateTitle', { rate: r })}
                     onClick={() => uiStore.setSpeechRate(r)}
                     style={{ padding: '4px 7px', fontSize: 11.5 }}
                   >
@@ -1872,11 +1930,11 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 type="button"
                 className="rs-btn rs-btn-pill"
                 data-active={ui.audioQueueAutoContinue ? 'true' : 'false'}
-                aria-label="队列连续播放开关"
+                aria-label={t('home.audio.autoContinueAria')}
                 title={
                   ui.audioQueueAutoContinue
-                    ? '队列连续播放：已开启（当前章节播完自动跳下一章；试听与查词发音始终单次停止）'
-                    : '队列连续播放：已关闭（单章/单篇播完自动停止）'
+                    ? t('home.audio.autoContinueOnTitle')
+                    : t('home.audio.autoContinueOffTitle')
                 }
                 onClick={() => {
                   const next = !ui.audioQueueAutoContinue
@@ -1890,7 +1948,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   mode={ui.buttonDisplayMode}
                   iconStyle={ui.iconStyle}
                   icon="refresh"
-                  label={ui.audioQueueAutoContinue ? '队列连播：开' : '队列连播：关'}
+                  label={ui.audioQueueAutoContinue ? t('home.audio.autoContinueOnLabel') : t('home.audio.autoContinueOffLabel')}
                   size={11.5}
                 />
               </button>
@@ -1899,11 +1957,11 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="清空朗读队列"
-                  title="停止并清空待播队列"
+                  aria-label={t('home.audio.clearQueueAria')}
+                  title={t('home.audio.clearQueueTitle')}
                   onClick={uiStore.clearAudioQueue}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="清空队列" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('home.audio.clearQueueLabel')} size={12} />
                 </button>
               )}
             </div>
@@ -1912,11 +1970,11 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
           {current && sentences.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                第 {ui.currentSentenceIndex + 1}
+                {t('home.audio.sentenceIndexPrefix', { index: ui.currentSentenceIndex + 1 })}
               </span>
               <input
                 type="range"
-                aria-label="朗读句子进度"
+                aria-label={t('home.audio.sentenceSeekAria')}
                 min={0}
                 max={Math.max(0, sentences.length - 1)}
                 value={ui.currentSentenceIndex}
@@ -1924,13 +1982,13 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                 style={{ flex: 1, accentColor: 'var(--rs-accent)' }}
               />
               <span className="rs-num" style={{ fontSize: 11, color: 'var(--rs-ink-3)' }}>
-                / {sentences.length} 句
+                {t('home.audio.sentenceTotalSuffix', { total: sentences.length })}
               </span>
             </div>
           )}
 
           <details open={compact ? undefined : true}>
-            <summary style={{ cursor: 'pointer', fontSize: 12 }}>待播队列 ({ui.audioQueue.length})</summary>
+            <summary style={{ cursor: 'pointer', fontSize: 12 }}>{t('home.audio.queueSummary', { count: ui.audioQueue.length })}</summary>
             <div style={{ display: 'grid', gap: 4, marginTop: 6, maxHeight: 180, overflowY: 'auto' }}>
               {ui.audioQueue.map((track, index) => {
                 const row = getTrackOrder(track.id)
@@ -1947,7 +2005,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                     </button>
                     {ui.audioQueue.length > 1 && <ReorderArrows {...reorderProps} />}
                     <button type="button" className="rs-btn rs-btn-ghost"
-                      aria-label={`从队列移除 ${track.title}`} title={`从队列移除 ${track.title}`}
+                      aria-label={t('home.audio.removeFromQueueAria', { title: track.title })} title={t('home.audio.removeFromQueueAria', { title: track.title })}
                       onClick={() => uiStore.removeAudioTrack(track.id)} style={{ paddingInline: 6 }}>
                       <RsIcon name="close" mode={ui.iconStyle} size={12} />
                     </button>
@@ -1957,19 +2015,19 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
             </div>
             {compact && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
               {ui.audioQueue.length > 0
-                ? <button type="button" className="rs-btn rs-btn-ghost" aria-label="清空朗读队列"
-                    title="停止并清空待播队列" onClick={uiStore.clearAudioQueue}>
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label="清空队列" />
+                ? <button type="button" className="rs-btn rs-btn-ghost" aria-label={t('home.audio.clearQueueAria')}
+                    title={t('home.audio.clearQueueTitle')} onClick={uiStore.clearAudioQueue}>
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="trash" label={t('home.audio.clearQueueLabel')} />
                   </button>
                 : <>
-                    <button type="button" className="rs-btn rs-btn-primary" aria-label="连播摘录卡片"
-                      title="连播近期摘录卡片" onClick={handleListenAllHighlights}>
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="play" label="连播摘录" />
+                    <button type="button" className="rs-btn rs-btn-primary" aria-label={t('home.audio.listenAllHighlights')}
+                      title={t('home.audio.listenAllHighlightsTitle')} onClick={handleListenAllHighlights}>
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="play" label={t('home.audio.listenAllHighlightsShort')} />
                     </button>
                     {shelfList[0] && <button type="button" className="rs-btn rs-btn-secondary"
-                      aria-label="朗读最近文献" title={shelfList[0].title}
+                      aria-label={t('home.audio.playRecentArchive')} title={shelfList[0].title}
                       disabled={loadingArcId !== null} onClick={() => void handlePlayArchive(shelfList[0])}>
-                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label="朗读最近文献" />
+                      <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="reader" label={t('home.audio.playRecentArchive')} />
                     </button>}
                   </>}
             </div>}
@@ -2026,7 +2084,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
       {!compact && <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 7 }}>
           <SpaceIcon uiStore={uiStore} name="archive" size={14.5} />
-          <span>从藏书文献点播全文（支持 PDF / EPUB / Markdown / 对话剪藏）</span>
+          <span>{t('home.audio.shelfHeading')}</span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {shelfList.map((arc, idx) => (
@@ -2083,23 +2141,23 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                   type="button"
                   className="rs-btn rs-btn-primary"
                   disabled={loadingArcId === arc.id}
-                  aria-label={`立即朗读 ${arc.title}`}
-                  title={`立即朗读《${arc.title}》`}
+                  aria-label={t('home.audio.playArchiveAria', { title: arc.title })}
+                  title={t('home.audio.playArchiveTitle', { title: arc.title })}
                   onClick={() => void handlePlayArchive(arc)}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="play"
-                    label={loadingArcId === arc.id ? '提取中…' : '立即朗读'}
+                    label={loadingArcId === arc.id ? t('home.audio.extractingLabel') : t('home.audio.playNowLabel')}
                     size={12}
                   />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-secondary"
-                  aria-label={`将 ${arc.title} 加入朗读队列`}
-                  title={`将《${arc.title}》加入待播队列`}
+                  aria-label={t('home.audio.enqueueArchiveAria', { title: arc.title })}
+                  title={t('home.audio.enqueueArchiveTitle', { title: arc.title })}
                   onClick={() => {
                     void rsApi.readDocument(arc.id, { includeBinaryText: true }).then((doc) => {
                       uiStore.enqueueTrack({
@@ -2111,7 +2169,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
                     })
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label="队列" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="plus" label={t('home.audio.enqueueLabel')} size={12} />
                 </button>
               </div>
             </div>
@@ -2123,6 +2181,7 @@ export function AudioSpaceView({ overview, uiStore, onReloadOverview, compact = 
 }
 
 export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceCommonProps) {
+  const { t } = useI18n()
   const ui = useSyncExternalStore(uiStore.subscribe, uiStore.getSnapshot, uiStore.getSnapshot)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<GlobalSearchResult | null>(null)
@@ -2168,7 +2227,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
     a.download = `readingspace-snapshot-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
-    uiStore.showToast('已导出全量 JSON 数据快照（无条数上限）')
+    uiStore.showToast(t('home.data.jsonExportedToast'))
   }
 
   const handleDownloadFullZipBackup = async () => {
@@ -2181,7 +2240,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       a.download = `readingspace-library-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
       URL.revokeObjectURL(url)
-      uiStore.showToast('已导出完整知识库备份包 (.zip，含全部 PDF / EPUB / Markdown 原件)')
+      uiStore.showToast(t('home.data.zipExportedToast'))
     } catch (err) {
       uiStore.showToast(err instanceof Error ? err.message : String(err))
     } finally {
@@ -2212,10 +2271,16 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       uiStore.bumpRefresh()
       await onReloadOverview()
       uiStore.showToast(
-        `备份恢复成功（${res.result.mode === 'replace' ? '覆盖恢复' : '合并导入'}）：文献 ${res.result.counts.archives} 篇（原件 ${res.result.restoredFiles} 个）· 卡片 ${res.result.counts.highlights} 张 · 导图 ${res.result.counts.mindMaps} 张`,
+        t('home.data.restoreSuccessToast', {
+          mode: res.result.mode === 'replace' ? t('home.data.restoreModeReplace') : t('home.data.restoreModeMerge'),
+          archives: res.result.counts.archives,
+          files: res.result.restoredFiles,
+          highlights: res.result.counts.highlights,
+          mindMaps: res.result.counts.mindMaps,
+        }),
       )
     } catch (err) {
-      uiStore.showToast(`导入备份失败：${err instanceof Error ? err.message : String(err)}`)
+      uiStore.showToast(t('home.data.restoreFailedToast', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setImportingBackup(false)
     }
@@ -2232,11 +2297,11 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       await onReloadOverview()
       uiStore.showToast(
         resetWithPomodoro
-          ? '已重置阅读统计、打卡记录与番茄专注历史'
-          : '已重置阅读统计与打卡记录',
+          ? t('home.data.activityResetWithPomodoroToast')
+          : t('home.data.activityResetToast'),
       )
     } catch (err) {
-      uiStore.showToast(`重置统计失败：${err instanceof Error ? err.message : String(err)}`)
+      uiStore.showToast(t('home.data.activityResetFailedToast', { error: err instanceof Error ? err.message : String(err) }))
     } finally {
       setClearingActivity(false)
     }
@@ -2252,21 +2317,21 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               className="rs-input"
               value={query}
               onChange={(e) => void handleSearch(e.target.value)}
-              placeholder="输入关键词跨空间检索（书名、本地正文、摘录批注、闪念待办或导图节点）…"
+              placeholder={t('home.data.searchPlaceholder')}
               style={{ flex: '1 1 240px', minWidth: 0 }}
             />
             <button
               type="button"
               className="rs-btn rs-btn-primary"
-              aria-label="全域搜索"
-              title="执行跨空间全域检索"
+              aria-label={t('home.data.searchAria')}
+              title={t('home.data.searchTitle')}
               onClick={() => void handleSearch(query)}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="search"
-                label={searching ? '检索中…' : '全域搜索'}
+                label={searching ? t('home.data.searchingLabel') : t('home.data.searchLabel')}
                 size={12.5}
               />
             </button>
@@ -2276,30 +2341,30 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               type="button"
               className="rs-btn rs-btn-primary"
               disabled={exportingZip}
-              aria-label="导出完整知识库备份包 (.zip)"
-              title="导出完整知识库备份包 (.zip)：包含全部 JSON 元数据以及已导入的所有 PDF、EPUB、Markdown 文献原件与封面"
+              aria-label={t('home.data.exportZipAria')}
+              title={t('home.data.exportZipTitle')}
               onClick={() => void handleDownloadFullZipBackup()}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="download"
-                label={exportingZip ? '正在打包…' : '导出完整库 (.zip 含书籍原件)'}
+                label={exportingZip ? t('home.data.exportingZipLabel') : t('home.data.exportZipLabel')}
                 size={12}
               />
             </button>
             <button
               type="button"
               className="rs-btn rs-btn-secondary"
-              aria-label="导出轻量 JSON 快照"
-              title="仅导出全量卡片、导图、待办、查词与书目索引 JSON（不含二进制 PDF/EPUB 原件）"
+              aria-label={t('home.data.exportJsonAria')}
+              title={t('home.data.exportJsonTitle')}
               onClick={() => void handleDownloadJsonSnapshot()}
             >
               <RsBtnLabel
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="fileText"
-                label="轻量快照 (.json)"
+                label={t('home.data.exportJsonLabel')}
                 size={12}
               />
             </button>
@@ -2307,11 +2372,11 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               type="button"
               className={importDrawerOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
               disabled={!isStandalone}
-              aria-label="导入全库备份"
+              aria-label={t('home.data.importBackupAria')}
               title={
                 isStandalone
-                  ? '导入 .zip 完整知识库备份包（连同 PDF/EPUB/Markdown 书籍原件一并恢复）或 .json 快照'
-                  : '当前挂载外部库，为保护外部 Obsidian 目录安全已禁用备份覆写，请先切回 DSH 独立空间'
+                  ? t('home.data.importBackupTitleStandalone')
+                  : t('home.data.importBackupTitleMounted')
               }
               onClick={() => {
                 setImportDrawerOpen((v) => !v)
@@ -2323,7 +2388,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="archiveRestore"
-                label="导入全库备份"
+                label={t('home.data.importBackupLabel')}
                 size={12}
               />
             </button>
@@ -2331,11 +2396,11 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               type="button"
               className={resetActivityOpen ? 'rs-btn rs-btn-primary' : 'rs-btn rs-btn-secondary'}
               disabled={!isStandalone}
-              aria-label="重置阅读统计与打卡记录"
+              aria-label={t('home.data.resetActivityAria')}
               title={
                 isStandalone
-                  ? '仅清空 DSH 独立空间的阅读时长、打卡与热力图统计（不删除任何藏书、卡片或笔记）'
-                  : '当前挂载外部库，仅限 DSH 独立空间支持重置阅读统计，请先切回 DSH 独立空间'
+                  ? t('home.data.resetActivityTitleStandalone')
+                  : t('home.data.resetActivityTitleMounted')
               }
               onClick={() => {
                 setResetActivityOpen((v) => !v)
@@ -2347,7 +2412,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 mode={ui.buttonDisplayMode}
                 iconStyle={ui.iconStyle}
                 icon="refresh"
-                label="重置阅读统计"
+                label={t('home.data.resetActivityLabel')}
                 size={12}
               />
             </button>
@@ -2367,7 +2432,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
             }}
           >
             <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-              重置阅读统计与打卡记录（仅清空 DSH 独立空间的每日时长、打卡与活跃天数，不删除任何藏书、摘录卡片、闪念或思维导图）
+              {t('home.data.resetPanelHeading')}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--rs-ink-2)', cursor: 'pointer' }}>
@@ -2376,34 +2441,34 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                   checked={resetWithPomodoro}
                   onChange={(e) => setResetWithPomodoro(e.target.checked)}
                 />
-                <span>同时清空番茄专注历史记录</span>
+                <span>{t('home.data.resetWithPomodoroLabel')}</span>
               </label>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="取消重置统计"
-                  title="收起重置统计确认面板"
+                  aria-label={t('home.data.cancelResetAria')}
+                  title={t('home.data.cancelResetTitle')}
                   onClick={() => {
                     setResetActivityOpen(false)
                     setResetWithPomodoro(false)
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
                 </button>
                 <button
                   type="button"
                   className="rs-btn rs-btn-danger-solid"
                   disabled={clearingActivity}
-                  aria-label="确认重置阅读统计"
-                  title="确认清空 DSH 独立空间的阅读统计与打卡记录"
+                  aria-label={t('home.data.confirmResetAria')}
+                  title={t('home.data.confirmResetTitle')}
                   onClick={() => void handleResetReadingActivity()}
                 >
                   <RsBtnLabel
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="trash"
-                    label={clearingActivity ? '正在重置…' : '确认重置统计'}
+                    label={clearingActivity ? t('home.data.resettingLabel') : t('home.data.confirmResetLabel')}
                     size={12}
                   />
                 </button>
@@ -2425,7 +2490,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
             }}
           >
             <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-              恢复全库备份（支持包含 PDF / EPUB / Markdown 原件的 `.zip` 完整包或 `.json` 数据快照）
+              {t('home.data.importPanelHeading')}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2434,7 +2499,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                     mode={ui.buttonDisplayMode}
                     iconStyle={ui.iconStyle}
                     icon="upload"
-                    label={pendingRestoreFile ? pendingRestoreFile.name : '选择 .zip 或 .json 备份文件'}
+                    label={pendingRestoreFile ? pendingRestoreFile.name : t('home.data.chooseBackupFile')}
                     size={12.5}
                   />
                   <input
@@ -2455,29 +2520,29 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                     type="button"
                     className="rs-segmented-item"
                     data-active={restoreMode === 'merge' ? 'true' : 'false'}
-                    aria-label="合并导入"
-                    title="合并导入：保留现有内容并按 ID 合并新文献、原件与卡片"
+                    aria-label={t('home.data.restoreModeMerge')}
+                    title={t('home.data.mergeModeTitle')}
                     onClick={() => {
                       setRestoreMode('merge')
                       setConfirmReplaceReady(false)
                     }}
                     style={{ padding: '3px 9px', fontSize: 11.5 }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label="合并导入（推荐）" size={11.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="gitMerge" label={t('home.data.mergeModeLabel')} size={11.5} />
                   </button>
                   <button
                     type="button"
                     className="rs-segmented-item"
                     data-active={restoreMode === 'replace' ? 'true' : 'false'}
-                    aria-label="覆盖恢复"
-                    title="覆盖恢复：仅清空 DSH 独立空间现有数据并完整还原该备份包（绝不触碰任何外部 Obsidian 库）"
+                    aria-label={t('home.data.restoreModeReplace')}
+                    title={t('home.data.replaceModeTitle')}
                     onClick={() => {
                       setRestoreMode('replace')
                       setConfirmReplaceReady(false)
                     }}
                     style={{ padding: '3px 9px', fontSize: 11.5 }}
                   >
-                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label="全量覆盖恢复" size={11.5} />
+                    <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="refresh" label={t('home.data.replaceModeLabel')} size={11.5} />
                   </button>
                 </div>
               </div>
@@ -2486,22 +2551,22 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                 <button
                   type="button"
                   className="rs-btn rs-btn-ghost"
-                  aria-label="取消导入"
-                  title="收起导入面板"
+                  aria-label={t('home.data.cancelImportAria')}
+                  title={t('home.data.cancelImportTitle')}
                   onClick={() => {
                     setImportDrawerOpen(false)
                     setPendingRestoreFile(null)
                     setConfirmReplaceReady(false)
                   }}
                 >
-                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label="取消" size={12} />
+                  <RsBtnLabel mode={ui.buttonDisplayMode} iconStyle={ui.iconStyle} icon="close" label={t('common.action.cancel')} size={12} />
                 </button>
                 <button
                   type="button"
                   className={restoreMode === 'replace' && confirmReplaceReady ? 'rs-btn rs-btn-danger-solid' : 'rs-btn rs-btn-primary'}
                   disabled={!pendingRestoreFile || importingBackup}
-                  aria-label="开始导入备份"
-                  title="执行备份导入"
+                  aria-label={t('home.data.startImportAria')}
+                  title={t('home.data.startImportTitle')}
                   onClick={() => void handleExecuteImportBackup()}
                 >
                   <RsBtnLabel
@@ -2510,12 +2575,12 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
                     icon="check"
                     label={
                       importingBackup
-                        ? '正在恢复…'
+                        ? t('home.data.restoringLabel')
                         : restoreMode === 'replace' && confirmReplaceReady
-                          ? '确认清空独立库并覆盖恢复'
+                          ? t('home.data.confirmReplaceLabel')
                           : restoreMode === 'replace'
-                            ? '覆盖恢复（需二次确认）'
-                            : '开始合并导入'
+                            ? t('home.data.replaceNeedConfirmLabel')
+                            : t('home.data.startMergeLabel')
                     }
                     size={12}
                   />
@@ -2529,9 +2594,9 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
         {(
           [
-            ['highlight', `高亮卡片 · ${resolveColorToken('yellow', ui.colorLabels).label}`, overview?.byStyle.highlight ?? 0, COLOR_TOKENS.yellow.hex],
-            ['underline', `下划线卡片 · ${resolveColorToken('green', ui.colorLabels).label}`, overview?.byStyle.underline ?? 0, COLOR_TOKENS.green.hex],
-            ['wavy', `波浪线卡片 · ${resolveColorToken('purple', ui.colorLabels).label}`, overview?.byStyle.wavy ?? 0, COLOR_TOKENS.purple.hex],
+            ['highlight', t('home.data.styleCardHighlight', { label: resolveColorToken('yellow', ui.colorLabels).label }), overview?.byStyle.highlight ?? 0, COLOR_TOKENS.yellow.hex],
+            ['underline', t('home.data.styleCardUnderline', { label: resolveColorToken('green', ui.colorLabels).label }), overview?.byStyle.underline ?? 0, COLOR_TOKENS.green.hex],
+            ['wavy', t('home.data.styleCardWavy', { label: resolveColorToken('purple', ui.colorLabels).label }), overview?.byStyle.wavy ?? 0, COLOR_TOKENS.purple.hex],
           ] as const
         ).map(([k, label, count, dotColor]) => (
           <div key={k} className="rs-card" style={{ padding: '13px 16px' }}>
@@ -2549,7 +2614,13 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
       {results && (
         <div className="rs-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--rs-ink-2)' }}>
-            检索命中：藏书文献 {results.archives.length} · 卡片 {results.highlights.length} · 闪念 {results.quickNotes.length} · 导图节点 {results.mindMaps.length} · 可视画布 {(results.visualCharts ?? []).length}
+            {t('home.data.searchHitSummary', {
+              archives: results.archives.length,
+              highlights: results.highlights.length,
+              quickNotes: results.quickNotes.length,
+              mindMaps: results.mindMaps.length,
+              charts: (results.visualCharts ?? []).length,
+            })}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {results.archives.map((a) => (
@@ -2566,7 +2637,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="archive" size={13.5} />
-                  <span>《{a.title}》</span>
+                  <span>{t('home.data.resultArchiveTitle', { title: a.title })}</span>
                 </span>
                 {a.summary && <span style={{ fontSize: 12, color: 'var(--rs-ink-2)' }}> — {a.summary}</span>}
               </div>
@@ -2585,7 +2656,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="highlights" size={13.5} />
-                  <span>{h.cardTitle || h.sourceTitle || '摘录卡'}：</span>
+                  <span>{t('home.data.resultHighlightTitle', { title: h.cardTitle || h.sourceTitle || t('home.data.resultHighlightFallback') })}</span>
                 </span>
                 <span className="rs-reading">“{h.content}”</span>
               </div>
@@ -2604,7 +2675,11 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="synapse" size={13.5} />
-                  <span>{qn.kind === 'todo' ? '阅读待办' : '闪念速记'} · {qn.title}：</span>
+                  <span>
+                    {qn.kind === 'todo'
+                      ? t('home.data.resultTodoPrefix', { title: qn.title })
+                      : t('home.data.resultNotePrefix', { title: qn.title })}
+                  </span>
                 </span>
                 <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>{qn.content.slice(0, 120)}</span>
               </div>
@@ -2623,7 +2698,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="mind" size={13.5} />
-                  <span>导图《{m.docTitle}》：</span>
+                  <span>{t('home.data.resultMindPrefix', { title: m.docTitle })}</span>
                 </span>
                 <span>{m.nodeText}</span>
               </div>
@@ -2642,7 +2717,7 @@ export function DataSpaceView({ overview, uiStore, onReloadOverview }: SpaceComm
               >
                 <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
                   <SpaceIcon uiStore={uiStore} name="charts" size={13.5} />
-                  <span>可视画布《{ch.title}》</span>
+                  <span>{t('home.data.resultChartPrefix', { title: ch.title })}</span>
                 </span>
                 {ch.summary && <span style={{ fontSize: 12.5, color: 'var(--rs-ink-2)' }}>{ch.summary}</span>}
               </div>
